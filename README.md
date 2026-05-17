@@ -9,12 +9,14 @@ Rust implementation of **SDO** (Sparse Data Observers) for outlier detection and
 - **Python bindings** (PyO3 + maturin) with a scikit-learn–style API
 - **Idle observers** via fraction `ρ`: `k_idle = ⌊ρ·k⌋`, active observers sorted by observation count
 - **Adaptive k-NN** at scoring time: `y = ⌈x / q⌉ + 2` with `q = n_active / k`, median over `⌈x/2⌉` nearest active neighbors
+- **SDOstream** — streaming outlier detection ([dSalmon](https://github.com/CN-TU/dSalmon) `SDOstream.h`), same Python wheel as batch SDO
 
 ## Project layout
 
 ```
 sdo/
-├── crates/sdo/           # Rust library
+├── crates/sdo/           # Rust library (batch SDO)
+├── crates/sdostream/     # Rust library (streaming SDOstream)
 ├── crates/sdo-python/    # PyO3 extension (_sdo_native)
 ├── python/sdo/           # Python package
 ├── tests/                # pytest
@@ -58,6 +60,27 @@ det.fit(X)
 scores = det.score_samples(X)   # higher → more outlier-like
 labels = det.predict(X, quantile=0.95)  # -1 outlier, 1 inlier
 ```
+
+### SDOstream (streaming)
+
+```python
+from sdo import SDOstream
+
+stream = SDOstream(k=50, x=5, t=10_000.0, n_features=32, rho=0.1, random_state=42)
+X = np.random.randn(1000, 32).astype(np.float64)
+
+scores = stream.fit_predict(X)   # update model + outlier scores
+scores = stream.learn(X)           # alias for fit_predict
+scores_only = stream.predict(X)  # score without updating the model
+```
+
+| Parameter | Meaning |
+|-----------|---------|
+| `k` | Target number of observers in the model |
+| `x` | Nearest observers for scoring and observation updates |
+| `t` | Memory length `T`; fading `f = exp(-1/T)` |
+| `rho` | Fraction of idle observers |
+| `n_features` | Feature dimension (fixed for the stream) |
 
 ## Parameters
 
@@ -118,9 +141,12 @@ let scores = score_samples(&model, &data, n_rows, n_cols)?;
 
 ```bash
 cargo test -p sdo
+cargo test -p sdostream
 pytest tests/
 ```
 
 ## References
 
 - F. Iglesias Vázquez, T. Zseby, A. Zimek, *Outlier Detection Based on Low Density Models*, IEEE ICDM Workshops, 2018.
+- A. Hartl, F. Iglesias, T. Zseby, *SDOstream: Low-Density Models for Streaming Outlier Detection*, ESANN 2020.
+- [CN-TU/dSalmon](https://github.com/CN-TU/dSalmon) reference C++ implementation.

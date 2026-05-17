@@ -1,3 +1,3 @@
-from sdo._sdo_native import SDO
+from sdo._sdo_native import SDO, SDOstream
 
-__all__ = ["SDO"]
+__all__ = ["SDO", "SDOstream"]

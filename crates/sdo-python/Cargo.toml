@@ -10,6 +10,7 @@ crate-type = ["cdylib"]
 
 [dependencies]
 sdo = { path = "../sdo" }
+sdostream = { path = "../sdostream" }
 pyo3 = { version = "0.23", features = ["extension-module"] }
 numpy = "0.23"
 rayon = "1.10"

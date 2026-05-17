@@ -1,8 +1,12 @@
+mod sdostream_py;
+
 use numpy::{PyArray1, PyArrayMethods, PyReadonlyArray2};
 use pyo3::exceptions::{PyRuntimeError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::types::PyModule;
 use ::sdo::{fit, score_samples, FitConfig, SdoError, SdoModel};
+
+pub use sdostream_py::SDOstream;
 
 /// Sparse Data Observers outlier detector (sklearn-style API).
 #[pyclass]
@@ -235,5 +239,6 @@ fn map_sdo_error(err: SdoError) -> PyErr {
 #[pymodule]
 fn _sdo_native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<SDO>()?;
+    m.add_class::<SDOstream>()?;
     Ok(())
 }
