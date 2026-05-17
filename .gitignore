@@ -7,3 +7,11 @@
 dist/
 *.egg-info/
 .mypy_cache/
+
+# Python virtual environments
+.venv/
+.venv/**
+venv/
+venv/**
+env/
+env/**
