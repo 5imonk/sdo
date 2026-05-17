@@ -145,10 +145,23 @@ let scores = score_samples(&model, &data, n_rows, n_cols)?;
 ## Tests
 
 ```bash
-cargo test -p sdo
+cargo test -p sdo                    # Unit- + Integrationstests
+cargo test -p sdo --test integration # nur crates/sdo/tests/integration.rs
 cargo test -p sdostream
+cargo test -p sdostream --test integration
 pytest tests/
 ```
+
+Details: [crates/sdo/tests/README.md](crates/sdo/tests/README.md), [crates/sdostream/tests/README.md](crates/sdostream/tests/README.md).
+
+## Benchmarks
+
+```bash
+cargo bench -p sdo
+cargo bench -p sdostream
+```
+
+Details: [crates/sdo/benches/README.md](crates/sdo/benches/README.md), [crates/sdostream/benches/README.md](crates/sdostream/benches/README.md). HTML-Reports unter `target/criterion/`.
 
 ## References
 
