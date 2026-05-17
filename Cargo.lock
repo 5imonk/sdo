@@ -653,25 +653,13 @@ dependencies = [
 ]
 
 [[package]]
-name = "sdo"
-version = "0.1.0"
-source = "git+https://github.com/5imonk/sdo?branch=main#85246cfb3bf152143c4d88e5629c632abe3bde1a"
-dependencies = [
- "mtree",
- "rand",
- "rand_chacha",
- "rayon",
- "thiserror",
-]
-
-[[package]]
 name = "sdo-python"
 version = "0.1.0"
 dependencies = [
  "numpy",
  "pyo3",
  "rayon",
- "sdo 0.1.0",
+ "sdo",
  "sdostream",
 ]
 
@@ -684,7 +672,7 @@ dependencies = [
  "mtree",
  "rand",
  "rand_chacha",
- "sdo 0.1.0 (git+https://github.com/5imonk/sdo?branch=main)",
+ "sdo",
  "thiserror",
 ]
 

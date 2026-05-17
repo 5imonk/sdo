@@ -15,14 +15,21 @@ Rust implementation of **SDO** (Sparse Data Observers) for outlier detection and
 
 ```
 sdo/
-├── crates/sdo/           # Rust library (batch SDO)
-├── crates/sdostream/     # Rust library (streaming SDOstream)
+├── crates/sdo/           # Rust library (batch SDO + shared SdoModel)
+├── crates/sdostream/     # Rust library (streaming SDOstream, uses sdo)
 ├── crates/sdo-python/    # PyO3 extension (_sdo_native)
 ├── python/sdo/           # Python package
 ├── tests/                # pytest
 ├── Cargo.toml            # workspace
 └── pyproject.toml        # maturin / pip
 ```
+
+Batch and streaming share **`sdo::Observer`** and **`sdo::SdoModel`**: observers live in a `HashMap<usize, Observer>` keyed by `orig_index`, with an M-Tree for k-NN. Activity uses the same sort order (count desc, `orig_index` asc); streaming additionally sorts by faded counts at each time step.
+
+| Crate | Modules |
+|-------|---------|
+| `sdo` | `error`, `model`, `observer`, `score`, `search`, `train` |
+| `sdostream` | `config`, `error`, `score`, `search`, `stream`, `train` — wraps `SdoModel` in `SdoStream` |
 
 ## Requirements
 
@@ -131,7 +138,8 @@ let scores = score_samples(&model, &data, n_rows, n_cols)?;
 
 ## Dependencies
 
-- **[mtree](https://github.com/5imonk/mtree)** — M-Tree index (Euclidean L2, SIMD on x86_64), pulled via Git in `crates/sdo/Cargo.toml`
+- **[mtree](https://github.com/5imonk/mtree)** — M-Tree index (Euclidean L2, SIMD on x86_64), used by `sdo` (and transitively by `sdostream`)
+- `sdostream` depends on `sdo` via path (`crates/sdostream/Cargo.toml`)
 - `rayon`, `rand`, `rand_chacha`, `thiserror`
 - Python: `pyo3`, `numpy` (build), `maturin`
 

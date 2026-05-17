@@ -4,13 +4,12 @@
 
 mod config;
 mod error;
-mod fit_predict;
-mod observer;
-mod store;
+mod score;
+mod search;
 mod stream;
+mod train;
 
 pub use config::SdoStreamConfig;
 pub use error::{Result, SdoStreamError};
-pub use observer::StreamObserver;
+pub use search::{active_fraction, candidate_k, candidate_k_from, median_active_count};
 pub use stream::SdoStream;
-pub use store::ObserverStore;

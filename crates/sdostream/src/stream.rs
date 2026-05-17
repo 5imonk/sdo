@@ -1,15 +1,16 @@
 use rand_chacha::ChaCha8Rng;
 use rand_chacha::rand_core::SeedableRng;
+use sdo::SdoModel;
 
 use crate::config::SdoStreamConfig;
 use crate::error::{Result, SdoStreamError};
-use crate::fit_predict::fit_predict_impl;
-use crate::store::ObserverStore;
+use crate::score::score_at_time;
+use crate::train::fit_predict_impl;
 
 /// Streaming SDO outlier detector (dSalmon `SDOstream`).
 pub struct SdoStream {
+    pub(crate) model: SdoModel,
     config: SdoStreamConfig,
-    store: ObserverStore,
     rng: ChaCha8Rng,
     last_index: i64,
     last_added_index: i64,
@@ -22,8 +23,14 @@ impl SdoStream {
         config.validate()?;
         let fading = config.fading();
         Ok(Self {
+            model: SdoModel::stream_empty(
+                config.k,
+                config.x,
+                config.rho_idle,
+                config.n_features,
+                fading,
+            ),
             config,
-            store: ObserverStore::new(fading),
             rng: ChaCha8Rng::seed_from_u64(seed),
             last_index: 0,
             last_added_index: 0,
@@ -37,7 +44,7 @@ impl SdoStream {
     }
 
     pub fn observer_count(&self) -> usize {
-        self.store.len()
+        self.model.len()
     }
 
     pub fn last_was_sampled(&self) -> bool {
@@ -65,7 +72,7 @@ impl SdoStream {
         let last_added_time = self.last_added_time;
 
         let (score, sampled) = fit_predict_impl(
-            &mut self.store,
+            &mut self.model,
             &self.config,
             point,
             now,
@@ -133,40 +140,7 @@ impl SdoStream {
     /// Score without updating the model (uses current observers only).
     pub fn score(&self, point: &[f64]) -> Result<f64> {
         self.check_point(point)?;
-        if self.store.is_empty() {
-            return Ok(0.0);
-        }
         let now = self.last_index as f64;
-        let x = self.config.x;
-        let active_fraction = self.config.active_fraction();
-        let sorted = self.store.indices_sorted(now);
-        let n = sorted.len();
-        let active_threshold = if n <= 1 {
-            0
-        } else {
-            ((n - 1) as f64 * active_fraction) as usize
-        };
-
-        use crate::fit_predict::{push_nearest, NearestEntry};
-        use mtree::distance::{Distance, EuclideanDistance};
-        use mtree::Point;
-        use sdo::median_distances;
-        use std::collections::BinaryHeap;
-
-        let mut heap: BinaryHeap<NearestEntry> = BinaryHeap::new();
-        for (i, &idx) in sorted.iter().enumerate() {
-            let obs = self.store.get(idx).expect("idx");
-            let d = EuclideanDistance.distance(&Point(point.to_vec()), &Point(obs.coords.clone()));
-            push_nearest(&mut heap, d, idx, x);
-            if i == active_threshold {
-                let mut distances: Vec<f64> = heap.iter().map(|e| e.distance).collect();
-                return Ok(if distances.is_empty() {
-                    0.0
-                } else {
-                    median_distances(&mut distances)
-                });
-            }
-        }
-        Ok(0.0)
+        Ok(score_at_time(&self.model, &self.config, point, now))
     }
 }
