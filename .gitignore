@@ -1,0 +1,9 @@
+/target/
+**/__pycache__/
+*.pyc
+.pytest_cache/
+*.so
+*.pyd
+dist/
+*.egg-info/
+.mypy_cache/

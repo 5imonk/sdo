@@ -1,0 +1,126 @@
+# SDO — Sparse Data Observers
+
+Rust implementation of **SDO** (Sparse Data Observers) for outlier detection and ranking, based on low-density observer models ([Iglesias et al., ICDMW 2018](https://doi.org/10.1109/ICDMW.2018.00140)). The core is optimized for batch scoring and streaming-style application: after `fit`, new points are scored against a compact observer model via an [M-Tree](https://github.com/5imonk/mtree), not against the full training set.
+
+## Features
+
+- **Eager learner**: train once, score many points with `O(log k)` k-NN per sample (M-Tree)
+- **Parallel** training and scoring (`rayon`)
+- **Python bindings** (PyO3 + maturin) with a scikit-learn–style API
+- **Idle observers** via fraction `ρ`: `k_idle = ⌊ρ·k⌋`, active observers sorted by observation count
+- **Adaptive k-NN** at scoring time: `y = ⌈x / q⌉ + 2` with `q = n_active / k`, median over `⌈x/2⌉` nearest active neighbors
+
+## Project layout
+
+```
+sdo/
+├── crates/sdo/           # Rust library
+├── crates/sdo-python/    # PyO3 extension (_sdo_native)
+├── python/sdo/           # Python package
+├── tests/                # pytest
+├── Cargo.toml            # workspace
+└── pyproject.toml        # maturin / pip
+```
+
+## Requirements
+
+- Rust (stable) and Cargo
+- Python ≥ 3.9, NumPy
+- [maturin](https://www.maturin.rs/) for the Python extension
+
+## Build & install (Python)
+
+```bash
+cd /path/to/sdo
+python3 -m venv .venv
+source .venv/bin/activate
+pip install maturin numpy
+maturin develop --release
+```
+
+Optional dev dependencies:
+
+```bash
+pip install pytest
+```
+
+## Quick start
+
+```python
+import numpy as np
+from sdo import SDO
+
+X = np.random.randn(1000, 32).astype(np.float64)  # C-contiguous float64
+
+det = SDO(k=50, x=5, rho=0.3, random_state=42)
+det.fit(X)
+
+scores = det.score_samples(X)   # higher → more outlier-like
+labels = det.predict(X, quantile=0.95)  # -1 outlier, 1 inlier
+```
+
+## Parameters
+
+| Parameter | Meaning |
+|-----------|---------|
+| `k` | Number of observer points (random sample from training data) |
+| `x` | Number of nearest observers used when counting observations and for scoring (typically 3–10) |
+| `rho` | Fraction of **idle** observers: `k_idle = ⌊ρ·k⌋`, `n_active = k - k_idle` (paper suggests ρ ≈ 0.3) |
+| `random_state` | Seed for reproducible observer selection |
+
+After training, observers are sorted by observation count (descending), with tie-break by original index. An observer is **active** if it ranks above the first idle slot (comparison against the threshold observer at index `n_active`).
+
+## Python API
+
+| Method / attribute | Description |
+|--------------------|-------------|
+| `fit(X)` | Train on `X` shape `(m, n)`, float64, C-contiguous; returns `self` |
+| `score_samples(X)` | Outlier scores (median distance to nearest active observers) |
+| `predict(X, quantile=0.95)` | Binary labels using a score percentile from training |
+| `training_scores_` | Scores on the data passed to `fit` |
+| `n_observers_` | Total observers `k` |
+| `n_active_observers_` | `k - ⌊ρ·k⌋` |
+| `observation_counts_` | Per-observer observation counts after training |
+| `threshold_observer_index_` | Index of first idle observer, or `None` if `ρ = 0` |
+
+## Rust library
+
+```bash
+cargo test -p sdo
+cargo build -p sdo --release
+```
+
+Public entry points (`crates/sdo`):
+
+```rust
+use sdo::{fit, score_samples, FitConfig};
+
+let config = FitConfig { k: 50, x: 5, rho: 0.3, seed: 42 };
+let model = fit(&data, n_rows, n_cols, &config)?;
+let scores = score_samples(&model, &data, n_rows, n_cols)?;
+```
+
+## Algorithm (summary)
+
+1. **Training**: Sample `k` observers from `S`; for each point, find `x` nearest observers and increment observation counts `P(j)`.
+2. **Idle marking**: `k_idle = ⌊ρ·k⌋`; sort observers by `P(j)` (desc), tie-break by index; first `n_active = k - k_idle` are active.
+3. **Application**: For each point, k-NN search among `y = ⌈x/q⌉ + 2` candidates (`q = n_active/k`), keep the `⌈x/2⌉` nearest **active** observers, score = median distance.
+
+## Dependencies
+
+- **[mtree](https://github.com/5imonk/mtree)** — M-Tree index (Euclidean L2, SIMD on x86_64), pulled via Git in `crates/sdo/Cargo.toml`
+- `rayon`, `rand`, `rand_chacha`, `thiserror`
+- Python: `pyo3`, `numpy` (build), `maturin`
+
+**License note:** `mtree` is LGPL-3.0. This project is LGPL-3.0 as well; respect license terms when distributing binaries.
+
+## Tests
+
+```bash
+cargo test -p sdo
+pytest tests/
+```
+
+## References
+
+- F. Iglesias Vázquez, T. Zseby, A. Zimek, *Outlier Detection Based on Low Density Models*, IEEE ICDM Workshops, 2018.

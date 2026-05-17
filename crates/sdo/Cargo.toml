@@ -1,0 +1,16 @@
+[package]
+name = "sdo"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Sparse Data Observers outlier detection"
+
+[dependencies]
+mtree = { git = "https://github.com/5imonk/mtree", branch = "main" }
+rayon = "1.10"
+rand = "0.8"
+rand_chacha = "0.3"
+thiserror = "2"
+
+[dev-dependencies]
+approx = "0.5"

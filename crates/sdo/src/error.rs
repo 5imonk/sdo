@@ -1,0 +1,25 @@
+use thiserror::Error;
+
+#[derive(Debug, Error)]
+pub enum SdoError {
+    #[error("empty dataset")]
+    EmptyData,
+    #[error("k ({k}) must be <= number of samples ({m})")]
+    InvalidK { k: usize, m: usize },
+    #[error("x ({x}) must be <= k ({k})")]
+    InvalidX { x: usize, k: usize },
+    #[error("rho ({rho}) must be in [0, 1)")]
+    InvalidRho { rho: f64 },
+    #[error("active observers ({kact}) must be >= x ({x})")]
+    TooFewActiveObservers { kact: usize, x: usize },
+    #[error("found {found} active neighbors, need {needed} for median")]
+    InsufficientActiveNeighbors { needed: usize, found: usize },
+    #[error("invalid data shape: rows={rows}, cols={cols}, len={len}")]
+    InvalidShape {
+        rows: usize,
+        cols: usize,
+        len: usize,
+    },
+}
+
+pub type Result<T> = std::result::Result<T, SdoError>;
