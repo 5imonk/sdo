@@ -1,21 +1,13 @@
-use std::collections::BinaryHeap;
-
-use mtree::distance::{Distance, EuclideanDistance};
-use mtree::Point;
 use rand::Rng;
 use rand_chacha::ChaCha8Rng;
-use sdo::{median_distances, observer_is_worse, SdoModel};
 
 use crate::config::SdoStreamConfig;
-use crate::search::{push_nearest, NearestEntry};
-
-fn euclidean(a: &[f64], b: &[f64]) -> f64 {
-    EuclideanDistance.distance(&Point(a.to_vec()), &Point(b.to_vec()))
-}
+use crate::model::SdoStreamModel;
+use crate::score::stream_score_tree;
 
 /// Core SDOstream step (dSalmon `fitPredict_impl`). Returns `(score, sampled_observer)`.
 pub fn fit_predict_impl(
-    model: &mut SdoModel,
+    model: &mut SdoStreamModel,
     config: &SdoStreamConfig,
     point: &[f64],
     now: f64,
@@ -25,10 +17,8 @@ pub fn fit_predict_impl(
     last_added_index: i64,
     last_added_time: f64,
 ) -> (f64, bool) {
-    let fading = config.fading();
-    let x = config.x;
-    let k = config.k;
-    let active_fraction = config.active_fraction();
+    let x = config.x();
+    let k = config.k();
     let sampling_prefactor = config.sampling_prefactor();
 
     if model.is_empty() {
@@ -37,45 +27,17 @@ pub fn fit_predict_impl(
         return (0.0, true);
     }
 
-    let sorted = model.indices_sorted_faded(now);
-    let n = sorted.len();
-    let active_threshold = if n <= 1 {
-        0
+    let observations_sum = model.observations_sum(now);
+    let nearest_pairs = model.knn(point, x);
+    let worst_idx = model.worst_index(now).expect("non-empty model has worst observer");
+    let score = if fit_only {
+        0.0
     } else {
-        ((n - 1) as f64 * active_fraction) as usize
+        stream_score_tree(model, point)
     };
 
-    let mut nearest_heap: BinaryHeap<NearestEntry> = BinaryHeap::new();
-    let mut observations_sum = 0.0;
-    let mut worst_idx = sorted[0];
-    let mut score = 0.0;
-
-    for (i, &idx) in sorted.iter().enumerate() {
-        let obs = model.get(idx).expect("sorted index exists");
-        let distance = euclidean(point, &obs.coords);
-        observations_sum += obs.observation_count * fading.powf(now - obs.time_touched);
-        push_nearest(&mut nearest_heap, distance, idx, x);
-
-        if i == active_threshold && !fit_only {
-            let mut distances: Vec<f64> = nearest_heap.iter().map(|e| e.distance).collect();
-            if !distances.is_empty() {
-                score = median_distances(&mut distances);
-            }
-        }
-
-        let worst_obs = model.get(worst_idx).expect("worst exists");
-        let cur_obs = model.get(idx).expect("current exists");
-        if observer_is_worse(cur_obs, worst_obs, fading, now) {
-            worst_idx = idx;
-        }
-    }
-
-    let nearest_pairs: Vec<(usize, f64)> = nearest_heap
-        .into_iter()
-        .map(|e| (e.orig_index, e.distance))
-        .collect();
     let observations_nearest_sum = model.update_nearest(&nearest_pairs, now);
-    observations_sum += nearest_pairs.len() as f64;
+    let observations_sum = observations_sum + nearest_pairs.len() as f64;
 
     let u: f64 = rng.gen();
     let add_as_observer = (u * observations_sum * (last_index - last_added_index) as f64)

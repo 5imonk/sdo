@@ -1,41 +1,46 @@
+use sdo::SdoConfig;
+
 use crate::error::{Result, SdoStreamError};
 
-/// Hyperparameters for SDOstream (dSalmon-compatible naming).
+/// Streaming SDO hyperparameters: shared [`SdoConfig`] plus memory length `T`.
 #[derive(Debug, Clone)]
 pub struct SdoStreamConfig {
-    /// Target number of observers (model size at capacity).
-    pub k: usize,
-    /// Number of nearest observers for scoring and observation updates.
-    pub x: usize,
+    pub base: SdoConfig,
     /// Memory length `T`; fading factor `f = exp(-1/T)`.
     pub t: f64,
-    /// Fraction of **idle** observers (`q_id` in the paper).
-    pub rho_idle: f64,
-    /// Feature dimension (fixed for the stream).
+    /// Feature dimension; `0` until inferred from the first data point.
     pub n_features: usize,
 }
 
 impl SdoStreamConfig {
+    pub fn new(k: usize, x: usize, rho: f64, seed: u64, t: f64) -> Self {
+        Self {
+            base: SdoConfig { k, x, rho, seed },
+            t,
+            n_features: 0,
+        }
+    }
+
+    pub fn k(&self) -> usize {
+        self.base.k
+    }
+
+    pub fn x(&self) -> usize {
+        self.base.x
+    }
+
+    pub fn rho(&self) -> f64 {
+        self.base.rho
+    }
+
+    pub fn seed(&self) -> u64 {
+        self.base.seed
+    }
+
     pub fn validate(&self) -> Result<()> {
-        if self.k == 0 {
-            return Err(SdoStreamError::InvalidK);
-        }
-        if self.x == 0 || self.x > self.k {
-            return Err(SdoStreamError::InvalidX {
-                x: self.x,
-                k: self.k,
-            });
-        }
+        self.base.validate_core().map_err(SdoStreamError::from)?;
         if self.t <= 0.0 || !self.t.is_finite() {
             return Err(SdoStreamError::InvalidT { t: self.t });
-        }
-        if !(0.0..1.0).contains(&self.rho_idle) {
-            return Err(SdoStreamError::InvalidRhoIdle {
-                rho: self.rho_idle,
-            });
-        }
-        if self.n_features == 0 {
-            return Err(SdoStreamError::InvalidDimension);
         }
         Ok(())
     }
@@ -45,13 +50,13 @@ impl SdoStreamConfig {
         (-1.0 / self.t).exp()
     }
 
-    /// Fraction of **active** observers (`1 - rho_idle`), dSalmon `active_observers`.
+    /// Fraction of **active** observers (`1 - rho`).
     pub fn active_fraction(&self) -> f64 {
-        1.0 - self.rho_idle
+        1.0 - self.base.rho
     }
 
     /// `k² / x / T` — dSalmon `sampling_prefactor`.
     pub fn sampling_prefactor(&self) -> f64 {
-        (self.k * self.k) as f64 / self.x as f64 / self.t
+        (self.base.k * self.base.k) as f64 / self.base.x as f64 / self.t
     }
 }

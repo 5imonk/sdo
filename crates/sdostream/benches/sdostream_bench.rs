@@ -9,18 +9,13 @@ fn bench_fit_predict(c: &mut Criterion) {
     for &(k, dim) in &[(50usize, 8usize), (50, 32), (200, 32)] {
         let label = format!("k={k}_dim={dim}");
         group.bench_function(label, |b| {
-            let config = SdoStreamConfig {
-                k,
-                x: 5,
-                t: 10_000.0,
-                rho_idle: 0.1,
-                n_features: dim,
-            };
+            let mut config = SdoStreamConfig::new(k, 5, 0.1, 42, 10_000.0);
+            config.n_features = dim;
             let n = 10_000usize;
             let mut rng = ChaCha8Rng::seed_from_u64(0);
             let data: Vec<f64> = (0..n * dim).map(|_| rng.gen::<f64>()).collect();
             b.iter(|| {
-                let mut stream = SdoStream::new(config.clone(), 42).unwrap();
+                let mut stream = SdoStream::new(config.clone()).unwrap();
                 for i in 0..n {
                     let start = i * dim;
                     let row = &data[start..start + dim];

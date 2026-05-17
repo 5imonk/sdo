@@ -4,6 +4,8 @@ use thiserror::Error;
 pub enum SdoError {
     #[error("empty dataset")]
     EmptyData,
+    #[error("k must be > 0")]
+    InvalidKZero,
     #[error("k ({k}) must be <= number of samples ({m})")]
     InvalidK { k: usize, m: usize },
     #[error("x ({x}) must be <= k ({k})")]

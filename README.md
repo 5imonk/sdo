@@ -24,12 +24,14 @@ sdo/
 └── pyproject.toml        # maturin / pip
 ```
 
-Batch and streaming share **`sdo::Observer`** and **`sdo::SdoModel`**: observers live in a `HashMap<usize, Observer>` keyed by `orig_index`, with an M-Tree for k-NN. Activity uses the same sort order (count desc, `orig_index` asc); streaming additionally sorts by faded counts at each time step.
+**`sdo`** (batch): `SDOObserver` (`coords`, `observation_count`, `orig_index`) in a sorted `Vec` inside `SdoModel`, plus M-Tree for k-NN scoring.
+
+**`sdostream`** (streaming): `SDOstreamObserver { core: SDOObserver, time_touched, time_added }` in `SdoStreamModel` (`HashMap` + M-Tree + fading). Config/errors compose `SdoConfig` / `SdoError` from `sdo`.
 
 | Crate | Modules |
 |-------|---------|
-| `sdo` | `error`, `model`, `observer`, `score`, `search`, `train` |
-| `sdostream` | `config`, `error`, `score`, `search`, `stream`, `train` — wraps `SdoModel` in `SdoStream` |
+| `sdo` | `config`, `error`, `model`, `observer`, `score`, `search`, `train` |
+| `sdostream` | `config`, `error`, `model`, `observer`, `score`, `search`, `stream`, `train` |
 
 ## Requirements
 
@@ -62,10 +64,8 @@ from sdo import SDO
 X = np.random.randn(1000, 32).astype(np.float64)  # C-contiguous float64
 
 det = SDO(k=50, x=5, rho=0.3, random_state=42)
-det.fit(X)
-
-scores = det.score_samples(X)   # higher → more outlier-like
-labels = det.predict(X, quantile=0.95)  # -1 outlier, 1 inlier
+scores = det.fit(X)              # train + scores on X (higher → more outlier-like)
+scores = det.predict(X)          # scores without retraining
 ```
 
 ### SDOstream (streaming)
@@ -73,12 +73,12 @@ labels = det.predict(X, quantile=0.95)  # -1 outlier, 1 inlier
 ```python
 from sdo import SDOstream
 
-stream = SDOstream(k=50, x=5, t=10_000.0, n_features=32, rho=0.1, random_state=42)
+stream = SDOstream(k=50, x=5, t=10_000.0, rho=0.1, random_state=42)
 X = np.random.randn(1000, 32).astype(np.float64)
 
 scores = stream.fit_predict(X)   # update model + outlier scores
-scores = stream.learn(X)           # alias for fit_predict
-scores_only = stream.predict(X)  # score without updating the model
+scores = stream.learn(X)         # alias for fit_predict
+scores_only = stream.predict(X)  # scores without updating the model
 ```
 
 | Parameter | Meaning |
@@ -87,7 +87,6 @@ scores_only = stream.predict(X)  # score without updating the model
 | `x` | Nearest observers for scoring and observation updates |
 | `t` | Memory length `T`; fading `f = exp(-1/T)` |
 | `rho` | Fraction of idle observers |
-| `n_features` | Feature dimension (fixed for the stream) |
 
 ## Parameters
 
@@ -104,10 +103,8 @@ After training, observers are sorted by observation count (descending), with tie
 
 | Method / attribute | Description |
 |--------------------|-------------|
-| `fit(X)` | Train on `X` shape `(m, n)`, float64, C-contiguous; returns `self` |
-| `score_samples(X)` | Outlier scores (median distance to nearest active observers) |
-| `predict(X, quantile=0.95)` | Binary labels using a score percentile from training |
-| `training_scores_` | Scores on the data passed to `fit` |
+| `fit(X)` | Train on `X`; returns float64 outlier scores on `X` |
+| `predict(X)` | Scores on `X` without retraining (batch SDO must be fitted first) |
 | `n_observers_` | Total observers `k` |
 | `n_active_observers_` | `k - ⌊ρ·k⌋` |
 | `observation_counts_` | Per-observer observation counts after training |
@@ -123,9 +120,9 @@ cargo build -p sdo --release
 Public entry points (`crates/sdo`):
 
 ```rust
-use sdo::{fit, score_samples, FitConfig};
+use sdo::{fit, score_samples, SdoConfig};
 
-let config = FitConfig { k: 50, x: 5, rho: 0.3, seed: 42 };
+let config = SdoConfig { k: 50, x: 5, rho: 0.3, seed: 42 };
 let model = fit(&data, n_rows, n_cols, &config)?;
 let scores = score_samples(&model, &data, n_rows, n_cols)?;
 ```

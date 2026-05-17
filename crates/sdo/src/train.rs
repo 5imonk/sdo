@@ -1,4 +1,3 @@
-use std::collections::HashMap;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use mtree::distance::EuclideanDistance;
@@ -11,7 +10,7 @@ use rayon::prelude::*;
 use crate::config::SdoConfig;
 use crate::error::Result;
 use crate::model::SdoModel;
-use crate::observer::Observer;
+use crate::observer::SdoObserver;
 use crate::score::validate_shape;
 
 pub fn fit(data: &[f64], n_rows: usize, n_cols: usize, config: &SdoConfig) -> Result<SdoModel> {
@@ -21,36 +20,29 @@ pub fn fit(data: &[f64], n_rows: usize, n_cols: usize, config: &SdoConfig) -> Re
     let mut rng = ChaCha8Rng::seed_from_u64(config.seed);
     let observer_row_indices: Vec<usize> = sample(&mut rng, n_rows, config.k).into_vec();
 
-    let mut observers: HashMap<usize, Observer> = HashMap::with_capacity(config.k);
-    for (orig_index, &row_idx) in observer_row_indices.iter().enumerate() {
-        let start = row_idx * n_cols;
-        let coords = data[start..start + n_cols].to_vec();
-        observers.insert(orig_index, Observer::new_batch(coords, 0.0, orig_index));
-    }
+    let mut observers: Vec<SdoObserver> = observer_row_indices
+        .iter()
+        .enumerate()
+        .map(|(orig_index, &row_idx)| {
+            let start = row_idx * n_cols;
+            let coords = data[start..start + n_cols].to_vec();
+            SdoObserver::new(coords, 0.0, orig_index)
+        })
+        .collect();
 
     let tree = build_tree(&observers);
     let counts = count_observations(&tree, data, n_rows, n_cols, config.x, config.k);
 
-    for (orig_index, count) in counts.into_iter().enumerate() {
-        if let Some(obs) = observers.get_mut(&orig_index) {
-            obs.observation_count = count as f64;
-        }
+    for (i, count) in counts.into_iter().enumerate() {
+        observers[i].observation_count = count as f64;
     }
 
-    let sorted_by_count: Vec<usize> = {
-        let mut indices: Vec<usize> = observers.keys().copied().collect();
-        indices.sort_by(|&a, &b| {
-            let oa = &observers[&a];
-            let ob = &observers[&b];
-            ob.observation_count
-                .partial_cmp(&oa.observation_count)
-                .unwrap_or(std::cmp::Ordering::Equal)
-                .then_with(|| a.cmp(&b))
-        });
-        indices
-    };
-
-    let tree = build_tree(&observers);
+    observers.sort_by(|a, b| {
+        b.observation_count
+            .partial_cmp(&a.observation_count)
+            .unwrap_or(std::cmp::Ordering::Equal)
+            .then_with(|| a.orig_index.cmp(&b.orig_index))
+    });
 
     Ok(SdoModel {
         observers,
@@ -59,16 +51,12 @@ pub fn fit(data: &[f64], n_rows: usize, n_cols: usize, config: &SdoConfig) -> Re
         x: config.x,
         rho: config.rho,
         n_features: n_cols,
-        next_index: config.k,
-        fading: None,
-        sorted_by_count: Some(sorted_by_count),
-        sort_dirty: false,
     })
 }
 
-fn build_tree(observers: &HashMap<usize, Observer>) -> MTree<Point, usize> {
+fn build_tree(observers: &[SdoObserver]) -> MTree<Point, usize> {
     let mut tree = MTree::with_distance(EuclideanDistance);
-    for obs in observers.values() {
+    for obs in observers {
         tree.insert(Point(obs.coords.clone()), obs.orig_index);
     }
     tree
@@ -150,8 +138,8 @@ mod tests {
         };
         let m_low = fit(&data, rows, cols, &low_rho).unwrap();
         let m_high = fit(&data, rows, cols, &high_rho).unwrap();
-        assert_eq!(m_low.len(), 5);
-        assert_eq!(m_high.len(), 5);
+        assert_eq!(m_low.observers.len(), 5);
+        assert_eq!(m_high.observers.len(), 5);
         assert!(m_high.n_active_observers() <= m_low.n_active_observers());
     }
 
@@ -165,27 +153,21 @@ mod tests {
             seed: 1,
         };
         let model = fit(&data, rows, cols, &config).unwrap();
-        assert_eq!(model.len(), model.k);
-        let sorted = model.observers_sorted();
-        for i in 0..sorted.len().saturating_sub(1) {
-            assert!(observer_ge(sorted[i], sorted[i + 1]));
+        assert_eq!(model.observers.len(), model.k);
+        for i in 0..model.observers.len().saturating_sub(1) {
+            assert!(observer_ge(&model.observers[i], &model.observers[i + 1]));
         }
         assert_eq!(model.n_active_observers(), config.n_active());
     }
 
     #[test]
     fn tie_break_determines_active_prefix() {
-        use std::collections::HashMap;
-
-        let mut observers: HashMap<usize, Observer> = HashMap::new();
-        for (orig_index, coords) in [vec![0.0], vec![1.0], vec![2.0], vec![3.0]]
-            .into_iter()
-            .enumerate()
-        {
-            let count = if orig_index < 3 { 5.0 } else { 1.0 };
-            observers.insert(orig_index, Observer::new_batch(coords, count, orig_index));
-        }
-        let sorted_by_count: Vec<usize> = vec![0, 1, 2, 3];
+        let observers = vec![
+            SdoObserver::new(vec![0.0], 5.0, 0),
+            SdoObserver::new(vec![1.0], 5.0, 1),
+            SdoObserver::new(vec![2.0], 5.0, 2),
+            SdoObserver::new(vec![3.0], 1.0, 3),
+        ];
         let model = SdoModel {
             observers,
             tree: MTree::with_distance(EuclideanDistance),
@@ -193,10 +175,6 @@ mod tests {
             x: 1,
             rho: 0.5,
             n_features: 1,
-            next_index: 4,
-            fading: None,
-            sorted_by_count: Some(sorted_by_count),
-            sort_dirty: false,
         };
         assert_eq!(model.n_active_observers(), 2);
         assert!(model.is_active(0));

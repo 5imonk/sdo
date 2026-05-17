@@ -1,18 +1,13 @@
-use sdostream::{SdoStream, SdoStreamConfig};
+use sdostream::SdoStreamConfig;
+use sdostream::SdoStream;
 
-fn config(k: usize, dim: usize) -> SdoStreamConfig {
-    SdoStreamConfig {
-        k,
-        x: 3,
-        t: 1_000.0,
-        rho_idle: 0.1,
-        n_features: dim,
-    }
+fn config(k: usize, seed: u64) -> SdoStreamConfig {
+    SdoStreamConfig::new(k, 3, 0.1, seed, 1_000.0)
 }
 
 #[test]
 fn first_point_zero_score_and_sampled() {
-    let mut s = SdoStream::new(config(5, 2), 0).unwrap();
+    let mut s = SdoStream::new(config(5, 0)).unwrap();
     let score = s.fit_predict(&[0.1, 0.2], 0.0).unwrap();
     assert_eq!(score, 0.0);
     assert!(s.last_was_sampled());
@@ -21,7 +16,7 @@ fn first_point_zero_score_and_sampled() {
 
 #[test]
 fn observer_count_bounded_by_k() {
-    let mut s = SdoStream::new(config(5, 2), 1).unwrap();
+    let mut s = SdoStream::new(config(5, 1)).unwrap();
     for i in 0..100 {
         let x = i as f64 * 0.01;
         s.fit_predict(&[x, x + 1.0], i as f64).unwrap();
@@ -31,7 +26,7 @@ fn observer_count_bounded_by_k() {
 
 #[test]
 fn learn_batch_finite_scores() {
-    let mut s = SdoStream::new(config(8, 3), 2).unwrap();
+    let mut s = SdoStream::new(config(8, 2)).unwrap();
     let data: Vec<f64> = (0..30 * 3).map(|i| (i as f64) * 0.01).collect();
     let scores = s.learn(&data, 30, None).unwrap();
     assert_eq!(scores.len(), 30);
@@ -40,7 +35,7 @@ fn learn_batch_finite_scores() {
 
 #[test]
 fn score_without_update() {
-    let mut s = SdoStream::new(config(6, 2), 3).unwrap();
+    let mut s = SdoStream::new(config(6, 3)).unwrap();
     for i in 0..20 {
         s.fit_predict(&[i as f64 * 0.1, 0.5], i as f64).unwrap();
     }
@@ -52,7 +47,7 @@ fn score_without_update() {
 
 #[test]
 fn data_points_processed_increments() {
-    let mut s = SdoStream::new(config(4, 2), 4).unwrap();
+    let mut s = SdoStream::new(config(4, 4)).unwrap();
     s.fit_predict(&[0.0, 0.0], 0.0).unwrap();
     s.fit_predict(&[1.0, 1.0], 1.0).unwrap();
     assert_eq!(s.data_points_processed(), 2);

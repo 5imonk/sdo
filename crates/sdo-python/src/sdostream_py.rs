@@ -3,46 +3,22 @@ use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 use sdostream::{SdoStream, SdoStreamConfig, SdoStreamError};
 
+use crate::sdo_py::map_sdo_error;
+
 /// Streaming Sparse Data Observers outlier detector (dSalmon-style API).
 #[pyclass]
 pub struct SDOstream {
-    inner: SdoStream,
-    k: usize,
-    x: usize,
-    t: f64,
-    rho: f64,
-    n_features: usize,
+    model: SdoStream,
 }
 
 #[pymethods]
 impl SDOstream {
     #[new]
-    #[pyo3(signature = (k, x, t, n_features, *, rho=0.1, random_state=None))]
-    fn new(
-        k: usize,
-        x: usize,
-        t: f64,
-        n_features: usize,
-        rho: f64,
-        random_state: Option<u64>,
-    ) -> PyResult<Self> {
-        let config = SdoStreamConfig {
-            k,
-            x,
-            t,
-            rho_idle: rho,
-            n_features,
-        };
-        let inner =
-            SdoStream::new(config, random_state.unwrap_or(0)).map_err(map_sdostream_error)?;
-        Ok(Self {
-            inner,
-            k,
-            x,
-            t,
-            rho,
-            n_features,
-        })
+    #[pyo3(signature = (k, x, t, *, rho=0.1, random_state=None))]
+    fn new(k: usize, x: usize, t: f64, rho: f64, random_state: Option<u64>) -> PyResult<Self> {
+        let config = SdoStreamConfig::new(k, x, rho, random_state.unwrap_or(0), t);
+        let model = SdoStream::new(config).map_err(map_sdostream_error)?;
+        Ok(Self { model })
     }
 
     #[pyo3(signature = (x, time=None))]
@@ -52,7 +28,7 @@ impl SDOstream {
         x: PyReadonlyArray2<f64>,
         time: Option<PyReadonlyArray1<f64>>,
     ) -> PyResult<Py<PyArray1<f64>>> {
-        let scores = fit_predict_batch(&mut slf.inner, py, x, time)?;
+        let scores = fit_predict_batch(&mut slf.model, py, x, time)?;
         Ok(PyArray1::from_vec(py, scores).into())
     }
 
@@ -71,13 +47,24 @@ impl SDOstream {
         py: Python<'py>,
         x: PyReadonlyArray2<f64>,
     ) -> PyResult<Py<PyArray1<f64>>> {
-        let (n_rows, n_cols, data) = parse_x(self.n_features, x)?;
+        let (n_rows, n_cols, data) = parse_x(x)?;
+        let n_features = self.model.config().n_features;
+        if n_features == 0 {
+            return Err(PyValueError::new_err(
+                "SDOstream has no feature dimension yet; call fit_predict or learn first",
+            ));
+        }
+        if n_cols != n_features {
+            return Err(PyValueError::new_err(format!(
+                "X has {n_cols} features but model expects {n_features}"
+            )));
+        }
         let scores = py.allow_threads(|| {
             let mut out = Vec::with_capacity(n_rows);
             for i in 0..n_rows {
                 let start = i * n_cols;
                 let row = &data[start..start + n_cols];
-                out.push(self.inner.score(row).map_err(map_sdostream_error)?);
+                out.push(self.model.score(row).map_err(map_sdostream_error)?);
             }
             PyResult::Ok(out)
         })?;
@@ -86,43 +73,38 @@ impl SDOstream {
 
     #[getter]
     fn k(&self) -> usize {
-        self.k
+        self.model.config().k()
     }
 
     #[getter]
     fn x(&self) -> usize {
-        self.x
+        self.model.config().x()
     }
 
     #[getter]
     #[allow(non_snake_case)]
     fn T(&self) -> f64 {
-        self.t
+        self.model.config().t
     }
 
     #[getter]
     fn rho(&self) -> f64 {
-        self.rho
-    }
-
-    #[getter]
-    fn n_features(&self) -> usize {
-        self.n_features
+        self.model.config().rho()
     }
 
     #[getter]
     fn observer_count(&self) -> usize {
-        self.inner.observer_count()
+        self.model.observer_count()
     }
 
     #[getter]
     fn last_was_sampled(&self) -> bool {
-        self.inner.last_was_sampled()
+        self.model.last_was_sampled()
     }
 
     #[getter]
     fn data_points_processed(&self) -> i64 {
-        self.inner.data_points_processed()
+        self.model.data_points_processed()
     }
 }
 
@@ -132,7 +114,7 @@ fn fit_predict_batch(
     x: PyReadonlyArray2<f64>,
     time: Option<PyReadonlyArray1<f64>>,
 ) -> PyResult<Vec<f64>> {
-    let (n_rows, _n_cols, data) = parse_x(stream.config().n_features, x)?;
+    let (n_rows, _n_cols, data) = parse_x(x)?;
     let times_vec = parse_time(time, n_rows)?;
     py.allow_threads(|| {
         stream
@@ -141,7 +123,7 @@ fn fit_predict_batch(
     })
 }
 
-fn parse_x(n_features: usize, x: PyReadonlyArray2<f64>) -> PyResult<(usize, usize, Vec<f64>)> {
+fn parse_x(x: PyReadonlyArray2<f64>) -> PyResult<(usize, usize, Vec<f64>)> {
     let array = x.as_array();
     if array.ndim() != 2 {
         return Err(PyValueError::new_err("X must be a 2D array"));
@@ -153,11 +135,6 @@ fn parse_x(n_features: usize, x: PyReadonlyArray2<f64>) -> PyResult<(usize, usiz
     }
     let n_rows = array.nrows();
     let n_cols = array.ncols();
-    if n_cols != n_features {
-        return Err(PyValueError::new_err(format!(
-            "X has {n_cols} features but n_features is {n_features}"
-        )));
-    }
     let data = array
         .as_slice()
         .ok_or_else(|| PyValueError::new_err("X must be a readable contiguous float64 buffer"))?
@@ -187,5 +164,8 @@ fn parse_time(time: Option<PyReadonlyArray1<f64>>, n_rows: usize) -> PyResult<Op
 }
 
 pub fn map_sdostream_error(err: SdoStreamError) -> PyErr {
-    PyValueError::new_err(err.to_string())
+    match err {
+        SdoStreamError::Sdo(e) => map_sdo_error(e),
+        other => PyValueError::new_err(other.to_string()),
+    }
 }

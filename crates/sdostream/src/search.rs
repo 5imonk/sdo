@@ -1,60 +1,40 @@
-use std::cmp::Ordering;
-use std::collections::BinaryHeap;
+use mtree::Point;
+use sdo::{median_distances, SdoError};
+
+use crate::model::SdoStreamModel;
 
 pub use sdo::search::{active_fraction, candidate_k, candidate_k_from, median_active_count};
 
-/// Max-heap entry: largest distance at top; tie-break by larger index (dSalmon heap cmp).
-#[derive(Clone, Copy)]
-pub(crate) struct NearestEntry {
-    pub(crate) distance: f64,
-    pub(crate) orig_index: usize,
+fn stream_candidate_k(model: &SdoStreamModel) -> usize {
+    let n = model.len().max(1);
+    candidate_k_from(n, model.n_active_observers(), model.x)
 }
 
-impl Eq for NearestEntry {}
+/// Score one point: kNN with y candidates, filter active, median of m closest active.
+pub fn active_knn_median(model: &SdoStreamModel, row: &[f64]) -> Result<f64, SdoError> {
+    let needle = Point(row.to_vec());
+    let y = stream_candidate_k(model);
+    let m = median_active_count(model.x);
 
-impl PartialEq for NearestEntry {
-    fn eq(&self, other: &Self) -> bool {
-        self.distance == other.distance && self.orig_index == other.orig_index
-    }
-}
+    let knn = model.tree.knn_search(&needle, y);
+    let mut distances = Vec::with_capacity(m);
 
-impl Ord for NearestEntry {
-    fn cmp(&self, other: &Self) -> Ordering {
-        self.distance
-            .partial_cmp(&other.distance)
-            .unwrap_or(Ordering::Equal)
-            .then_with(|| self.orig_index.cmp(&other.orig_index))
-    }
-}
-
-impl PartialOrd for NearestEntry {
-    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
-        Some(self.cmp(other))
-    }
-}
-
-pub(crate) fn push_nearest(
-    heap: &mut BinaryHeap<NearestEntry>,
-    distance: f64,
-    orig_index: usize,
-    x: usize,
-) {
-    if heap.len() < x {
-        heap.push(NearestEntry {
-            distance,
-            orig_index,
-        });
-        return;
-    }
-    if let Some(top) = heap.peek() {
-        let replace = distance < top.distance
-            || (distance == top.distance && orig_index < top.orig_index);
-        if replace {
-            heap.pop();
-            heap.push(NearestEntry {
-                distance,
-                orig_index,
-            });
+    for (node, d) in knn {
+        let idx = node.value.1;
+        if model.is_active(idx) {
+            distances.push(d);
+            if distances.len() == m {
+                break;
+            }
         }
     }
+
+    if distances.len() < m {
+        return Err(SdoError::InsufficientActiveNeighbors {
+            needed: m,
+            found: distances.len(),
+        });
+    }
+
+    Ok(median_distances(&mut distances))
 }

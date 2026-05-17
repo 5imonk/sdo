@@ -1,15 +1,15 @@
 use rand_chacha::ChaCha8Rng;
 use rand_chacha::rand_core::SeedableRng;
-use sdo::SdoModel;
 
 use crate::config::SdoStreamConfig;
 use crate::error::{Result, SdoStreamError};
+use crate::model::SdoStreamModel;
 use crate::score::score_at_time;
 use crate::train::fit_predict_impl;
 
 /// Streaming SDO outlier detector (dSalmon `SDOstream`).
 pub struct SdoStream {
-    pub(crate) model: SdoModel,
+    pub(crate) model: SdoStreamModel,
     config: SdoStreamConfig,
     rng: ChaCha8Rng,
     last_index: i64,
@@ -19,15 +19,17 @@ pub struct SdoStream {
 }
 
 impl SdoStream {
-    pub fn new(config: SdoStreamConfig, seed: u64) -> Result<Self> {
+    pub fn new(config: SdoStreamConfig) -> Result<Self> {
         config.validate()?;
         let fading = config.fading();
+        let seed = config.seed();
+        let n_features = config.n_features.max(1);
         Ok(Self {
-            model: SdoModel::stream_empty(
-                config.k,
-                config.x,
-                config.rho_idle,
-                config.n_features,
+            model: SdoStreamModel::new_empty(
+                config.k(),
+                config.x(),
+                config.rho(),
+                n_features,
                 fading,
             ),
             config,
@@ -55,7 +57,23 @@ impl SdoStream {
         self.last_index
     }
 
+    fn ensure_n_features(&mut self, dim: usize) -> Result<()> {
+        if self.config.n_features == 0 {
+            self.config.n_features = dim;
+            self.model.n_features = dim;
+        } else if self.config.n_features != dim {
+            return Err(SdoStreamError::DimensionMismatch {
+                got: dim,
+                expected: self.config.n_features,
+            });
+        }
+        Ok(())
+    }
+
     fn check_point(&self, point: &[f64]) -> Result<()> {
+        if self.config.n_features == 0 {
+            return Err(SdoStreamError::DimensionUnset);
+        }
         if point.len() != self.config.n_features {
             return Err(SdoStreamError::DimensionMismatch {
                 got: point.len(),
@@ -66,6 +84,7 @@ impl SdoStream {
     }
 
     fn step(&mut self, point: &[f64], now: f64, fit_only: bool) -> Result<f64> {
+        self.ensure_n_features(point.len())?;
         self.check_point(point)?;
         let last_index = self.last_index;
         let last_added_index = self.last_added_index;
@@ -92,30 +111,31 @@ impl SdoStream {
         Ok(score)
     }
 
-    /// Update model and return outlier score.
     pub fn fit_predict(&mut self, point: &[f64], time: f64) -> Result<f64> {
         self.step(point, time, false)
     }
 
-    /// Update model without scoring.
     pub fn fit(&mut self, point: &[f64], time: f64) -> Result<()> {
         self.step(point, time, true)?;
         Ok(())
     }
 
-    /// Process a stream batch; `times[i]` or `i as f64` when `times` is `None`.
     pub fn learn(
         &mut self,
         data: &[f64],
         n_rows: usize,
         times: Option<&[f64]>,
     ) -> Result<Vec<f64>> {
-        let n_cols = self.config.n_features;
-        if data.len() != n_rows * n_cols {
+        if n_rows == 0 {
+            return Ok(Vec::new());
+        }
+        let n_cols = data.len() / n_rows;
+        self.ensure_n_features(n_cols)?;
+        if data.len() != n_rows * self.config.n_features {
             return Err(SdoStreamError::InvalidShape {
                 len: data.len(),
                 rows: n_rows,
-                cols: n_cols,
+                cols: self.config.n_features,
             });
         }
         if let Some(ts) = times {
@@ -127,6 +147,7 @@ impl SdoStream {
             }
         }
 
+        let n_cols = self.config.n_features;
         let mut scores = Vec::with_capacity(n_rows);
         for i in 0..n_rows {
             let start = i * n_cols;
@@ -137,7 +158,6 @@ impl SdoStream {
         Ok(scores)
     }
 
-    /// Score without updating the model (uses current observers only).
     pub fn score(&self, point: &[f64]) -> Result<f64> {
         self.check_point(point)?;
         let now = self.last_index as f64;
