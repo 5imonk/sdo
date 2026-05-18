@@ -14,7 +14,7 @@ Integrationstests sind kein Ersatz für `pytest` unter [`tests/`](../../tests/) 
 | `outlier_scores_higher` | Cluster + ein Fernpunkt: Ausreißer-Score > Median der übrigen |
 | `same_seed_reproducible` | Gleicher `seed` → identische Scores |
 | `score_samples_idempotent` | Zweimaliges Scoring ohne Modelländerung → gleiche Werte |
-| `observers_sorted_after_fit` | Observer nach Fit nach Count (desc), Index (asc) sortiert |
+| `observers_sorted_after_fit` | Nach Fit: `observers_sorted()` monoton nach Count (desc), Index (asc) |
 | `higher_rho_fewer_active` | Höheres `rho` → weniger aktive Observer |
 | `fit_rejects_k_gt_n_rows` | `k > n_rows` liefert `SdoError::InvalidK` |
 

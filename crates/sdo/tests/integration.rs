@@ -89,10 +89,17 @@ fn score_samples_idempotent() {
 fn observers_sorted_after_fit() {
     let (data, rows, cols) = toy_data_small();
     let model = fit(&data, rows, cols, &config(5, 2, 0.1, 1)).unwrap();
-    let obs = model.observers();
-    assert_eq!(obs.len(), model.k);
-    for i in 0..obs.len().saturating_sub(1) {
-        assert!(observer_ge(&obs[i], &obs[i + 1]));
+    let ids = model.observers_sorted();
+    assert_eq!(ids.len(), model.k);
+    for i in 0..ids.len().saturating_sub(1) {
+        let a = ids[i];
+        let b = ids[i + 1];
+        assert!(observer_ge(
+            model.count(a).unwrap(),
+            a,
+            model.count(b).unwrap(),
+            b
+        ));
     }
 }
 

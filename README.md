@@ -24,9 +24,9 @@ sdo/
 └── pyproject.toml        # maturin / pip
 ```
 
-**`sdo`** (batch): `SDOObserver` (`coords`, `observation_count`, `orig_index`) in a sorted `Vec` inside `SdoModel`, plus M-Tree for k-NN scoring.
+**`sdo`** (batch): `SdoModel` holds `MTree<Point, f64>` (coordinates in the key, observation count in the value), stable `ObserverIndex` values, and `HashMap<ObserverIndex, EntryId>` for tree handles. `insert_observer` returns `ObserverHandle { observer_index, entry_id }`; logical sort via `observers_sorted()`.
 
-**`sdostream`** (streaming): `SDOstreamObserver { core: SDOObserver, time_touched, time_added }` in `SdoStreamModel` (`HashMap` + M-Tree + fading). Config/errors compose `SdoConfig` / `SdoError` from `sdo`.
+**`sdostream`** (streaming): `SdoStreamModel { core: SdoModel, stream_meta, fading }` — per-observer timestamps in `HashMap<ObserverIndex, StreamMeta>`; fading helpers in `sdostream::observer`. Config/errors compose `SdoConfig` / `SdoError` from `sdo`.
 
 | Crate | Modules |
 |-------|---------|
@@ -97,7 +97,7 @@ scores_only = stream.predict(X)  # scores without updating the model
 | `rho` | Fraction of **idle** observers: `k_idle = ⌊ρ·k⌋`, `n_active = k - k_idle` (paper suggests ρ ≈ 0.3) |
 | `random_state` | Seed for reproducible observer selection |
 
-After training, observers are sorted by observation count (descending), with tie-break by original index. An observer is **active** if it ranks above the first idle slot (comparison against the threshold observer at index `n_active`).
+After training, observers are sorted by observation count (descending), with tie-break by smaller `EntryId::slot_index()`. An observer is **active** if it ranks above the first idle slot (comparison against the threshold observer at position `n_active`).
 
 ## Python API
 

@@ -22,6 +22,8 @@ pub enum SdoError {
         cols: usize,
         len: usize,
     },
+    #[error("duplicate observer coordinates in M-Tree")]
+    DuplicateKey,
 }
 
 pub type Result<T> = std::result::Result<T, SdoError>;

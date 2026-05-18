@@ -60,7 +60,7 @@ impl SdoStream {
     fn ensure_n_features(&mut self, dim: usize) -> Result<()> {
         if self.config.n_features == 0 {
             self.config.n_features = dim;
-            self.model.n_features = dim;
+            self.model.core.n_features = dim;
         } else if self.config.n_features != dim {
             return Err(SdoStreamError::DimensionMismatch {
                 got: dim,

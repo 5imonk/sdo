@@ -22,14 +22,17 @@ pub fn fit_predict_impl(
     let sampling_prefactor = config.sampling_prefactor();
 
     if model.is_empty() {
-        let idx = model.alloc_index();
-        model.insert(point.to_vec(), now, idx);
+        let _id = model
+            .insert(point.to_vec(), now)
+            .expect("first insert cannot duplicate key");
         return (0.0, true);
     }
 
     let observations_sum = model.observations_sum(now);
     let nearest_pairs = model.knn(point, x);
-    let worst_idx = model.worst_index(now).expect("non-empty model has worst observer");
+    let worst = model
+        .worst_index(now)
+        .expect("non-empty model has worst observer");
     let score = if fit_only {
         0.0
     } else {
@@ -44,11 +47,14 @@ pub fn fit_predict_impl(
         < (sampling_prefactor * observations_nearest_sum * (now - last_added_time));
 
     let sampled = if add_as_observer {
-        let new_index = model.alloc_index();
         if model.len() < k {
-            model.insert(point.to_vec(), now, new_index);
+            model
+                .insert(point.to_vec(), now)
+                .expect("insert under capacity");
         } else {
-            model.replace(worst_idx, point.to_vec(), now, new_index);
+            model
+                .replace(worst, point.to_vec(), now)
+                .expect("replace with new coords");
         }
         true
     } else {

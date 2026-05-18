@@ -12,7 +12,7 @@ pub fn stream_score_tree(model: &SdoStreamModel, point: &[f64]) -> f64 {
     match active_knn_median(model, point) {
         Ok(score) => score,
         Err(_) => {
-            let x = model.x;
+            let x = model.x();
             let mut distances: Vec<f64> = model.knn(point, x).into_iter().map(|(_, d)| d).collect();
             if distances.is_empty() {
                 0.0

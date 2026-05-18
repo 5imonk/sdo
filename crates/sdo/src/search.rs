@@ -1,5 +1,3 @@
-use mtree::Point;
-
 use crate::error::{Result, SdoError};
 use crate::model::SdoModel;
 use crate::score::median_distances;
@@ -38,16 +36,14 @@ pub fn median_active_count(x: usize) -> usize {
 
 /// Score one point: kNN with y candidates, filter active, median of m closest active.
 pub fn active_knn_median(model: &SdoModel, row: &[f64]) -> Result<f64> {
-    let needle = Point(row.to_vec());
     let y = candidate_k(model);
     let m = median_active_count(model.x);
 
-    let knn = model.tree.knn_search(&needle, y);
+    let knn = model.knn(row, y);
     let mut distances = Vec::with_capacity(m);
 
-    for (node, d) in knn {
-        let idx = node.value.1;
-        if model.is_active(idx) {
+    for (obs, d) in knn {
+        if model.is_active(obs) {
             distances.push(d);
             if distances.len() == m {
                 break;
