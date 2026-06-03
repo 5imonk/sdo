@@ -2,6 +2,21 @@ use sdo::SdoConfig;
 
 use crate::error::{Result, SdoStreamError};
 
+/// How batch [`crate::stream::SdoStream::learn`] processes rows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StreamBatchMode {
+    /// Point-by-point: exact semantics (default).
+    Incremental,
+    /// Chunked: phase 1 and 3 use rayon; phase 1 uses model snapshot at chunk start.
+    Parallel { chunk_size: usize },
+}
+
+impl Default for StreamBatchMode {
+    fn default() -> Self {
+        StreamBatchMode::Incremental
+    }
+}
+
 /// Streaming SDO hyperparameters: shared [`SdoConfig`] plus memory length `T`.
 #[derive(Debug, Clone)]
 pub struct SdoStreamConfig {
@@ -10,6 +25,7 @@ pub struct SdoStreamConfig {
     pub t: f64,
     /// Feature dimension; `0` until inferred from the first data point.
     pub n_features: usize,
+    pub batch_mode: StreamBatchMode,
 }
 
 impl SdoStreamConfig {
@@ -18,7 +34,13 @@ impl SdoStreamConfig {
             base: SdoConfig { k, x, rho, seed },
             t,
             n_features: 0,
+            batch_mode: StreamBatchMode::Incremental,
         }
+    }
+
+    pub fn with_batch_mode(mut self, mode: StreamBatchMode) -> Self {
+        self.batch_mode = mode;
+        self
     }
 
     pub fn k(&self) -> usize {
@@ -41,6 +63,11 @@ impl SdoStreamConfig {
         self.base.validate_core().map_err(SdoStreamError::from)?;
         if self.t <= 0.0 || !self.t.is_finite() {
             return Err(SdoStreamError::InvalidT { t: self.t });
+        }
+        if let StreamBatchMode::Parallel { chunk_size } = self.batch_mode {
+            if chunk_size == 0 {
+                return Err(SdoStreamError::InvalidChunkSize);
+            }
         }
         Ok(())
     }

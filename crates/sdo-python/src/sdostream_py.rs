@@ -1,11 +1,14 @@
 use numpy::{PyArray1, PyReadonlyArray1, PyReadonlyArray2};
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
-use sdostream::{SdoStream, SdoStreamConfig, SdoStreamError};
+use sdostream::{SdoStream, SdoStreamConfig, SdoStreamError, StreamBatchMode};
 
 use crate::sdo_py::map_sdo_error;
 
 /// Streaming Sparse Data Observers outlier detector (dSalmon-style API).
+///
+/// ``batch_mode="parallel"`` runs phase 1 on a per-chunk model snapshot; scores may
+/// differ from ``"incremental"`` (the default).
 #[pyclass]
 pub struct SDOstream {
     model: SdoStream,
@@ -14,9 +17,26 @@ pub struct SDOstream {
 #[pymethods]
 impl SDOstream {
     #[new]
-    #[pyo3(signature = (k, x, t, *, rho=0.1, random_state=None))]
-    fn new(k: usize, x: usize, t: f64, rho: f64, random_state: Option<u64>) -> PyResult<Self> {
-        let config = SdoStreamConfig::new(k, x, rho, random_state.unwrap_or(0), t);
+    #[pyo3(signature = (k, x, t, *, rho=0.1, random_state=None, batch_mode="incremental", chunk_size=512))]
+    fn new(
+        k: usize,
+        x: usize,
+        t: f64,
+        rho: f64,
+        random_state: Option<u64>,
+        batch_mode: &str,
+        chunk_size: usize,
+    ) -> PyResult<Self> {
+        let mut config = SdoStreamConfig::new(k, x, rho, random_state.unwrap_or(0), t);
+        config = match batch_mode {
+            "incremental" => config,
+            "parallel" => config.with_batch_mode(StreamBatchMode::Parallel { chunk_size }),
+            other => {
+                return Err(PyValueError::new_err(format!(
+                    "batch_mode must be 'incremental' or 'parallel', got '{other}'"
+                )));
+            }
+        };
         let model = SdoStream::new(config).map_err(map_sdostream_error)?;
         Ok(Self { model })
     }
@@ -105,6 +125,22 @@ impl SDOstream {
     #[getter]
     fn data_points_processed(&self) -> i64 {
         self.model.data_points_processed()
+    }
+
+    #[getter]
+    fn batch_mode_(&self) -> &'static str {
+        match self.model.config().batch_mode {
+            StreamBatchMode::Incremental => "incremental",
+            StreamBatchMode::Parallel { .. } => "parallel",
+        }
+    }
+
+    #[getter]
+    fn chunk_size_(&self) -> Option<usize> {
+        match self.model.config().batch_mode {
+            StreamBatchMode::Incremental => None,
+            StreamBatchMode::Parallel { chunk_size } => Some(chunk_size),
+        }
     }
 }
 

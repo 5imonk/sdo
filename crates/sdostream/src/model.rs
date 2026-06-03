@@ -1,14 +1,17 @@
 use std::collections::HashMap;
+use std::sync::RwLock;
 
 use sdo::{DuplicateKey, ObserverHandle, ObserverIndex, SdoModel};
 
-use crate::observer::{faded_observations, observer_is_worse, FadedSortKey, StreamMeta};
+use crate::observer::StreamMeta;
+use crate::rank_cache::RankCache;
 
 /// Dynamic streaming SDO model: [`SdoModel`] core plus fading and per-observer times.
 pub struct SdoStreamModel {
     pub(crate) core: SdoModel,
     pub(crate) stream_meta: HashMap<ObserverIndex, StreamMeta>,
     pub(crate) fading: f64,
+    rank_cache: RwLock<RankCache>,
 }
 
 impl SdoStreamModel {
@@ -17,6 +20,7 @@ impl SdoStreamModel {
             core: SdoModel::new_empty(k, x, rho, n_features),
             stream_meta: HashMap::new(),
             fading,
+            rank_cache: RwLock::new(RankCache::new()),
         }
     }
 
@@ -56,6 +60,10 @@ impl SdoStreamModel {
         self.core.n_active_observers()
     }
 
+    pub fn has_observer(&self, obs: ObserverIndex) -> bool {
+        self.core.entry_id(obs).is_some()
+    }
+
     pub fn is_active(&self, obs: ObserverIndex) -> bool {
         self.core.is_active(obs)
     }
@@ -64,31 +72,8 @@ impl SdoStreamModel {
         self.core.knn(point, k_neighbors)
     }
 
-    fn max_time_touched(&self, now: f64) -> f64 {
-        self.stream_meta
-            .values()
-            .map(|m| m.time_touched)
-            .fold(now, f64::max)
-    }
-
-    pub fn indices_sorted_faded(&self, now: f64) -> Vec<ObserverIndex> {
-        let common = self.max_time_touched(now);
-        let mut keys: Vec<FadedSortKey> = self
-            .core
-            .iter_active_nodes()
-            .map(|(obs, _)| {
-                let meta = self.stream_meta.get(&obs).expect("stream meta");
-                FadedSortKey {
-                    faded_p: faded_observations(&self.core, meta, obs, self.fading, now, common),
-                    observer_index: obs,
-                }
-            })
-            .collect();
-        keys.sort();
-        keys.into_iter().map(|k| k.observer_index).collect()
-    }
-
-    pub fn observations_sum(&self, now: f64) -> f64 {
+    /// Full scan of faded observation counts at `now` (no cache).
+    pub(crate) fn observations_sum_uncached(&self, now: f64) -> f64 {
         self.core
             .iter_active_nodes()
             .map(|(obs, _)| {
@@ -99,16 +84,58 @@ impl SdoStreamModel {
             .sum()
     }
 
+    /// Cached sum of faded observation counts at `now`.
+    pub fn observations_sum(&self, now: f64) -> f64 {
+        self.rank_cache
+            .write()
+            .expect("rank cache lock")
+            .observations_sum(self, now)
+    }
+
+    /// Worst observer for replacement at `now` (uses age-weighted comparison).
     pub fn worst_index(&self, now: f64) -> Option<ObserverIndex> {
-        let sorted = self.indices_sorted_faded(now);
-        let first = *sorted.first()?;
-        let mut worst = first;
-        for &obs in sorted.iter().skip(1) {
-            if observer_is_worse(&self.core, &self.stream_meta, obs, worst, self.fading, now) {
-                worst = obs;
-            }
+        self.rank_cache
+            .write()
+            .expect("rank cache lock")
+            .worst_index(self, now)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn worst_index_uncached(&self, now: f64) -> Option<ObserverIndex> {
+        use crate::observer::observer_is_worse;
+
+        let mut worst: Option<ObserverIndex> = None;
+        for (obs, _) in self.core.iter_active_nodes() {
+            worst = Some(match worst {
+                None => obs,
+                Some(w) if observer_is_worse(
+                    &self.core,
+                    &self.stream_meta,
+                    obs,
+                    w,
+                    self.fading,
+                    now,
+                ) =>
+                {
+                    obs
+                }
+                Some(w) => w,
+            });
         }
-        Some(worst)
+        worst
+    }
+
+    /// Hypothetical faded counts (fade+1) for sampling; does not mutate the model.
+    pub fn preview_nearest_sum(&self, nearest: &[(ObserverIndex, f64)], now: f64) -> f64 {
+        nearest
+            .iter()
+            .map(|&(obs, _)| {
+                let meta = self.stream_meta.get(&obs).expect("stream meta");
+                let count = self.core.count(obs).unwrap_or(0.0);
+                let faded = count * self.fading.powf(now - meta.time_touched);
+                faded + 1.0
+            })
+            .sum()
     }
 
     pub fn insert(
@@ -124,6 +151,10 @@ impl SdoStreamModel {
                 time_added: now,
             },
         );
+        self.rank_cache
+            .write()
+            .expect("rank cache lock")
+            .on_insert(self, handle.observer_index, now);
         Ok(handle)
     }
 
@@ -135,20 +166,27 @@ impl SdoStreamModel {
     ) -> std::result::Result<ObserverHandle, DuplicateKey> {
         self.core.remove_observer(worst);
         self.stream_meta.remove(&worst);
+        self.rank_cache
+            .write()
+            .expect("rank cache lock")
+            .on_remove(worst);
         self.insert(coords, now)
     }
 
-    pub fn update_nearest(&mut self, nearest: &[(ObserverIndex, f64)], now: f64) -> f64 {
-        let mut nearest_sum = 0.0;
+    /// Apply phase-3 fit from stored kNN; skips observers removed in phase 2.
+    pub fn apply_fit_nearest(&mut self, nearest: &[(ObserverIndex, f64)], now: f64) {
+        let mut cache = self.rank_cache.write().expect("rank cache lock");
         for &(obs, _) in nearest {
+            if !self.has_observer(obs) {
+                continue;
+            }
             let meta = self.stream_meta.get_mut(&obs).expect("stream meta");
             let mut count = self.core.count(obs).unwrap_or(0.0);
             count *= self.fading.powf(now - meta.time_touched);
             count += 1.0;
             self.core.set_count(obs, count);
             meta.time_touched = now;
-            nearest_sum += count;
+            cache.on_fit_observer(self, obs, now);
         }
-        nearest_sum
     }
 }

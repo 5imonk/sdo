@@ -20,4 +20,6 @@ pub enum SdoStreamError {
     },
     #[error("times length {got} != n_rows {rows}")]
     TimesLengthMismatch { got: usize, rows: usize },
+    #[error("parallel batch chunk_size must be > 0")]
+    InvalidChunkSize,
 }

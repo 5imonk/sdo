@@ -27,31 +27,6 @@ pub fn age_factor(meta: &StreamMeta, fading: f64, now: f64) -> f64 {
     1.0 - fading.powf(now - meta.time_added)
 }
 
-/// Sort key: higher faded `P` first, then lower `observer_index` (dSalmon `ObserverCompare`).
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct FadedSortKey {
-    pub faded_p: f64,
-    pub observer_index: ObserverIndex,
-}
-
-impl Eq for FadedSortKey {}
-
-impl PartialOrd for FadedSortKey {
-    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
-        Some(self.cmp(other))
-    }
-}
-
-impl Ord for FadedSortKey {
-    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
-        self.faded_p
-            .partial_cmp(&other.faded_p)
-            .unwrap_or(std::cmp::Ordering::Equal)
-            .reverse()
-            .then_with(|| self.observer_index.cmp(&other.observer_index))
-    }
-}
-
 /// Returns true if `a` is worse than `b` for replacement (dSalmon `ObserverAvCompare`).
 pub fn observer_is_worse(
     model: &SdoModel,

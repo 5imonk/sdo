@@ -1,5 +1,4 @@
-use sdostream::SdoStreamConfig;
-use sdostream::SdoStream;
+use sdostream::{SdoStream, SdoStreamConfig, StreamBatchMode};
 
 fn config(k: usize, seed: u64) -> SdoStreamConfig {
     SdoStreamConfig::new(k, 3, 0.1, seed, 1_000.0)
@@ -34,6 +33,17 @@ fn learn_batch_finite_scores() {
 }
 
 #[test]
+fn learn_parallel_chunk_finite_scores() {
+    let cfg = config(8, 2).with_batch_mode(StreamBatchMode::Parallel { chunk_size: 8 });
+    let mut s = SdoStream::new(cfg).unwrap();
+    let data: Vec<f64> = (0..40 * 3).map(|i| (i as f64) * 0.01).collect();
+    let scores = s.learn(&data, 40, None).unwrap();
+    assert_eq!(scores.len(), 40);
+    assert!(scores.iter().all(|s| s.is_finite()));
+    assert!(s.observer_count() <= 8);
+}
+
+#[test]
 fn score_without_update() {
     let mut s = SdoStream::new(config(6, 3)).unwrap();
     for i in 0..20 {
@@ -51,4 +61,13 @@ fn data_points_processed_increments() {
     s.fit_predict(&[0.0, 0.0], 0.0).unwrap();
     s.fit_predict(&[1.0, 1.0], 1.0).unwrap();
     assert_eq!(s.data_points_processed(), 2);
+}
+
+#[test]
+fn observations_sum_positive_after_learn() {
+    let mut s = SdoStream::new(config(5, 3)).unwrap();
+    for i in 0..5 {
+        s.fit_predict(&[i as f64, i as f64 * 0.1], i as f64).unwrap();
+    }
+    assert!(s.stream_model().observations_sum(10.0) > 0.0);
 }

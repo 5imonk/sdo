@@ -673,6 +673,7 @@ dependencies = [
  "mtree",
  "rand",
  "rand_chacha",
+ "rayon",
  "sdo",
  "thiserror",
 ]

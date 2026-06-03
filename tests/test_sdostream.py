@@ -54,3 +54,13 @@ def test_getters():
     assert s.x == 4
     assert s.T == 2000.0
     assert s.rho == 0.2
+
+
+def test_parallel_batch_mode():
+    s = SDOstream(k=5, x=3, t=1000.0, random_state=6, batch_mode="parallel", chunk_size=8)
+    assert s.batch_mode_ == "parallel"
+    assert s.chunk_size_ == 8
+    X = np.random.randn(20, 2).astype(np.float64)
+    scores = s.learn(X)
+    assert scores.shape == (20,)
+    assert np.all(np.isfinite(scores))
