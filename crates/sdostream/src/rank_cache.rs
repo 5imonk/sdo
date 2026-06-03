@@ -25,6 +25,10 @@ impl RankCache {
         }
     }
 
+    pub(crate) fn seed_at(&mut self, model: &SdoStreamModel, now: f64) {
+        self.rebuild(model, now);
+    }
+
     fn rebuild(&mut self, model: &SdoStreamModel, now: f64) {
         self.now = now;
         self.contributions.clear();

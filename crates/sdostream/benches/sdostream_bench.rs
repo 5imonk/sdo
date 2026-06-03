@@ -9,9 +9,8 @@ fn bench_learn_mode(c: &mut Criterion, mode: &str, batch_mode: StreamBatchMode) 
     for &(k, dim) in &[(50usize, 32usize), (200, 32)] {
         let label = format!("k={k}_dim={dim}");
         group.bench_function(label, |b| {
-            let mut config = SdoStreamConfig::new(k, 5, 0.1, 42, 10_000.0)
+            let config = SdoStreamConfig::new(k, 5, 0.1, 42, 10_000.0, dim)
                 .with_batch_mode(batch_mode);
-            config.n_features = dim;
             let n = 10_000usize;
             let mut rng = ChaCha8Rng::seed_from_u64(0);
             let data: Vec<f64> = (0..n * dim).map(|_| rng.gen::<f64>()).collect();
@@ -26,8 +25,7 @@ fn bench_learn_mode(c: &mut Criterion, mode: &str, batch_mode: StreamBatchMode) 
 
 fn bench_fit_predict(c: &mut Criterion) {
     let mut group = c.benchmark_group("fit_predict_row");
-    let mut config = SdoStreamConfig::new(50, 5, 0.1, 42, 10_000.0);
-    config.n_features = 32;
+    let config = SdoStreamConfig::new(50, 5, 0.1, 42, 10_000.0, dim);
     let n = 10_000usize;
     let dim = 32;
     let mut rng = ChaCha8Rng::seed_from_u64(0);

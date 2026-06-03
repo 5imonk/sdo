@@ -19,6 +19,7 @@ pub struct RowFit {
 }
 
 impl RowPredict {
+    #[allow(dead_code)]
     pub(crate) fn empty() -> Self {
         Self {
             score: 0.0,

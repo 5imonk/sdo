@@ -26,12 +26,12 @@ sdo/
 
 **`sdo`** (batch): `SdoModel` holds `MTree<Point, f64>` (coordinates in the key, observation count in the value), stable `ObserverIndex` values, and `HashMap<ObserverIndex, EntryId>` for tree handles. `insert_observer` returns `ObserverHandle { observer_index, entry_id }`; logical sort via `observers_sorted()`.
 
-**`sdostream`** (streaming): `SdoStreamModel { core: SdoModel, stream_meta, fading }` — per-observer timestamps in `HashMap<ObserverIndex, StreamMeta>`; fading helpers in `sdostream::observer`. Batch `learn` uses a **3-phase pipeline** per row/chunk: **predict** (single kNN + score) → **sample/replace** → **fit** (count updates from predict kNN, skipping removed observers). `StreamBatchMode::Incremental` (default) is exact; `Parallel { chunk_size }` runs phase 1 (and chunk setup) with rayon against a chunk-start model snapshot.
+**`sdostream`** (streaming): `SdoStreamModel { core: SdoModel, stream_meta, fading }` — starts with a **full initial model** of `k` observers (see `InitialModelSpec`). Per-observer timestamps in `HashMap<ObserverIndex, StreamMeta>`; fading helpers in `sdostream::observer`. Batch `learn` uses a **3-phase pipeline** per row/chunk: **predict** (single kNN + score) → **sample/replace** → **fit** (count updates from predict kNN, skipping removed observers). `StreamBatchMode::Incremental` (default) is exact; `Parallel { chunk_size }` runs phase 1 (and chunk setup) with rayon against a chunk-start model snapshot.
 
 | Crate | Modules |
 |-------|---------|
 | `sdo` | `config`, `error`, `model`, `observer`, `score`, `search`, `train` |
-| `sdostream` | `batch`, `config`, `error`, `learn`, `model`, `observer`, `pipeline`, `rank_cache`, `score`, `search`, `stream` |
+| `sdostream` | `batch`, `config`, `error`, `init`, `learn`, `model`, `observer`, `pipeline`, `rank_cache`, `score`, `search`, `stream` |
 
 ## Requirements
 
@@ -70,10 +70,12 @@ scores = det.predict(X)          # scores without retraining
 
 ### SDOstream (streaming)
 
+SDOstream always starts with a **full model** of exactly `k` observers. By default they are random points in `[0, 1]^d` at `t0 = 0` with random observation counts in `[0, 1)`.
+
 ```python
 from sdo import SDOstream
 
-stream = SDOstream(k=50, x=5, t=10_000.0, rho=0.1, random_state=42)
+stream = SDOstream(k=50, x=5, t=10_000.0, n_features=32, rho=0.1, random_state=42)
 X = np.random.randn(1000, 32).astype(np.float64)
 
 scores = stream.fit_predict(X)   # update model + outlier scores
@@ -81,11 +83,28 @@ scores = stream.learn(X)         # alias for fit_predict
 scores_only = stream.predict(X)  # scores without updating the model
 ```
 
+Optional initial model (modes 2–4):
+
+```python
+# given points + t0 + random counts
+stream = SDOstream(k=50, x=5, t=10_000.0, n_features=32, t0=0.0, initial_points=points)
+
+# given points + t0 + given counts
+stream = SDOstream(
+    k=50, x=5, t=10_000.0, n_features=32, t0=0.0,
+    initial_points=points, initial_counts=counts,
+)
+```
+
 | Parameter | Meaning |
 |-----------|---------|
-| `k` | Target number of observers in the model |
+| `k` | Number of observers (fixed after construction; sampling replaces worst) |
 | `x` | Nearest observers for scoring and observation updates |
 | `t` | Memory length `T`; fading `f = exp(-1/T)` |
+| `n_features` | Input dimension (required at construction) |
+| `t0` | Initial observer time (default `0.0`) |
+| `initial_points` | `(k, n_features)` array, or `None` for random unit hypercube |
+| `initial_counts` | length-`k` array, or `None` for uniform random in `[0, 1)` |
 | `rho` | Fraction of idle observers |
 
 ## Parameters

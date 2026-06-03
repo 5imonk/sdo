@@ -47,10 +47,6 @@ fn predict_from_knn(
     fit_only: bool,
     observations_sum: f64,
 ) -> RowPredict {
-    if model.is_empty() {
-        return RowPredict::empty();
-    }
-
     let x = config.x();
     let y = stream_candidate_k(model);
     let need = x.max(y);
@@ -115,16 +111,7 @@ pub(crate) fn sample_row(
     rng: &mut ChaCha8Rng,
     session: StreamSession,
 ) -> bool {
-    let k = config.k();
     let sampling_prefactor = config.sampling_prefactor();
-
-    if model.is_empty() {
-        model
-            .insert(point.to_vec(), now)
-            .expect("first insert cannot duplicate key");
-        return true;
-    }
-
     let observations_sum = predict.observations_sum + predict.nearest.len() as f64;
 
     // P(sample) ∝ preview_nearest_sum * (now - last_added_time)
@@ -134,18 +121,12 @@ pub(crate) fn sample_row(
         < (sampling_prefactor * predict.preview_nearest_sum * (now - session.last_added_time));
 
     if add_as_observer {
-        if model.len() < k {
-            model
-                .insert(point.to_vec(), now)
-                .expect("insert under capacity");
-        } else {
-            let worst = model
-                .worst_index(now)
-                .expect("non-empty model has worst observer");
-            model
-                .replace(worst, point.to_vec(), now)
-                .expect("replace with new coords");
-        }
+        let worst = model
+            .worst_index(now)
+            .expect("full model always has a worst observer");
+        model
+            .replace(worst, point.to_vec(), now)
+            .expect("replace with new coords");
         true
     } else {
         false
@@ -162,11 +143,6 @@ pub(crate) fn process_row(
     rng: &mut ChaCha8Rng,
     session: StreamSession,
 ) -> (f64, bool) {
-    if model.is_empty() {
-        let sampled = sample_row(model, config, &RowPredict::empty(), point, now, rng, session);
-        return (0.0, sampled);
-    }
-
     let observations_sum = observations_sum_at(model, now, true);
     let predict = predict_from_knn(model, config, point, now, fit_only, observations_sum);
     let sampled = sample_row(model, config, &predict, point, now, rng, session);
@@ -208,13 +184,26 @@ pub(crate) fn process_row_with_session(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use rand_chacha::ChaCha8Rng;
+    use rand_chacha::rand_core::SeedableRng;
+
+    use crate::init::InitialModelSpec;
+
+    fn full_model(k: usize, n_features: usize) -> SdoStreamModel {
+        let mut rng = ChaCha8Rng::seed_from_u64(0);
+        SdoStreamModel::from_initial(k, 1, 0.0, n_features, 0.99, &InitialModelSpec::default(), &mut rng)
+            .unwrap()
+    }
 
     #[test]
     fn fit_skips_removed_observer() {
-        let mut model = SdoStreamModel::new_empty(2, 1, 0.0, 2, 0.99);
-        let h0 = model.insert(vec![0.0, 0.0], 0.0).unwrap();
-        let _h1 = model.insert(vec![10.0, 10.0], 0.0).unwrap();
-        let obs0 = h0.observer_index;
+        let mut model = full_model(2, 2);
+        let obs0 = model
+            .core
+            .iter_active_nodes()
+            .next()
+            .map(|(idx, _)| idx)
+            .unwrap();
         let nearest = vec![(obs0, 0.1)];
         model.replace(obs0, vec![5.0, 5.0], 1.0).unwrap();
         model.apply_fit_nearest(&nearest, 1.0);

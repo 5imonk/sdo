@@ -1,8 +1,11 @@
 use std::collections::HashMap;
 use std::sync::RwLock;
 
-use sdo::{DuplicateKey, ObserverHandle, ObserverIndex, SdoModel};
+use rand_chacha::ChaCha8Rng;
+use sdo::{DuplicateKey, ObserverHandle, ObserverIndex, SdoError, SdoModel};
 
+use crate::error::{Result, SdoStreamError};
+use crate::init::InitialModelSpec;
 use crate::observer::StreamMeta;
 use crate::rank_cache::RankCache;
 
@@ -22,6 +25,45 @@ impl SdoStreamModel {
             fading,
             rank_cache: RwLock::new(RankCache::new()),
         }
+    }
+
+    /// Build a full model with exactly `k` observers from `spec`.
+    pub fn from_initial(
+        k: usize,
+        x: usize,
+        rho: f64,
+        n_features: usize,
+        fading: f64,
+        spec: &InitialModelSpec,
+        rng: &mut ChaCha8Rng,
+    ) -> Result<Self> {
+        spec.validate(k, n_features)?;
+
+        let mut model = Self::new_empty(k, x, rho, n_features, fading);
+        let points = spec.resolve_points(k, n_features, rng);
+        let counts = spec.resolve_counts(k, rng);
+
+        for (coords, count) in points.into_iter().zip(counts) {
+            let handle = model
+                .core
+                .insert_observer(coords, count)
+                .map_err(|DuplicateKey| SdoStreamError::Sdo(SdoError::DuplicateKey))?;
+            model.stream_meta.insert(
+                handle.observer_index,
+                StreamMeta {
+                    time_touched: spec.t0,
+                    time_added: spec.t0,
+                },
+            );
+        }
+
+        debug_assert_eq!(model.len(), k);
+        model
+            .rank_cache
+            .write()
+            .expect("rank cache lock")
+            .seed_at(&model, spec.t0);
+        Ok(model)
     }
 
     pub fn len(&self) -> usize {

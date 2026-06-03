@@ -1,11 +1,18 @@
 use numpy::{PyArray1, PyReadonlyArray1, PyReadonlyArray2};
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
-use sdostream::{SdoStream, SdoStreamConfig, SdoStreamError, StreamBatchMode};
+use sdostream::{
+    InitialCounts, InitialModelSpec, InitialPoints, SdoStream, SdoStreamConfig, SdoStreamError,
+    StreamBatchMode,
+};
 
 use crate::sdo_py::map_sdo_error;
 
 /// Streaming Sparse Data Observers outlier detector (dSalmon-style API).
+///
+/// The model starts with exactly ``k`` observers (full initial model). By default
+/// they are random points in ``[0, 1]^n_features`` at ``t0=0`` with random counts
+/// in ``[0, 1)``.
 ///
 /// ``batch_mode="parallel"`` runs phase 1 on a per-chunk model snapshot; scores may
 /// differ from ``"incremental"`` (the default).
@@ -17,17 +24,72 @@ pub struct SDOstream {
 #[pymethods]
 impl SDOstream {
     #[new]
-    #[pyo3(signature = (k, x, t, *, rho=0.1, random_state=None, batch_mode="incremental", chunk_size=512))]
+    #[pyo3(signature = (
+        k,
+        x,
+        t,
+        *,
+        n_features,
+        rho=0.1,
+        random_state=None,
+        t0=0.0,
+        initial_points=None,
+        initial_counts=None,
+        batch_mode="incremental",
+        chunk_size=512,
+    ))]
     fn new(
         k: usize,
         x: usize,
         t: f64,
+        n_features: usize,
         rho: f64,
         random_state: Option<u64>,
+        t0: f64,
+        initial_points: Option<PyReadonlyArray2<f64>>,
+        initial_counts: Option<PyReadonlyArray1<f64>>,
         batch_mode: &str,
         chunk_size: usize,
     ) -> PyResult<Self> {
-        let mut config = SdoStreamConfig::new(k, x, rho, random_state.unwrap_or(0), t);
+        if n_features == 0 {
+            return Err(PyValueError::new_err("n_features must be > 0"));
+        }
+
+        let points = match initial_points {
+            None => InitialPoints::RandomUnitSquare,
+            Some(arr) => {
+                let (rows, cols, data) = parse_x(arr)?;
+                if rows != k {
+                    return Err(PyValueError::new_err(format!(
+                        "initial_points must have {k} rows, got {rows}"
+                    )));
+                }
+                if cols != n_features {
+                    return Err(PyValueError::new_err(format!(
+                        "initial_points has {cols} columns but n_features is {n_features}"
+                    )));
+                }
+                InitialPoints::Given(data)
+            }
+        };
+
+        let counts = match initial_counts {
+            None => InitialCounts::Random,
+            Some(arr) => {
+                let data = parse_1d(arr, "initial_counts")?;
+                if data.len() != k {
+                    return Err(PyValueError::new_err(format!(
+                        "initial_counts length {} != k {k}",
+                        data.len()
+                    )));
+                }
+                InitialCounts::Given(data)
+            }
+        };
+
+        let mut config = SdoStreamConfig::new(k, x, rho, random_state.unwrap_or(0), t, n_features)
+            .with_initial(InitialModelSpec { points, t0, counts });
+
         config = match batch_mode {
             "incremental" => config,
             "parallel" => config.with_batch_mode(StreamBatchMode::Parallel { chunk_size }),
@@ -69,11 +131,6 @@ impl SDOstream {
     ) -> PyResult<Py<PyArray1<f64>>> {
         let (n_rows, n_cols, data) = parse_x(x)?;
         let n_features = self.model.config().n_features;
-        if n_features == 0 {
-            return Err(PyValueError::new_err(
-                "SDOstream has no feature dimension yet; call fit_predict or learn first",
-            ));
-        }
         if n_cols != n_features {
             return Err(PyValueError::new_err(format!(
                 "X has {n_cols} features but model expects {n_features}"
@@ -110,6 +167,11 @@ impl SDOstream {
     #[getter]
     fn rho(&self) -> f64 {
         self.model.config().rho()
+    }
+
+    #[getter]
+    fn n_features_(&self) -> usize {
+        self.model.config().n_features
     }
 
     #[getter]
@@ -150,7 +212,13 @@ fn fit_predict_batch(
     x: PyReadonlyArray2<f64>,
     time: Option<PyReadonlyArray1<f64>>,
 ) -> PyResult<Vec<f64>> {
-    let (n_rows, _n_cols, data) = parse_x(x)?;
+    let (n_rows, n_cols, data) = parse_x(x)?;
+    if n_cols != stream.config().n_features {
+        return Err(PyValueError::new_err(format!(
+            "X has {n_cols} features but model expects {}",
+            stream.config().n_features
+        )));
+    }
     let times_vec = parse_time(time, n_rows)?;
     py.allow_threads(|| {
         stream
@@ -178,25 +246,34 @@ fn parse_x(x: PyReadonlyArray2<f64>) -> PyResult<(usize, usize, Vec<f64>)> {
     Ok((n_rows, n_cols, data))
 }
 
+fn parse_1d(arr: PyReadonlyArray1<f64>, name: &str) -> PyResult<Vec<f64>> {
+    let array = arr.as_array();
+    if array.ndim() != 1 {
+        return Err(PyValueError::new_err(format!("{name} must be a 1D array")));
+    }
+    array
+        .as_slice()
+        .map(|s| s.to_vec())
+        .ok_or_else(|| {
+            PyValueError::new_err(format!(
+                "{name} must be C-contiguous float64; use numpy.ascontiguousarray"
+            ))
+        })
+}
+
 fn parse_time(time: Option<PyReadonlyArray1<f64>>, n_rows: usize) -> PyResult<Option<Vec<f64>>> {
     let Some(t) = time else {
         return Ok(None);
     };
-    let arr = t.as_array();
-    if arr.ndim() != 1 {
-        return Err(PyValueError::new_err("time must be a 1D array"));
-    }
-    if arr.len() != n_rows {
+    let data = parse_1d(t, "time")?;
+    if data.len() != n_rows {
         return Err(PyValueError::new_err(format!(
             "time length {} != number of rows {}",
-            arr.len(),
+            data.len(),
             n_rows
         )));
     }
-    let slice = arr
-        .as_slice()
-        .ok_or_else(|| PyValueError::new_err("time must be C-contiguous float64"))?;
-    Ok(Some(slice.to_vec()))
+    Ok(Some(data))
 }
 
 pub fn map_sdostream_error(err: SdoStreamError) -> PyErr {

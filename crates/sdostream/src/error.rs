@@ -8,7 +8,7 @@ pub enum SdoStreamError {
     Sdo(#[from] sdo::SdoError),
     #[error("T must be positive and finite, got {t}")]
     InvalidT { t: f64 },
-    #[error("n_features not set yet; pass data via fit_predict or learn first")]
+    #[error("n_features must be set at construction")]
     DimensionUnset,
     #[error("point dimension {got} != n_features {expected}")]
     DimensionMismatch { got: usize, expected: usize },
@@ -22,4 +22,18 @@ pub enum SdoStreamError {
     TimesLengthMismatch { got: usize, rows: usize },
     #[error("parallel batch chunk_size must be > 0")]
     InvalidChunkSize,
+    #[error("initial time t0 must be finite, got {t0}")]
+    InvalidInitialTime { t0: f64 },
+    #[error(
+        "initial_points length {len} != k * n_features ({expected_rows} * {n_features})"
+    )]
+    InitialPointsShape {
+        len: usize,
+        expected_rows: usize,
+        n_features: usize,
+    },
+    #[error("initial_counts length {got} != k {expected}")]
+    InitialCountsLength { got: usize, expected: usize },
+    #[error("initial_counts[{index}] must be finite and non-negative, got {count}")]
+    InvalidInitialCount { index: usize, count: f64 },
 }

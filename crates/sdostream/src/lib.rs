@@ -8,6 +8,7 @@
 mod batch;
 mod config;
 mod error;
+mod init;
 mod learn;
 mod model;
 mod observer;
@@ -20,6 +21,7 @@ mod stream;
 pub use batch::{RowFit, RowPredict};
 pub use config::{SdoStreamConfig, StreamBatchMode};
 pub use error::{Result, SdoStreamError};
+pub use init::{InitialCounts, InitialModelSpec, InitialPoints};
 pub use model::SdoStreamModel;
 pub use sdo::{
     observer_ge, observer_gt, EntryId, ObserverHandle, ObserverIndex, SdoConfig, SdoError,

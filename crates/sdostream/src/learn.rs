@@ -86,18 +86,6 @@ pub(crate) fn learn_parallel_chunks(
     let mut row = 0usize;
 
     while row < n_rows {
-        if model.is_empty() {
-            let start = row * n_cols;
-            let point = &data[start..start + n_cols];
-            let now = times[row];
-            let (score, sampled) = process_row(model, config, point, now, false, rng, *session);
-            scores[row] = score;
-            *last_sampled = sampled;
-            session.advance_after_row(now, sampled);
-            row += 1;
-            continue;
-        }
-
         let chunk_end = (row + chunk_size).min(n_rows);
         let indices: Vec<usize> = (row..chunk_end).collect();
         process_chunk(

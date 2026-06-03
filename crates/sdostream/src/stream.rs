@@ -22,21 +22,25 @@ impl SdoStream {
         config.validate()?;
         let fading = config.fading();
         let seed = config.seed();
-        let n_features = config.n_features.max(1);
+        let t0 = config.initial.t0;
+        let mut rng = ChaCha8Rng::seed_from_u64(seed);
+        let model = SdoStreamModel::from_initial(
+            config.k(),
+            config.x(),
+            config.rho(),
+            config.n_features,
+            fading,
+            &config.initial,
+            &mut rng,
+        )?;
         Ok(Self {
-            model: SdoStreamModel::new_empty(
-                config.k(),
-                config.x(),
-                config.rho(),
-                n_features,
-                fading,
-            ),
+            model,
             config,
-            rng: ChaCha8Rng::seed_from_u64(seed),
+            rng,
             session: StreamSession {
                 last_index: 0,
                 last_added_index: 0,
-                last_added_time: 0.0,
+                last_added_time: t0,
             },
             last_sampled: false,
         })
@@ -63,11 +67,8 @@ impl SdoStream {
         self.session.last_index
     }
 
-    fn ensure_n_features(&mut self, dim: usize) -> Result<()> {
-        if self.config.n_features == 0 {
-            self.config.n_features = dim;
-            self.model.core.n_features = dim;
-        } else if self.config.n_features != dim {
+    fn ensure_n_features(&self, dim: usize) -> Result<()> {
+        if dim != self.config.n_features {
             return Err(SdoStreamError::DimensionMismatch {
                 got: dim,
                 expected: self.config.n_features,
@@ -77,9 +78,6 @@ impl SdoStream {
     }
 
     fn check_point(&self, point: &[f64]) -> Result<()> {
-        if self.config.n_features == 0 {
-            return Err(SdoStreamError::DimensionUnset);
-        }
         if point.len() != self.config.n_features {
             return Err(SdoStreamError::DimensionMismatch {
                 got: point.len(),

@@ -1,6 +1,7 @@
 use sdo::SdoConfig;
 
 use crate::error::{Result, SdoStreamError};
+use crate::init::InitialModelSpec;
 
 /// How batch [`crate::stream::SdoStream::learn`] processes rows.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -23,23 +24,31 @@ pub struct SdoStreamConfig {
     pub base: SdoConfig,
     /// Memory length `T`; fading factor `f = exp(-1/T)`.
     pub t: f64,
-    /// Feature dimension; `0` until inferred from the first data point.
+    /// Feature dimension (required at construction).
     pub n_features: usize,
     pub batch_mode: StreamBatchMode,
+    /// Initial full model: k observers at construction time.
+    pub initial: InitialModelSpec,
 }
 
 impl SdoStreamConfig {
-    pub fn new(k: usize, x: usize, rho: f64, seed: u64, t: f64) -> Self {
+    pub fn new(k: usize, x: usize, rho: f64, seed: u64, t: f64, n_features: usize) -> Self {
         Self {
             base: SdoConfig { k, x, rho, seed },
             t,
-            n_features: 0,
+            n_features,
             batch_mode: StreamBatchMode::Incremental,
+            initial: InitialModelSpec::default(),
         }
     }
 
     pub fn with_batch_mode(mut self, mode: StreamBatchMode) -> Self {
         self.batch_mode = mode;
+        self
+    }
+
+    pub fn with_initial(mut self, initial: InitialModelSpec) -> Self {
+        self.initial = initial;
         self
     }
 
@@ -64,11 +73,15 @@ impl SdoStreamConfig {
         if self.t <= 0.0 || !self.t.is_finite() {
             return Err(SdoStreamError::InvalidT { t: self.t });
         }
+        if self.n_features == 0 {
+            return Err(SdoStreamError::DimensionUnset);
+        }
         if let StreamBatchMode::Parallel { chunk_size } = self.batch_mode {
             if chunk_size == 0 {
                 return Err(SdoStreamError::InvalidChunkSize);
             }
         }
+        self.initial.validate(self.k(), self.n_features)?;
         Ok(())
     }
 
