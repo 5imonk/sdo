@@ -116,11 +116,15 @@ impl SdoStreamModel {
         self.core.knn(point, k_neighbors)
     }
 
+    /// All observer slots with stream metadata (active and idle).
+    pub(crate) fn stream_observer_indices(&self) -> impl Iterator<Item = ObserverIndex> + '_ {
+        self.stream_meta.keys().copied()
+    }
+
     /// Full scan of faded obs_count sum at `now` (no cache).
     pub(crate) fn observations_sum_uncached(&self, now: f64) -> f64 {
-        self.core
-            .iter_active_nodes()
-            .map(|(obs, _)| {
+        self.stream_observer_indices()
+            .map(|obs| {
                 let meta = self.stream_meta.get(&obs).expect("stream meta");
                 faded_obs_count(&self.core, meta, obs, self.fading, now)
             })
@@ -148,17 +152,18 @@ impl SdoStreamModel {
         use crate::observer::observer_is_worse;
 
         let mut worst: Option<ObserverIndex> = None;
-        for (obs, _) in self.core.iter_active_nodes() {
+        for obs in self.stream_observer_indices() {
             worst = Some(match worst {
                 None => obs,
-                Some(w) if observer_is_worse(
-                    &self.core,
-                    &self.stream_meta,
-                    obs,
-                    w,
-                    self.fading,
-                    now,
-                ) =>
+                Some(w)
+                    if observer_is_worse(
+                        &self.core,
+                        &self.stream_meta,
+                        obs,
+                        w,
+                        self.fading,
+                        now,
+                    ) =>
                 {
                     obs
                 }
@@ -182,10 +187,11 @@ impl SdoStreamModel {
                 age_at: now,
             },
         );
-        self.rank_cache
-            .write()
-            .expect("rank cache lock")
-            .on_insert(self, handle.observer_index, now);
+        self.rank_cache.write().expect("rank cache lock").on_insert(
+            self,
+            handle.observer_index,
+            now,
+        );
         Ok(handle)
     }
 
@@ -205,12 +211,7 @@ impl SdoStreamModel {
     }
 
     /// Apply fit from repaired `nearest`; updates **obs_count** only (not `age`).
-    pub fn apply_fit_nearest(
-        &mut self,
-        nearest: &[(ObserverIndex, f64)],
-        point: &[f64],
-        now: f64,
-    ) {
+    pub fn apply_fit_nearest(&mut self, nearest: &[(ObserverIndex, f64)], point: &[f64], now: f64) {
         let x = self.x();
         let need = x.max(candidate_k_from(self.k(), self.n_active_observers(), x));
         let fresh;

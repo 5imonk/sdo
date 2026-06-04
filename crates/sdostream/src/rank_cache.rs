@@ -33,7 +33,7 @@ impl RankCache {
         self.now = now;
         self.contributions.clear();
         self.observations_sum = 0.0;
-        for (obs, _) in model.core.iter_active_nodes() {
+        for obs in model.stream_observer_indices() {
             let meta = model.stream_meta.get(&obs).expect("stream meta");
             let contrib = faded_obs_count(&model.core, meta, obs, model.fading, now);
             self.contributions.insert(obs, contrib);
@@ -68,7 +68,7 @@ impl RankCache {
     pub fn worst_index(&mut self, model: &SdoStreamModel, now: f64) -> Option<ObserverIndex> {
         let _ = self.scale_to_now(model, now);
         let mut worst: Option<ObserverIndex> = None;
-        for (obs, _) in model.core.iter_active_nodes() {
+        for obs in model.stream_observer_indices() {
             worst = Some(match worst {
                 None => obs,
                 Some(w) if observer_is_worse(
@@ -190,5 +190,34 @@ mod tests {
         let meta = model.stream_meta.get(&idle).unwrap();
         assert!(meta.age > age_before);
         assert_eq!(meta.age_at, 5.0);
+    }
+
+    #[test]
+    fn worst_index_considers_idle_observers() {
+        use rand_chacha::rand_core::SeedableRng;
+        use rand_chacha::ChaCha8Rng;
+
+        use crate::init::{InitialCounts, InitialModelSpec, InitialPoints};
+
+        let mut rng = ChaCha8Rng::seed_from_u64(7);
+        let spec = InitialModelSpec {
+            points: InitialPoints::Given(vec![
+                0.0, 0.0, 1.0, 0.0, 0.0, 1.0, 1.0, 1.0,
+            ]),
+            counts: InitialCounts::Given(vec![10.0, 8.0, 0.01, 0.01]),
+            t0: 0.0,
+        };
+        let mut model =
+            SdoStreamModel::from_initial(4, 2, 0.5, 2, 0.99, &spec, &mut rng).unwrap();
+        let idle: Vec<_> = model
+            .stream_observer_indices()
+            .filter(|&obs| !model.is_active(obs))
+            .collect();
+        assert_eq!(idle.len(), 2);
+        let worst = model.worst_index(0.0).expect("worst");
+        assert!(
+            idle.contains(&worst),
+            "worst should be chosen from idle observers with lowest obs/age"
+        );
     }
 }
