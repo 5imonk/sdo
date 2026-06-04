@@ -2,8 +2,8 @@
 //!
 //! Algorithm reference: [dSalmon `SDOstream.h`](https://github.com/CN-TU/dSalmon/blob/master/cpp/SDOstream.h).
 //!
-//! Batch learning uses three phases per row/chunk: **predict** (kNN + score) → **sample/replace** → **fit**
-//! (count updates from predict kNN, skipping observers removed during sample).
+//! Batch learning: **query** (`nearest`, y candidates) → **sample/replace** (whole batch) →
+//! **repair** `nearest` → **fit** (`nearest_x`) → **predict** (`nearest_active_x`, smart requery).
 
 mod batch;
 mod config;
@@ -14,11 +14,12 @@ mod model;
 mod observer;
 mod pipeline;
 mod rank_cache;
+mod sampler;
 mod score;
 mod search;
 mod stream;
 
-pub use batch::{RowFit, RowPredict};
+pub use batch::{RowFit, RowOutcome, RowQuery};
 pub use config::{SdoStreamConfig, StreamBatchMode};
 pub use error::{Result, SdoStreamError};
 pub use init::{InitialCounts, InitialModelSpec, InitialPoints};

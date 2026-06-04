@@ -1,10 +1,9 @@
 use rand_chacha::ChaCha8Rng;
 
-use crate::batch::RowFit;
 use crate::config::{SdoStreamConfig, StreamBatchMode};
 use crate::error::Result;
 use crate::model::SdoStreamModel;
-use crate::pipeline::{predict_chunk, process_row, sample_row, StreamSession};
+use crate::pipeline::{process_batch, query_chunk, StreamSession};
 
 pub(crate) fn learn_incremental(
     model: &mut SdoStreamModel,
@@ -22,9 +21,20 @@ pub(crate) fn learn_incremental(
         let start = i * n_cols;
         let row = &data[start..start + n_cols];
         let now = times[i];
-        let (score, sampled) = process_row(model, config, row, now, false, rng, *session);
+        let batch_times = [session.last_batch_end_time, now];
+        let outcomes = process_batch(
+            model,
+            config,
+            &[row],
+            &[now],
+            None,
+            false,
+            rng,
+            &batch_times,
+        );
+        let (score, sampled) = outcomes.into_iter().next().unwrap_or((0.0, false));
         *last_sampled = sampled;
-        session.advance_after_row(now, sampled);
+        session.advance_after_row(now);
         scores.push(score);
     }
     scores
@@ -46,27 +56,36 @@ fn process_chunk(
         return;
     }
 
-    let predicts = predict_chunk(model, config, data, n_cols, row_indices, times, false);
+    let queries = query_chunk(model, config, data, n_cols, row_indices);
+    let chunk_times: Vec<f64> = row_indices.iter().map(|&i| times[i]).collect();
 
-    let mut fit_inputs = Vec::with_capacity(row_indices.len());
-    for (idx, predict) in row_indices.iter().zip(predicts.iter()) {
-        let i = *idx;
-        let start = i * n_cols;
-        let row = &data[start..start + n_cols];
-        let now = times[i];
-        scores[i] = predict.score;
+    let points: Vec<&[f64]> = row_indices
+        .iter()
+        .map(|&i| {
+            let start = i * n_cols;
+            &data[start..start + n_cols]
+        })
+        .collect();
+    let row_times: Vec<f64> = row_indices.iter().map(|&i| times[i]).collect();
 
-        let sampled = sample_row(model, config, predict, row, now, rng, *session);
-        *last_sampled = sampled;
-        session.advance_after_row(now, sampled);
-        fit_inputs.push(RowFit {
-            time: now,
-            nearest: predict.nearest.clone(),
-        });
+    let outcomes = process_batch(
+        model,
+        config,
+        &points,
+        &row_times,
+        Some(queries),
+        false,
+        rng,
+        &chunk_times,
+    );
+
+    for (idx, (score, sampled)) in row_indices.iter().zip(outcomes.iter()) {
+        scores[*idx] = *score;
+        *last_sampled = *sampled;
     }
 
-    for fit in fit_inputs {
-        model.apply_fit_nearest(&fit.nearest, fit.time);
+    if let Some(&last_i) = row_indices.last() {
+        session.advance_after_batch(times[last_i], row_indices.len());
     }
 }
 

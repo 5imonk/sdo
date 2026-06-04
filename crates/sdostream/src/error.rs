@@ -22,6 +22,8 @@ pub enum SdoStreamError {
     TimesLengthMismatch { got: usize, rows: usize },
     #[error("parallel batch chunk_size must be > 0")]
     InvalidChunkSize,
+    #[error("target_sampling_rate must be positive and finite, got {rate}")]
+    InvalidTargetSamplingRate { rate: f64 },
     #[error("initial time t0 must be finite, got {t0}")]
     InvalidInitialTime { t0: f64 },
     #[error(

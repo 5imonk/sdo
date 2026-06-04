@@ -132,7 +132,11 @@ mod tests {
         let h1 = model.insert(vec![1.0, 1.0], 1.0).unwrap();
         assert!((model.observations_sum(1.0) - model.observations_sum_uncached(1.0)).abs() < 1e-9);
 
-        model.apply_fit_nearest(&[(h0.observer_index, 0.1), (h1.observer_index, 0.2)], 2.0);
+        model.apply_fit_nearest(
+            &[(h0.observer_index, 0.1), (h1.observer_index, 0.2)],
+            &[0.5, 0.5],
+            2.0,
+        );
         assert!((model.observations_sum(2.0) - model.observations_sum_uncached(2.0)).abs() < 1e-9);
 
         model.replace(h1.observer_index, vec![5.0, 5.0], 3.0).unwrap();

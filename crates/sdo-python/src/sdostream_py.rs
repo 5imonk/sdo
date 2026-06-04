@@ -37,6 +37,7 @@ impl SDOstream {
         initial_counts=None,
         batch_mode="incremental",
         chunk_size=512,
+        target_sampling_rate=2.0,
     ))]
     fn new(
         k: usize,
@@ -50,6 +51,7 @@ impl SDOstream {
         initial_counts: Option<PyReadonlyArray1<f64>>,
         batch_mode: &str,
         chunk_size: usize,
+        target_sampling_rate: f64,
     ) -> PyResult<Self> {
         if n_features == 0 {
             return Err(PyValueError::new_err("n_features must be > 0"));
@@ -88,7 +90,8 @@ impl SDOstream {
         };
 
         let mut config = SdoStreamConfig::new(k, x, rho, random_state.unwrap_or(0), t, n_features)
-            .with_initial(InitialModelSpec { points, t0, counts });
+            .with_initial(InitialModelSpec { points, t0, counts })
+            .with_target_sampling_rate(target_sampling_rate);
 
         config = match batch_mode {
             "incremental" => config,
@@ -203,6 +206,11 @@ impl SDOstream {
             StreamBatchMode::Incremental => None,
             StreamBatchMode::Parallel { chunk_size } => Some(chunk_size),
         }
+    }
+
+    #[getter]
+    fn target_sampling_rate_(&self) -> f64 {
+        self.model.config().target_sampling_rate
     }
 }
 

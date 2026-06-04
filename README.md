@@ -26,12 +26,12 @@ sdo/
 
 **`sdo`** (batch): `SdoModel` holds `MTree<Point, f64>` (coordinates in the key, observation count in the value), stable `ObserverIndex` values, and `HashMap<ObserverIndex, EntryId>` for tree handles. `insert_observer` returns `ObserverHandle { observer_index, entry_id }`; logical sort via `observers_sorted()`.
 
-**`sdostream`** (streaming): `SdoStreamModel { core: SdoModel, stream_meta, fading }` — starts with a **full initial model** of `k` observers (see `InitialModelSpec`). Per-observer timestamps in `HashMap<ObserverIndex, StreamMeta>`; fading helpers in `sdostream::observer`. Batch `learn` uses a **3-phase pipeline** per row/chunk: **predict** (single kNN + score) → **sample/replace** → **fit** (count updates from predict kNN, skipping removed observers). `StreamBatchMode::Incremental` (default) is exact; `Parallel { chunk_size }` runs phase 1 (and chunk setup) with rayon against a chunk-start model snapshot.
+**`sdostream`** (streaming): `SdoStreamModel { core: SdoModel, stream_meta, fading }` — starts with a **full initial model** of `k` observers (see `InitialModelSpec`). Batch `learn` uses a **5-step pipeline** per batch/chunk: **query** (`nearest`, up to `y = max(x, candidate_k)` neighbors) → **sample/replace** all rows (collect batch-new observers) → **repair** each row’s `nearest` (incorporate batch inserts, drop stale) → **fit** (`apply_fit_nearest` on `nearest_x`; requery if fewer than `x` neighbors) → **predict** (`nearest_active_x` for scoring; requery if short or too few active). `StreamBatchMode::Incremental` (default) runs a batch of size 1; `Parallel { chunk_size }` snapshots query with rayon, then sample/repair/fit/predict sequentially on the mutated model.
 
 | Crate | Modules |
 |-------|---------|
 | `sdo` | `config`, `error`, `model`, `observer`, `score`, `search`, `train` |
-| `sdostream` | `batch`, `config`, `error`, `init`, `learn`, `model`, `observer`, `pipeline`, `rank_cache`, `score`, `search`, `stream` |
+| `sdostream` | `batch`, `config`, `error`, `init`, `learn`, `model`, `observer`, `pipeline`, `rank_cache`, `sampler`, `score`, `search`, `stream` |
 
 ## Requirements
 
@@ -105,6 +105,7 @@ stream = SDOstream(
 | `t0` | Initial observer time (default `0.0`) |
 | `initial_points` | `(k, n_features)` array, or `None` for random unit hypercube |
 | `initial_counts` | length-`k` array, or `None` for uniform random in `[0, 1)` |
+| `target_sampling_rate` | Target samples per time unit; sampling window = current batch times |
 | `rho` | Fraction of idle observers |
 
 ## Parameters

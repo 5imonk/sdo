@@ -29,6 +29,8 @@ pub struct SdoStreamConfig {
     pub batch_mode: StreamBatchMode,
     /// Initial full model: k observers at construction time.
     pub initial: InitialModelSpec,
+    /// Target sampling rate (samples per time unit); window = current batch timestamps.
+    pub target_sampling_rate: f64,
 }
 
 impl SdoStreamConfig {
@@ -39,7 +41,13 @@ impl SdoStreamConfig {
             n_features,
             batch_mode: StreamBatchMode::Incremental,
             initial: InitialModelSpec::default(),
+            target_sampling_rate: 2.0,
         }
+    }
+
+    pub fn with_target_sampling_rate(mut self, rate: f64) -> Self {
+        self.target_sampling_rate = rate;
+        self
     }
 
     pub fn with_batch_mode(mut self, mode: StreamBatchMode) -> Self {
@@ -76,6 +84,11 @@ impl SdoStreamConfig {
         if self.n_features == 0 {
             return Err(SdoStreamError::DimensionUnset);
         }
+        if self.target_sampling_rate <= 0.0 || !self.target_sampling_rate.is_finite() {
+            return Err(SdoStreamError::InvalidTargetSamplingRate {
+                rate: self.target_sampling_rate,
+            });
+        }
         if let StreamBatchMode::Parallel { chunk_size } = self.batch_mode {
             if chunk_size == 0 {
                 return Err(SdoStreamError::InvalidChunkSize);
@@ -95,8 +108,4 @@ impl SdoStreamConfig {
         1.0 - self.base.rho
     }
 
-    /// `k² / x / T` — dSalmon `sampling_prefactor`.
-    pub fn sampling_prefactor(&self) -> f64 {
-        (self.base.k * self.base.k) as f64 / self.base.x as f64 / self.t
-    }
 }

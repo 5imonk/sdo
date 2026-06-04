@@ -39,8 +39,7 @@ impl SdoStream {
             rng,
             session: StreamSession {
                 last_index: 0,
-                last_added_index: 0,
-                last_added_time: t0,
+                last_batch_end_time: t0,
             },
             last_sampled: false,
         })
@@ -99,12 +98,11 @@ impl SdoStream {
             fit_only,
             &mut self.rng,
             self.session.last_index,
-            self.session.last_added_index,
-            self.session.last_added_time,
+            self.session.last_batch_end_time,
         );
 
         self.last_sampled = sampled;
-        self.session.advance_after_row(now, sampled);
+        self.session.advance_after_row(now);
         Ok(score)
     }
 

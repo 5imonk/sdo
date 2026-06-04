@@ -2,6 +2,7 @@ use std::collections::HashMap;
 use std::sync::RwLock;
 
 use rand_chacha::ChaCha8Rng;
+use sdo::search::candidate_k_from;
 use sdo::{DuplicateKey, ObserverHandle, ObserverIndex, SdoError, SdoModel};
 
 use crate::error::{Result, SdoStreamError};
@@ -167,19 +168,6 @@ impl SdoStreamModel {
         worst
     }
 
-    /// Hypothetical faded counts (fade+1) for sampling; does not mutate the model.
-    pub fn preview_nearest_sum(&self, nearest: &[(ObserverIndex, f64)], now: f64) -> f64 {
-        nearest
-            .iter()
-            .map(|&(obs, _)| {
-                let meta = self.stream_meta.get(&obs).expect("stream meta");
-                let count = self.core.count(obs).unwrap_or(0.0);
-                let faded = count * self.fading.powf(now - meta.time_touched);
-                faded + 1.0
-            })
-            .sum()
-    }
-
     pub fn insert(
         &mut self,
         coords: Vec<f64>,
@@ -215,10 +203,25 @@ impl SdoStreamModel {
         self.insert(coords, now)
     }
 
-    /// Apply phase-3 fit from stored kNN; skips observers removed in phase 2.
-    pub fn apply_fit_nearest(&mut self, nearest: &[(ObserverIndex, f64)], now: f64) {
+    /// Apply fit from repaired `nearest`; updates counts for `nearest_x` (first x spatial neighbors).
+    /// Requeries kNN when `nearest` has fewer than `x` entries after repair.
+    pub fn apply_fit_nearest(
+        &mut self,
+        nearest: &[(ObserverIndex, f64)],
+        point: &[f64],
+        now: f64,
+    ) {
+        let x = self.x();
+        let need = x.max(candidate_k_from(self.k(), self.n_active_observers(), x));
+        let fresh;
+        let fit_neighbors = if nearest.len() < x {
+            fresh = self.knn(point, need);
+            fresh.as_slice()
+        } else {
+            nearest
+        };
         let mut cache = self.rank_cache.write().expect("rank cache lock");
-        for &(obs, _) in nearest {
+        for &(obs, _) in fit_neighbors.iter().take(x) {
             if !self.has_observer(obs) {
                 continue;
             }
