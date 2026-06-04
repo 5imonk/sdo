@@ -5,6 +5,7 @@
 //! - Phase 3: repair each row's `nearest` (batch inserts, stale removal).
 //! - Phase 4: `apply_fit_nearest` uses `nearest_x`; requeries if `nearest` is short.
 //! - Phase 5: `predict_score` uses `nearest_active_x`; requeries if short or too few active.
+//! - Phase 6: `apply_batch_age_end` updates theoretical `age` for all observers.
 
 use rand::Rng;
 use rand_chacha::ChaCha8Rng;
@@ -128,10 +129,8 @@ pub(crate) fn process_batch(
         repair_nearest(nearest_row, model, point, &batch_new);
     }
 
-    if !fit_only {
-        for (nearest_row, (&point, &now)) in nearest.iter().zip(points.iter().zip(times.iter())) {
-            model.apply_fit_nearest(nearest_row, point, now);
-        }
+    for (nearest_row, (&point, &now)) in nearest.iter().zip(points.iter().zip(times.iter())) {
+        model.apply_fit_nearest(nearest_row, point, now);
     }
 
     let mut outcomes = Vec::with_capacity(n);
@@ -143,6 +142,8 @@ pub(crate) fn process_batch(
         };
         outcomes.push((score, sampled_flags[i]));
     }
+
+    model.apply_batch_age_end(times);
     outcomes
 }
 

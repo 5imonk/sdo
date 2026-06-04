@@ -3,9 +3,9 @@ use std::collections::HashMap;
 use sdo::ObserverIndex;
 
 use crate::model::SdoStreamModel;
-use crate::observer::observer_is_worse;
+use crate::observer::{faded_obs_count, observer_is_worse};
 
-/// Cached faded observation sum for a fixed query time `now`.
+/// Cached faded obs_count sum for a fixed query time `now`.
 ///
 /// Updated incrementally on insert/replace/fit; full rebuild as fallback when dirty.
 pub(crate) struct RankCache {
@@ -35,8 +35,7 @@ impl RankCache {
         self.observations_sum = 0.0;
         for (obs, _) in model.core.iter_active_nodes() {
             let meta = model.stream_meta.get(&obs).expect("stream meta");
-            let count = model.core.count(obs).unwrap_or(0.0);
-            let contrib = count * model.fading.powf(now - meta.time_touched);
+            let contrib = faded_obs_count(&model.core, meta, obs, model.fading, now);
             self.contributions.insert(obs, contrib);
             self.observations_sum += contrib;
         }
@@ -67,6 +66,7 @@ impl RankCache {
     }
 
     pub fn worst_index(&mut self, model: &SdoStreamModel, now: f64) -> Option<ObserverIndex> {
+        let _ = self.scale_to_now(model, now);
         let mut worst: Option<ObserverIndex> = None;
         for (obs, _) in model.core.iter_active_nodes() {
             worst = Some(match worst {
@@ -112,8 +112,8 @@ impl RankCache {
             return;
         }
         self.scale_to_now(model, now);
-        let count = model.core.count(obs).unwrap_or(0.0);
-        let new_contrib = count;
+        let meta = model.stream_meta.get(&obs).expect("stream meta");
+        let new_contrib = faded_obs_count(&model.core, meta, obs, model.fading, now);
         match self.contributions.insert(obs, new_contrib) {
             Some(old) => self.observations_sum += new_contrib - old,
             None => self.observations_sum += new_contrib,
@@ -124,6 +124,7 @@ impl RankCache {
 #[cfg(test)]
 mod tests {
     use crate::model::SdoStreamModel;
+    use crate::observer::batch_age;
 
     #[test]
     fn cached_sum_and_worst_match_uncached() {
@@ -142,5 +143,52 @@ mod tests {
         model.replace(h1.observer_index, vec![5.0, 5.0], 3.0).unwrap();
         assert!((model.observations_sum(3.0) - model.observations_sum_uncached(3.0)).abs() < 1e-9);
         assert_eq!(model.worst_index(3.0), model.worst_index_uncached(3.0));
+    }
+
+    #[test]
+    fn batch_age_end_increases_all_ages_equally() {
+        let mut model = SdoStreamModel::new_empty(3, 2, 0.0, 2, 0.99);
+        model.insert(vec![0.0, 0.0], 0.0).unwrap();
+        model.insert(vec![1.0, 0.0], 0.0).unwrap();
+        model.insert(vec![0.0, 1.0], 0.0).unwrap();
+        let times = [1.0, 2.0, 3.0];
+        let t_end = 3.0;
+        let expected_delta = batch_age(0.99, &times, t_end);
+        let expected_age = 0.99_f64.powf(t_end) * 1.0 + expected_delta;
+        model.apply_batch_age_end(&times);
+        for meta in model.stream_meta.values() {
+            assert!((meta.age - expected_age).abs() < 1e-9);
+            assert_eq!(meta.age_at, t_end);
+        }
+    }
+
+    #[test]
+    fn batch_age_end_updates_idle_observers() {
+        use rand_chacha::rand_core::SeedableRng;
+        use rand_chacha::ChaCha8Rng;
+
+        use crate::init::{InitialCounts, InitialModelSpec, InitialPoints};
+
+        let mut rng = ChaCha8Rng::seed_from_u64(42);
+        let spec = InitialModelSpec {
+            points: InitialPoints::Given(vec![
+                0.0, 0.0, 1.0, 0.0, 0.0, 1.0, 1.0, 1.0,
+            ]),
+            counts: InitialCounts::Given(vec![10.0, 8.0, 0.5, 0.1]),
+            t0: 0.0,
+        };
+        let mut model =
+            SdoStreamModel::from_initial(4, 2, 0.5, 2, 0.99, &spec, &mut rng).unwrap();
+        let idle = model
+            .core
+            .observers_sorted()
+            .into_iter()
+            .find(|&obs| !model.is_active(obs))
+            .expect("idle observer");
+        let age_before = model.stream_meta.get(&idle).unwrap().age;
+        model.apply_batch_age_end(&[5.0]);
+        let meta = model.stream_meta.get(&idle).unwrap();
+        assert!(meta.age > age_before);
+        assert_eq!(meta.age_at, 5.0);
     }
 }

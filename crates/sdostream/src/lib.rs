@@ -2,8 +2,8 @@
 //!
 //! Algorithm reference: [dSalmon `SDOstream.h`](https://github.com/CN-TU/dSalmon/blob/master/cpp/SDOstream.h).
 //!
-//! Batch learning: **query** (`nearest`, y candidates) → **sample/replace** (whole batch) →
-//! **repair** `nearest` → **fit** (`nearest_x`) → **predict** (`nearest_active_x`, smart requery).
+//! Batch learning: **query** → **sample/replace** (worst via `obs_count/age`) → **repair** →
+//! **fit** (`obs_count`) → **predict** → **batch age** update for all observers.
 
 mod batch;
 mod config;

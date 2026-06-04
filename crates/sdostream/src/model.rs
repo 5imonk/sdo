@@ -7,7 +7,7 @@ use sdo::{DuplicateKey, ObserverHandle, ObserverIndex, SdoError, SdoModel};
 
 use crate::error::{Result, SdoStreamError};
 use crate::init::InitialModelSpec;
-use crate::observer::StreamMeta;
+use crate::observer::{batch_age, faded_obs_count, StreamMeta};
 use crate::rank_cache::RankCache;
 
 /// Dynamic streaming SDO model: [`SdoModel`] core plus fading and per-observer times.
@@ -52,8 +52,9 @@ impl SdoStreamModel {
             model.stream_meta.insert(
                 handle.observer_index,
                 StreamMeta {
-                    time_touched: spec.t0,
-                    time_added: spec.t0,
+                    obs_at: spec.t0,
+                    age: count,
+                    age_at: spec.t0,
                 },
             );
         }
@@ -115,19 +116,18 @@ impl SdoStreamModel {
         self.core.knn(point, k_neighbors)
     }
 
-    /// Full scan of faded observation counts at `now` (no cache).
+    /// Full scan of faded obs_count sum at `now` (no cache).
     pub(crate) fn observations_sum_uncached(&self, now: f64) -> f64 {
         self.core
             .iter_active_nodes()
             .map(|(obs, _)| {
                 let meta = self.stream_meta.get(&obs).expect("stream meta");
-                let count = self.core.count(obs).unwrap_or(0.0);
-                count * self.fading.powf(now - meta.time_touched)
+                faded_obs_count(&self.core, meta, obs, self.fading, now)
             })
             .sum()
     }
 
-    /// Cached sum of faded observation counts at `now`.
+    /// Cached sum of faded obs_count at `now`.
     pub fn observations_sum(&self, now: f64) -> f64 {
         self.rank_cache
             .write()
@@ -135,7 +135,7 @@ impl SdoStreamModel {
             .observations_sum(self, now)
     }
 
-    /// Worst observer for replacement at `now` (uses age-weighted comparison).
+    /// Worst observer for replacement at `now` (minimal `obs_count/age`).
     pub fn worst_index(&self, now: f64) -> Option<ObserverIndex> {
         self.rank_cache
             .write()
@@ -177,8 +177,9 @@ impl SdoStreamModel {
         self.stream_meta.insert(
             handle.observer_index,
             StreamMeta {
-                time_touched: now,
-                time_added: now,
+                obs_at: now,
+                age: 1.0,
+                age_at: now,
             },
         );
         self.rank_cache
@@ -203,8 +204,7 @@ impl SdoStreamModel {
         self.insert(coords, now)
     }
 
-    /// Apply fit from repaired `nearest`; updates counts for `nearest_x` (first x spatial neighbors).
-    /// Requeries kNN when `nearest` has fewer than `x` entries after repair.
+    /// Apply fit from repaired `nearest`; updates **obs_count** only (not `age`).
     pub fn apply_fit_nearest(
         &mut self,
         nearest: &[(ObserverIndex, f64)],
@@ -227,11 +227,28 @@ impl SdoStreamModel {
             }
             let meta = self.stream_meta.get_mut(&obs).expect("stream meta");
             let mut count = self.core.count(obs).unwrap_or(0.0);
-            count *= self.fading.powf(now - meta.time_touched);
+            count *= self.fading.powf(now - meta.obs_at);
             count += 1.0;
             self.core.set_count(obs, count);
-            meta.time_touched = now;
+            meta.obs_at = now;
             cache.on_fit_observer(self, obs, now);
+        }
+    }
+
+    /// Update **age** for every observer in `stream_meta` (active and idle) at batch end.
+    pub fn apply_batch_age_end(&mut self, batch_times: &[f64]) {
+        if batch_times.is_empty() {
+            return;
+        }
+        let t_end = batch_times
+            .iter()
+            .copied()
+            .fold(f64::NEG_INFINITY, f64::max);
+        let contrib = batch_age(self.fading, batch_times, t_end);
+        let f = self.fading;
+        for meta in self.stream_meta.values_mut() {
+            meta.age = f.powf(t_end - meta.age_at) * meta.age + contrib;
+            meta.age_at = t_end;
         }
     }
 }
