@@ -7,7 +7,7 @@ use crate::error::{Result, SdoStreamError};
 use crate::learn::{learn_chunk, learn_point};
 use crate::model::SdoStreamModel;
 use crate::pipeline::{process_point, StreamSession};
-use crate::score::stream_score_tree;
+use crate::search::predict_score_chunk;
 use crate::StreamBatchMode;
 
 /// Streaming SDO outlier detector (dSalmon `SDOstream`).
@@ -128,16 +128,22 @@ impl SdoStream {
         };
 
         let outcomes = match self.config.batch_mode {
-            StreamBatchMode::Incremental => learn_point(
-                &mut self.model,
-                &self.config,
-                data,
-                n_rows,
-                n_cols,
-                &times_vec,
-                &mut self.rng,
-                &mut self.session,
-            ),
+            StreamBatchMode::Incremental => {
+                let mut outcomes = Vec::with_capacity(n_rows);
+                for i in 0..n_rows {
+                    let start = i * n_cols;
+                    let row = &data[start..start + n_cols];
+                    outcomes.push(learn_point(
+                        &mut self.model,
+                        &self.config,
+                        row,
+                        times_vec[i],
+                        &mut self.rng,
+                        &mut self.session,
+                    ));
+                }
+                outcomes
+            }
             StreamBatchMode::Parallel { chunk_size } => learn_chunk(
                 &mut self.model,
                 &self.config,
@@ -153,8 +159,31 @@ impl SdoStream {
         Ok(outcomes)
     }
 
-    pub fn score(&self, point: &[f64]) -> Result<f64> {
-        self.validate_point(point)?;
-        Ok(stream_score_tree(&self.model, point))
+    /// Read-only outlier scores for a row-major batch (parallel over rows).
+    pub fn score(&self, data: &[f64], n_rows: usize) -> Result<Vec<f64>> {
+        if n_rows == 0 {
+            return Ok(Vec::new());
+        }
+        let n_cols = data.len() / n_rows;
+        if n_cols != self.config.n_features() {
+            return Err(SdoStreamError::DimensionMismatch {
+                got: n_cols,
+                expected: self.config.n_features(),
+            });
+        }
+        if data.len() != n_rows * self.config.n_features() {
+            return Err(SdoStreamError::InvalidShape {
+                len: data.len(),
+                rows: n_rows,
+                cols: self.config.n_features(),
+            });
+        }
+        Ok(predict_score_chunk(
+            &self.model,
+            &self.config,
+            data,
+            n_rows,
+            n_cols,
+        ))
     }
 }

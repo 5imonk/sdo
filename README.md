@@ -33,7 +33,7 @@ sdo/
 | Crate | Modules |
 |-------|---------|
 | `sdo` | `config`, `error`, `model`, `observer`, `score`, `search`, `train` |
-| `sdostream` | `batch`, `config`, `error`, `init`, `learn`, `model`, `observer`, `pipeline`, `rank_cache`, `sampler`, `score`, `search`, `stream` |
+| `sdostream` | `batch`, `config`, `error`, `init`, `learn`, `model`, `observer`, `pipeline`, `rank_cache`, `sampler`, `search`, `stream` |
 
 ## Requirements
 

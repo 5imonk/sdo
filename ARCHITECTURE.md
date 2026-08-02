@@ -31,7 +31,7 @@ sdo/                      # Workspace
 ├─────────────────────────────────────────────────────────┤
 │  Orchestrierung   learn, pipeline, StreamSession        │
 ├─────────────────────────────────────────────────────────┤
-│  Algorithmik      search, score, sampler, observer      │
+│  Algorithmik      search, sampler, observer             │
 ├─────────────────────────────────────────────────────────┤
 │  Zustand          SdoStreamModel / SdoModel             │
 │                   RankCache, StreamMeta, M-Tree         │
@@ -107,7 +107,7 @@ flowchart TB
     Init["init::InitialModelSpec"]
     Learn["learn"]
     Pipeline["pipeline"]
-    Search["search / score"]
+    Search["search"]
     Sampler["sampler"]
     Meta["observer::StreamMeta"]
     Cache["rank_cache::RankCache"]
@@ -146,7 +146,7 @@ flowchart TB
 | **`InitialModelSpec`** | Bau der ersten `k` Observer |
 | **`pipeline`** | Phasen query → sample → repair → fit → predict → age |
 | **`learn`** | Incremental vs. Parallel-Chunks |
-| **`search` / `score`** | kNN, Repair, Median-Score |
+| **`search`** | kNN, Repair, Median-Score (inkl. read-only Scoring) |
 | **`sampler`** | `p = min(1, target_rate / actual_rate)` |
 
 ### Felder
@@ -231,8 +231,8 @@ sequenceDiagram
   L-->>U: Vec scores
 
   Note over U,S: Read-only
-  U->>S: score(point)
-  S->>C: knn + Median
+  U->>S: score(data, n_rows)
+  S->>C: parallel knn + Median
 ```
 
 ### Öffentliche API `SdoStream`
@@ -243,7 +243,7 @@ sequenceDiagram
 | `fit_predict(p, t)` | volle Pipeline → `StepOutcome { score, sampled }` |
 | `fit(p, t)` | Pipeline ohne Score-Nutzung → `sampled: bool` |
 | `learn(data, n_rows, times?)` | Batch → `Vec<StepOutcome>` |
-| `score(p)` | Score ohne Modell-Update |
+| `score(data, n_rows)` | paralleles Scoring ohne Modell-Update |
 | `observer_count()` | immer `k` |
 | `data_points_processed()` | `session.last_index` |
 
@@ -277,7 +277,7 @@ sequenceDiagram
 | `learn` | Batch-Orchestrierung |
 | `pipeline` | Phasen + `StreamSession` |
 | `search` | Query, Repair, Predict |
-| `score` | read-only Tree-Score |
+| `search` | kNN, Repair, Median-Score (inkl. read-only `stream_score_tree`) |
 | `sampler` | Sampling-Wahrscheinlichkeit |
 | `observer` | `StreamMeta`, Fading-Helfer, `observer_is_worse` |
 | `rank_cache` | Worst/Summen-Cache |

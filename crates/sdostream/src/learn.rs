@@ -8,23 +8,14 @@ use crate::pipeline::{process_chunk, process_point, query_chunk, StreamSession};
 pub(crate) fn learn_point(
     model: &mut SdoStreamModel,
     config: &SdoStreamConfig,
-    data: &[f64],
-    n_rows: usize,
-    n_cols: usize,
-    times: &[f64],
+    point: &[f64],
+    now: f64,
     rng: &mut ChaCha8Rng,
     session: &mut StreamSession,
-) -> Vec<StepOutcome> {
-    let mut outcomes = Vec::with_capacity(n_rows);
-    for i in 0..n_rows {
-        let start = i * n_cols;
-        let row = &data[start..start + n_cols];
-        let now = times[i];
-        let (score, sampled) = process_point(model, config, row, now, false, rng, *session);
-        session.advance_point(now);
-        outcomes.push(StepOutcome { score, sampled });
-    }
-    outcomes
+) -> StepOutcome {
+    let (score, sampled) = process_point(model, config, point, now, false, rng, *session);
+    session.advance_point(now);
+    StepOutcome { score, sampled }
 }
 
 pub(crate) fn learn_chunk(

@@ -56,10 +56,10 @@ fn score_without_update() {
     for i in 0..20 {
         s.fit_predict(&[i as f64 * 0.1, 0.5], i as f64).unwrap();
     }
-    let before = s.score(&[1.0, 1.0]).unwrap();
-    let before2 = s.score(&[1.0, 1.0]).unwrap();
+    let before = s.score(&[1.0, 1.0], 1).unwrap();
+    let before2 = s.score(&[1.0, 1.0], 1).unwrap();
     assert_eq!(before, before2);
-    assert!(before.is_finite());
+    assert!(before[0].is_finite());
 }
 
 #[test]

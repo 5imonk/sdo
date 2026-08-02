@@ -1,3 +1,4 @@
+use rayon::prelude::*;
 use sdo::{median_distances, ObserverIndex, SdoError};
 
 use crate::config::SdoStreamConfig;
@@ -164,13 +165,13 @@ pub fn score_from_nearest_or_fallback(
 }
 
 /// Phase 5: score from repaired `nearest`; requery if short or too few active neighbors.
-pub fn predict_score(
+pub fn predict_score_cached(
     model: &SdoStreamModel,
     config: &SdoStreamConfig,
     point: &[f64],
     nearest: &[(ObserverIndex, f64)],
 ) -> f64 {
-    let x = config.x();
+    let x = model.x();
     let m = median_active_count(x);
 
     let refreshed = if nearest.len() < x {
@@ -195,4 +196,27 @@ pub fn predict_score(
 
     let fresh = model.knn(point, knn_need(config, model));
     score_from_nearest_or_fallback(model, &fresh, x)
+}
+
+/// Score one point via M-Tree kNN (read-only, no batch phases).
+pub fn predict_score(model: &SdoStreamModel, config: &SdoStreamConfig, point: &[f64]) -> f64 {
+    predict_score_cached(model, config, point, &[])
+}
+
+/// Parallel read-only scores for a row-major batch.
+pub fn predict_score_chunk(
+    model: &SdoStreamModel,
+    config: &SdoStreamConfig,
+    data: &[f64],
+    n_rows: usize,
+    n_cols: usize,
+) -> Vec<f64> {
+    (0..n_rows)
+        .into_par_iter()
+        .map(|i| {
+            let start = i * n_cols;
+            let row = &data[start..start + n_cols];
+            predict_score(model, config, row)
+        })
+        .collect()
 }

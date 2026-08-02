@@ -16,7 +16,7 @@ use crate::batch::RowQuery;
 use crate::config::SdoStreamConfig;
 use crate::model::SdoStreamModel;
 use crate::sampler::sample_probability;
-use crate::search::{predict_score, query_row, repair_nearest};
+use crate::search::{predict_score_cached, query_row, repair_nearest};
 
 /// Session state for batch timing and row index.
 #[derive(Debug, Clone, Copy)]
@@ -132,15 +132,21 @@ pub(crate) fn process_chunk(
         model.apply_fit_nearest(nearest_row, point, now);
     }
 
-    let mut outcomes = Vec::with_capacity(n);
-    for (i, (&point, nearest_row)) in points.iter().zip(nearest.iter()).enumerate() {
-        let score = if fit_only {
-            0.0
-        } else {
-            predict_score(model, config, point, nearest_row)
-        };
-        outcomes.push((score, sampled_flags[i]));
-    }
+    let outcomes: Vec<(f64, bool)> = if fit_only {
+        sampled_flags.into_iter().map(|sampled| (0.0, sampled)).collect()
+    } else {
+        points
+            .par_iter()
+            .zip(nearest.par_iter())
+            .zip(sampled_flags.into_par_iter())
+            .map(|((&point, nearest_row), sampled)| {
+                (
+                    predict_score_cached(model, config, point, nearest_row),
+                    sampled,
+                )
+            })
+            .collect()
+    };
 
     model.apply_batch_age_end(times);
     outcomes

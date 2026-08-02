@@ -143,13 +143,9 @@ impl SDOstream {
             )));
         }
         let scores = py.allow_threads(|| {
-            let mut out = Vec::with_capacity(n_rows);
-            for i in 0..n_rows {
-                let start = i * n_cols;
-                let row = &data[start..start + n_cols];
-                out.push(self.model.score(row).map_err(map_sdostream_error)?);
-            }
-            PyResult::Ok(out)
+            self.model
+                .score(&data, n_rows)
+                .map_err(map_sdostream_error)
         })?;
         Ok(PyArray1::from_vec(py, scores).into())
     }

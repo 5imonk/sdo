@@ -15,7 +15,6 @@ mod observer;
 mod pipeline;
 mod rank_cache;
 mod sampler;
-mod score;
 mod search;
 mod stream;
 
