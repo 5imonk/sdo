@@ -5,6 +5,7 @@ use mtree::distance::EuclideanDistance;
 use mtree::node::ObjectNode;
 use mtree::{DuplicateKey, EntryId, MTree, Point};
 
+use crate::config::SdoConfig;
 use crate::observer::observer_gt;
 
 /// Stabile Observer-Identität (monoton vergeben, nie wiederverwendet).
@@ -32,18 +33,18 @@ pub struct SdoModel {
 }
 
 impl SdoModel {
-    /// Empty model (streaming bootstrap or tests).
-    pub fn new_empty(k: usize, x: usize, rho: f64, n_features: usize) -> Self {
+    /// New model from config.
+    pub fn new(config: &SdoConfig) -> Self {
         Self {
             tree: MTree::with_distance(EuclideanDistance),
             next_observer_index: 0,
             entry_by_observer: HashMap::new(),
             observer_by_entry: HashMap::new(),
             active_observers: Vec::new(),
-            k,
-            x,
-            rho,
-            n_features,
+            k: config.k,
+            x: config.x,
+            rho: config.rho,
+            n_features: config.n_features,
         }
     }
 
@@ -73,9 +74,7 @@ impl SdoModel {
 
     pub fn coords(&self, obs: ObserverIndex) -> Option<Vec<f64>> {
         let entry = self.entry_by_observer.get(&obs)?;
-        self.tree
-            .get(*entry)
-            .map(|n| n.key().coords().to_vec())
+        self.tree.get(*entry).map(|n| n.key().coords().to_vec())
     }
 
     pub fn insert_observer(
