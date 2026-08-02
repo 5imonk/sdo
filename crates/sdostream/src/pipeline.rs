@@ -108,7 +108,7 @@ pub(crate) fn process_chunk(
             queries.into_iter().map(|q| q.nearest).collect()
         }
         None => points
-            .iter()
+            .par_iter()
             .map(|&point| query_row(model, config, point))
             .collect(),
     };
@@ -133,7 +133,10 @@ pub(crate) fn process_chunk(
     }
 
     let outcomes: Vec<(f64, bool)> = if fit_only {
-        sampled_flags.into_iter().map(|sampled| (0.0, sampled)).collect()
+        sampled_flags
+            .into_iter()
+            .map(|sampled| (0.0, sampled))
+            .collect()
     } else {
         points
             .par_iter()
