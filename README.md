@@ -2,6 +2,8 @@
 
 Rust implementation of **SDO** (Sparse Data Observers) for outlier detection and ranking, based on low-density observer models ([Iglesias et al., ICDMW 2018](https://doi.org/10.1109/ICDMW.2018.00140)). The core is optimized for batch scoring and streaming-style application: after `fit`, new points are scored against a compact observer model via an [M-Tree](https://github.com/5imonk/mtree), not against the full training set.
 
+**Architecture** (types, modules, data flow): see [ARCHITECTURE.md](ARCHITECTURE.md).
+
 ## Features
 
 - **Eager learner**: train once, score many points with `O(log k)` k-NN per sample (M-Tree)
