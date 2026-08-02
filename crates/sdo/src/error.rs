@@ -22,6 +22,8 @@ pub enum SdoError {
         cols: usize,
         len: usize,
     },
+    #[error("n_features ({expected}) does not match data columns ({got})")]
+    FeatureMismatch { expected: usize, got: usize },
     #[error("duplicate observer coordinates in M-Tree")]
     DuplicateKey,
 }

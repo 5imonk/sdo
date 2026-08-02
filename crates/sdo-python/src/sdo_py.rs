@@ -13,24 +13,28 @@ pub struct SDO {
 #[pymethods]
 impl SDO {
     #[new]
-    #[pyo3(signature = (k, x, rho=0.3, random_state=None))]
-    fn new(k: usize, x: usize, rho: f64, random_state: Option<u64>) -> PyResult<Self> {
+    #[pyo3(signature = (k, x, n_features, rho=0.3, random_state=None))]
+    fn new(
+        k: usize,
+        x: usize,
+        n_features: usize,
+        rho: f64,
+        random_state: Option<u64>,
+    ) -> PyResult<Self> {
         if k == 0 {
             return Err(PyValueError::new_err("k must be > 0"));
         }
         if x == 0 || x > k {
             return Err(PyValueError::new_err("x must be in 1..=k"));
         }
+        if n_features == 0 {
+            return Err(PyValueError::new_err("n_features must be > 0"));
+        }
         if !(0.0..1.0).contains(&rho) {
             return Err(PyValueError::new_err("rho must be in [0, 1)"));
         }
         Ok(Self {
-            config: SdoConfig {
-                k,
-                x,
-                rho,
-                seed: random_state.unwrap_or(0),
-            },
+            config: SdoConfig::new(k, x, rho, n_features, random_state.unwrap_or(0)),
             model: None,
         })
     }
@@ -86,6 +90,11 @@ impl SDO {
     #[getter]
     fn rho(&self) -> f64 {
         self.config.rho
+    }
+
+    #[getter]
+    fn n_features(&self) -> usize {
+        self.config.n_features
     }
 
     #[getter]

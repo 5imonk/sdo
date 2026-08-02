@@ -124,24 +124,34 @@ impl RankCache {
 #[cfg(test)]
 mod tests {
     use crate::model::SdoStreamModel;
-    use crate::observer::batch_age;
+    use crate::observer::{batch_age, faded_obs_count};
+
+    fn observations_sum_uncached(model: &SdoStreamModel, now: f64) -> f64 {
+        model
+            .stream_observer_indices()
+            .map(|obs| {
+                let meta = model.stream_meta.get(&obs).expect("stream meta");
+                faded_obs_count(&model.core, meta, obs, model.fading, now)
+            })
+            .sum()
+    }
 
     #[test]
     fn cached_sum_and_worst_match_uncached() {
         let mut model = SdoStreamModel::new_empty(4, 2, 0.1, 2, 0.99);
         let h0 = model.insert(vec![0.0, 0.0], 0.0).unwrap();
         let h1 = model.insert(vec![1.0, 1.0], 1.0).unwrap();
-        assert!((model.observations_sum(1.0) - model.observations_sum_uncached(1.0)).abs() < 1e-9);
+        assert!((model.observations_sum(1.0) - observations_sum_uncached(&model, 1.0)).abs() < 1e-9);
 
         model.apply_fit_nearest(
             &[(h0.observer_index, 0.1), (h1.observer_index, 0.2)],
             &[0.5, 0.5],
             2.0,
         );
-        assert!((model.observations_sum(2.0) - model.observations_sum_uncached(2.0)).abs() < 1e-9);
+        assert!((model.observations_sum(2.0) - observations_sum_uncached(&model, 2.0)).abs() < 1e-9);
 
         model.replace(h1.observer_index, vec![5.0, 5.0], 3.0).unwrap();
-        assert!((model.observations_sum(3.0) - model.observations_sum_uncached(3.0)).abs() < 1e-9);
+        assert!((model.observations_sum(3.0) - observations_sum_uncached(&model, 3.0)).abs() < 1e-9);
         assert_eq!(model.worst_index(3.0), model.worst_index_uncached(3.0));
     }
 
@@ -209,6 +219,15 @@ mod tests {
         };
         let mut model =
             SdoStreamModel::from_initial(4, 2, 0.5, 2, 0.99, &spec, &mut rng).unwrap();
+        // Init sets age == obs_count (ratio 1). Boost actives so idle have worse obs/age.
+        let actives: Vec<_> = model
+            .stream_observer_indices()
+            .filter(|&obs| model.is_active(obs))
+            .collect();
+        for &obs in &actives {
+            let coords = model.core.coords(obs).unwrap();
+            model.apply_fit_nearest(&[(obs, 0.0)], &coords, 0.0);
+        }
         let idle: Vec<_> = model
             .stream_observer_indices()
             .filter(|&obs| !model.is_active(obs))
@@ -219,5 +238,6 @@ mod tests {
             idle.contains(&worst),
             "worst should be chosen from idle observers with lowest obs/age"
         );
+        assert_eq!(model.worst_index(0.0), model.worst_index_uncached(0.0));
     }
 }

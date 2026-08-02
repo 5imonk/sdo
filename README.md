@@ -24,7 +24,7 @@ sdo/
 └── pyproject.toml        # maturin / pip
 ```
 
-**`sdo`** (batch): `SdoModel` holds `MTree<Point, f64>` (coordinates in the key, observation count in the value), stable `ObserverIndex` values, and `HashMap<ObserverIndex, EntryId>` for tree handles. `insert_observer` returns `ObserverHandle { observer_index, entry_id }`; logical sort via `observers_sorted()`.
+**`sdo`** (batch): `SdoConfig` carries `k`, `x`, `rho`, `n_features`, `seed`; `SdoModel::new(&config)` builds the empty M-Tree model. Observer coords live in the M-Tree key, observation counts in the value; stable `ObserverIndex` values and `HashMap`s map to tree handles. `fit` validates that data width matches `n_features` (does not overwrite it).
 
 **`sdostream`** (streaming): `SdoStreamModel { core: SdoModel, stream_meta, fading }` — starts with a **full initial model** of `k` observers (see `InitialModelSpec`). Each observer has **obs_count** (fit-driven, in the M-Tree) and **age** (theoretical stream exposure, batch-updated). Worst-observer sampling minimizes **obs_count/age** (both faded to the row time). Batch `learn` per chunk: **query** → **sample/replace** → **repair** `nearest` → **fit** (increments obs_count for `nearest_x`) → **predict** → **batch age** (`age ← f^(T_end−age_at)·age + Σ_t f^(T_end−t)` over chunk timestamps, same increment for all observers). `StreamBatchMode::Incremental` uses batch size 1; `Parallel { chunk_size }` snapshots query with rayon, then processes sample/repair/fit/predict/age on the mutated model.
 
@@ -63,7 +63,7 @@ from sdo import SDO
 
 X = np.random.randn(1000, 32).astype(np.float64)  # C-contiguous float64
 
-det = SDO(k=50, x=5, rho=0.3, random_state=42)
+det = SDO(k=50, x=5, n_features=32, rho=0.3, random_state=42)
 scores = det.fit(X)              # train + scores on X (higher → more outlier-like)
 scores = det.predict(X)          # scores without retraining
 ```
@@ -114,6 +114,7 @@ stream = SDOstream(
 |-----------|---------|
 | `k` | Number of observer points (random sample from training data) |
 | `x` | Number of nearest observers used when counting observations and for scoring (typically 3–10) |
+| `n_features` | Input dimension (required at construction; `fit`/`predict` validate against `X`) |
 | `rho` | Fraction of **idle** observers: `k_idle = ⌊ρ·k⌋`, `n_active = k - k_idle` (paper suggests ρ ≈ 0.3) |
 | `random_state` | Seed for reproducible observer selection |
 
@@ -142,7 +143,7 @@ Public entry points (`crates/sdo`):
 ```rust
 use sdo::{fit, score_samples, SdoConfig};
 
-let config = SdoConfig { k: 50, x: 5, rho: 0.3, seed: 42 };
+let config = SdoConfig::new(50, 5, 0.3, 32, 42);
 let model = fit(&data, n_rows, n_cols, &config)?;
 let scores = score_samples(&model, &data, n_rows, n_cols)?;
 ```

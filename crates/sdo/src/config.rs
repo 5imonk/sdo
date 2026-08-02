@@ -6,10 +6,26 @@ pub struct SdoConfig {
     pub k: usize,
     pub x: usize,
     pub rho: f64,
+    pub n_features: usize,
     pub seed: u64,
 }
 
 impl SdoConfig {
+    pub fn new(k: usize, x: usize, rho: f64, n_features: usize, seed: u64) -> Self {
+        Self {
+            k,
+            x,
+            rho,
+            n_features,
+            seed,
+        }
+    }
+
+    pub fn set_n_features(&mut self, n_features: usize) -> &mut Self {
+        self.n_features = n_features;
+        self
+    }
+
     pub fn k_idle(&self) -> usize {
         (self.rho * self.k as f64).floor() as usize
     }
@@ -31,6 +47,17 @@ impl SdoConfig {
         }
         if !(0.0..1.0).contains(&self.rho) {
             return Err(SdoError::InvalidRho { rho: self.rho });
+        }
+        Ok(())
+    }
+
+    /// Ensure `n_features` is set and matches the data width.
+    pub fn validate_n_features(&self, n_cols: usize) -> Result<()> {
+        if self.n_features == 0 || self.n_features != n_cols {
+            return Err(SdoError::FeatureMismatch {
+                expected: self.n_features,
+                got: n_cols,
+            });
         }
         Ok(())
     }

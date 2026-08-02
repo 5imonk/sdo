@@ -15,11 +15,12 @@ use crate::score::validate_shape;
 pub fn fit(data: &[f64], n_rows: usize, n_cols: usize, config: &SdoConfig) -> Result<SdoModel> {
     validate_shape(data, n_rows, n_cols)?;
     config.validate(n_rows)?;
+    config.validate_n_features(n_cols)?;
 
     let mut rng = ChaCha8Rng::seed_from_u64(config.seed);
     let observer_row_indices: Vec<usize> = sample(&mut rng, n_rows, config.k).into_vec();
 
-    let mut model = SdoModel::new_empty(config.k, config.x, config.rho, n_cols);
+    let mut model = SdoModel::new(config);
 
     for &row_idx in &observer_row_indices {
         let start = row_idx * n_cols;
@@ -90,12 +91,7 @@ mod tests {
     #[test]
     fn fit_scores_outlier_higher() {
         let (data, rows, cols) = toy_data();
-        let config = SdoConfig {
-            k: 4,
-            x: 2,
-            rho: 0.25,
-            seed: 42,
-        };
+        let config = SdoConfig::new(4, 2, 0.25, cols, 42);
         let model = fit(&data, rows, cols, &config).unwrap();
         let scores = crate::score::score_samples(&model, &data, rows, cols).unwrap();
         assert!(scores[5] > scores[0]);
@@ -105,18 +101,8 @@ mod tests {
     #[test]
     fn higher_rho_marks_more_idle() {
         let (data, rows, cols) = toy_data();
-        let low_rho = SdoConfig {
-            k: 5,
-            x: 2,
-            rho: 0.1,
-            seed: 7,
-        };
-        let high_rho = SdoConfig {
-            k: 5,
-            x: 2,
-            rho: 0.5,
-            seed: 7,
-        };
+        let low_rho = SdoConfig::new(5, 2, 0.1, cols, 7);
+        let high_rho = SdoConfig::new(5, 2, 0.5, cols, 7);
         let m_low = fit(&data, rows, cols, &low_rho).unwrap();
         let m_high = fit(&data, rows, cols, &high_rho).unwrap();
         assert_eq!(m_low.n_observers(), 5);
@@ -127,12 +113,7 @@ mod tests {
     #[test]
     fn observers_sorted_by_count_then_index() {
         let (data, rows, cols) = toy_data();
-        let config = SdoConfig {
-            k: 5,
-            x: 2,
-            rho: 0.1,
-            seed: 1,
-        };
+        let config = SdoConfig::new(5, 2, 0.1, cols, 1);
         let model = fit(&data, rows, cols, &config).unwrap();
         let indices = model.observers_sorted();
         assert_eq!(indices.len(), model.k);
@@ -151,7 +132,7 @@ mod tests {
 
     #[test]
     fn tie_break_determines_active_prefix() {
-        let mut model = SdoModel::new_empty(4, 1, 0.5, 1);
+        let mut model = SdoModel::new(&SdoConfig::new(4, 1, 0.5, 1, 0));
         let h0 = model.insert_observer(vec![0.0], 5.0).unwrap();
         let h1 = model.insert_observer(vec![1.0], 5.0).unwrap();
         let h2 = model.insert_observer(vec![2.0], 5.0).unwrap();

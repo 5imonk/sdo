@@ -133,7 +133,7 @@ impl SDOstream {
         x: PyReadonlyArray2<f64>,
     ) -> PyResult<Py<PyArray1<f64>>> {
         let (n_rows, n_cols, data) = parse_x(x)?;
-        let n_features = self.model.config().n_features;
+        let n_features = self.model.config().n_features();
         if n_cols != n_features {
             return Err(PyValueError::new_err(format!(
                 "X has {n_cols} features but model expects {n_features}"
@@ -174,7 +174,7 @@ impl SDOstream {
 
     #[getter]
     fn n_features_(&self) -> usize {
-        self.model.config().n_features
+        self.model.config().n_features()
     }
 
     #[getter]
@@ -221,10 +221,10 @@ fn fit_predict_batch(
     time: Option<PyReadonlyArray1<f64>>,
 ) -> PyResult<Vec<f64>> {
     let (n_rows, n_cols, data) = parse_x(x)?;
-    if n_cols != stream.config().n_features {
+    if n_cols != stream.config().n_features() {
         return Err(PyValueError::new_err(format!(
             "X has {n_cols} features but model expects {}",
-            stream.config().n_features
+            stream.config().n_features()
         )));
     }
     let times_vec = parse_time(time, n_rows)?;

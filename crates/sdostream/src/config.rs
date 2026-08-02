@@ -24,8 +24,6 @@ pub struct SdoStreamConfig {
     pub base: SdoConfig,
     /// Memory length `T`; fading factor `f = exp(-1/T)`.
     pub t: f64,
-    /// Feature dimension (required at construction).
-    pub n_features: usize,
     pub batch_mode: StreamBatchMode,
     /// Initial full model: k observers at construction time.
     pub initial: InitialModelSpec,
@@ -36,9 +34,8 @@ pub struct SdoStreamConfig {
 impl SdoStreamConfig {
     pub fn new(k: usize, x: usize, rho: f64, seed: u64, t: f64, n_features: usize) -> Self {
         Self {
-            base: SdoConfig { k, x, rho, seed },
+            base: SdoConfig::new(k, x, rho, n_features, seed),
             t,
-            n_features,
             batch_mode: StreamBatchMode::Incremental,
             initial: InitialModelSpec::default(),
             target_sampling_rate: 2.0,
@@ -76,12 +73,16 @@ impl SdoStreamConfig {
         self.base.seed
     }
 
+    pub fn n_features(&self) -> usize {
+        self.base.n_features
+    }
+
     pub fn validate(&self) -> Result<()> {
         self.base.validate_core().map_err(SdoStreamError::from)?;
         if self.t <= 0.0 || !self.t.is_finite() {
             return Err(SdoStreamError::InvalidT { t: self.t });
         }
-        if self.n_features == 0 {
+        if self.n_features() == 0 {
             return Err(SdoStreamError::DimensionUnset);
         }
         if self.target_sampling_rate <= 0.0 || !self.target_sampling_rate.is_finite() {
@@ -94,7 +95,7 @@ impl SdoStreamConfig {
                 return Err(SdoStreamError::InvalidChunkSize);
             }
         }
-        self.initial.validate(self.k(), self.n_features)?;
+        self.initial.validate(self.k(), self.n_features())?;
         Ok(())
     }
 
@@ -107,5 +108,4 @@ impl SdoStreamConfig {
     pub fn active_fraction(&self) -> f64 {
         1.0 - self.base.rho
     }
-
 }

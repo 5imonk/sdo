@@ -35,21 +35,6 @@ pub fn faded_age(meta: &StreamMeta, fading: f64, now: f64) -> f64 {
     meta.age * fading.powf(now - meta.age_at)
 }
 
-/// Normalized quality `obs_count / age` at `now` (for worst-observer selection).
-pub fn normalized_obs_score(
-    model: &SdoModel,
-    meta: &StreamMeta,
-    obs: ObserverIndex,
-    fading: f64,
-    now: f64,
-) -> f64 {
-    let age = faded_age(meta, fading, now);
-    if age <= 0.0 {
-        return f64::INFINITY;
-    }
-    faded_obs_count(model, meta, obs, fading, now) / age
-}
-
 /// Returns true if `a` is worse than `b` for replacement (`obs/age` lower).
 pub fn observer_is_worse(
     model: &SdoModel,
@@ -85,7 +70,7 @@ mod tests {
     #[test]
     fn faded_obs_count_decays_with_time() {
         let fading = 0.99;
-        let mut model = SdoModel::new_empty(1, 1, 0.1, 1);
+        let mut model = SdoModel::new(&sdo::SdoConfig::new(1, 1, 0.1, 1, 0));
         let handle = model.insert_observer(vec![0.0], 10.0).unwrap();
         let meta = StreamMeta {
             obs_at: 0.0,
@@ -101,7 +86,7 @@ mod tests {
     #[test]
     fn observer_is_worse_uses_obs_over_age() {
         let fading = 0.99;
-        let mut core = SdoModel::new_empty(2, 1, 0.0, 1);
+        let mut core = SdoModel::new(&sdo::SdoConfig::new(2, 1, 0.0, 1, 0));
         let h0 = core.insert_observer(vec![0.0], 2.0).unwrap();
         let h1 = core.insert_observer(vec![1.0], 6.0).unwrap();
         let mut meta = HashMap::new();

@@ -7,7 +7,7 @@ use sdo::{DuplicateKey, ObserverHandle, ObserverIndex, SdoError, SdoModel};
 
 use crate::error::{Result, SdoStreamError};
 use crate::init::InitialModelSpec;
-use crate::observer::{batch_age, faded_obs_count, StreamMeta};
+use crate::observer::{batch_age, StreamMeta};
 use crate::rank_cache::RankCache;
 
 /// Dynamic streaming SDO model: [`SdoModel`] core plus fading and per-observer times.
@@ -20,8 +20,9 @@ pub struct SdoStreamModel {
 
 impl SdoStreamModel {
     pub fn new_empty(k: usize, x: usize, rho: f64, n_features: usize, fading: f64) -> Self {
+        let config = sdo::SdoConfig::new(k, x, rho, n_features, 0);
         Self {
-            core: SdoModel::new_empty(k, x, rho, n_features),
+            core: SdoModel::new(&config),
             stream_meta: HashMap::new(),
             fading,
             rank_cache: RwLock::new(RankCache::new()),
@@ -119,16 +120,6 @@ impl SdoStreamModel {
     /// All observer slots with stream metadata (active and idle).
     pub(crate) fn stream_observer_indices(&self) -> impl Iterator<Item = ObserverIndex> + '_ {
         self.stream_meta.keys().copied()
-    }
-
-    /// Full scan of faded obs_count sum at `now` (no cache).
-    pub(crate) fn observations_sum_uncached(&self, now: f64) -> f64 {
-        self.stream_observer_indices()
-            .map(|obs| {
-                let meta = self.stream_meta.get(&obs).expect("stream meta");
-                faded_obs_count(&self.core, meta, obs, self.fading, now)
-            })
-            .sum()
     }
 
     /// Cached sum of faded obs_count at `now`.

@@ -1,7 +1,7 @@
 use criterion::{black_box, criterion_group, criterion_main, Criterion};
 use rand::Rng;
-use rand_chacha::ChaCha8Rng;
 use rand_chacha::rand_core::SeedableRng;
+use rand_chacha::ChaCha8Rng;
 use sdo::{fit, score_samples, SdoConfig};
 
 fn bench_fit(c: &mut Criterion) {
@@ -12,12 +12,7 @@ fn bench_fit(c: &mut Criterion) {
             let n = 10_000usize;
             let mut rng = ChaCha8Rng::seed_from_u64(0);
             let data: Vec<f64> = (0..n * dim).map(|_| rng.gen::<f64>()).collect();
-            let config = SdoConfig {
-                k,
-                x: 5,
-                rho: 0.3,
-                seed: 42,
-            };
+            let config = SdoConfig::new(k, 5, 0.3, dim, 42);
             b.iter(|| {
                 black_box(fit(&data, n, dim, &config).unwrap());
             });
@@ -33,12 +28,7 @@ fn bench_score(c: &mut Criterion) {
         let n = 10_000usize;
         let mut rng = ChaCha8Rng::seed_from_u64(0);
         let data: Vec<f64> = (0..n * dim).map(|_| rng.gen::<f64>()).collect();
-        let config = SdoConfig {
-            k,
-            x: 5,
-            rho: 0.3,
-            seed: 42,
-        };
+        let config = SdoConfig::new(k, 5, 0.3, dim, 42);
         let model = fit(&data, n, dim, &config).unwrap();
         group.bench_function(label, |b| {
             b.iter(|| {

@@ -28,7 +28,7 @@ impl SdoStream {
             config.k(),
             config.x(),
             config.rho(),
-            config.n_features,
+            config.n_features(),
             fading,
             &config.initial,
             &mut rng,
@@ -67,20 +67,20 @@ impl SdoStream {
     }
 
     fn ensure_n_features(&self, dim: usize) -> Result<()> {
-        if dim != self.config.n_features {
+        if dim != self.config.n_features() {
             return Err(SdoStreamError::DimensionMismatch {
                 got: dim,
-                expected: self.config.n_features,
+                expected: self.config.n_features(),
             });
         }
         Ok(())
     }
 
     fn check_point(&self, point: &[f64]) -> Result<()> {
-        if point.len() != self.config.n_features {
+        if point.len() != self.config.n_features() {
             return Err(SdoStreamError::DimensionMismatch {
                 got: point.len(),
-                expected: self.config.n_features,
+                expected: self.config.n_features(),
             });
         }
         Ok(())
@@ -126,11 +126,11 @@ impl SdoStream {
         }
         let n_cols = data.len() / n_rows;
         self.ensure_n_features(n_cols)?;
-        if data.len() != n_rows * self.config.n_features {
+        if data.len() != n_rows * self.config.n_features() {
             return Err(SdoStreamError::InvalidShape {
                 len: data.len(),
                 rows: n_rows,
-                cols: self.config.n_features,
+                cols: self.config.n_features(),
             });
         }
         if let Some(ts) = times {
@@ -142,7 +142,7 @@ impl SdoStream {
             }
         }
 
-        let n_cols = self.config.n_features;
+        let n_cols = self.config.n_features();
         let scores = learn_batch(
             &mut self.model,
             &self.config,
