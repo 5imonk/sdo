@@ -5,8 +5,8 @@ use rand_chacha::ChaCha8Rng;
 use sdo::search::candidate_k_from;
 use sdo::{DuplicateKey, ObserverHandle, ObserverIndex, SdoError, SdoModel};
 
+use crate::config::SdoStreamConfig;
 use crate::error::{Result, SdoStreamError};
-use crate::init::InitialModelSpec;
 use crate::observer::{batch_age, StreamMeta};
 use crate::rank_cache::RankCache;
 
@@ -19,29 +19,24 @@ pub struct SdoStreamModel {
 }
 
 impl SdoStreamModel {
-    pub fn new_empty(k: usize, x: usize, rho: f64, n_features: usize, fading: f64) -> Self {
-        let config = sdo::SdoConfig::new(k, x, rho, n_features, 0);
+    /// Empty model (no observers yet); hyperparameters from `config`.
+    pub fn new(config: &SdoStreamConfig) -> Self {
         Self {
-            core: SdoModel::new(&config),
+            core: SdoModel::new(&config.base),
             stream_meta: HashMap::new(),
-            fading,
+            fading: config.fading(),
             rank_cache: RwLock::new(RankCache::new()),
         }
     }
 
-    /// Build a full model with exactly `k` observers from `spec`.
-    pub fn from_initial(
-        k: usize,
-        x: usize,
-        rho: f64,
-        n_features: usize,
-        fading: f64,
-        spec: &InitialModelSpec,
-        rng: &mut ChaCha8Rng,
-    ) -> Result<Self> {
-        spec.validate(k, n_features)?;
+    /// Build a full model with exactly `k` observers from `config.initial`.
+    pub fn from_initial(config: &SdoStreamConfig, rng: &mut ChaCha8Rng) -> Result<Self> {
+        config.validate()?;
+        let spec = &config.initial;
+        let k = config.k();
+        let n_features = config.n_features();
 
-        let mut model = Self::new_empty(k, x, rho, n_features, fading);
+        let mut model = Self::new(config);
         let points = spec.resolve_points(k, n_features, rng);
         let counts = spec.resolve_counts(k, rng);
 

@@ -71,14 +71,15 @@ impl RankCache {
         for obs in model.stream_observer_indices() {
             worst = Some(match worst {
                 None => obs,
-                Some(w) if observer_is_worse(
-                    &model.core,
-                    &model.stream_meta,
-                    obs,
-                    w,
-                    model.fading,
-                    now,
-                ) =>
+                Some(w)
+                    if observer_is_worse(
+                        &model.core,
+                        &model.stream_meta,
+                        obs,
+                        w,
+                        model.fading,
+                        now,
+                    ) =>
                 {
                     obs
                 }
@@ -123,8 +124,17 @@ impl RankCache {
 
 #[cfg(test)]
 mod tests {
+    use crate::config::SdoStreamConfig;
     use crate::model::SdoStreamModel;
     use crate::observer::{batch_age, faded_obs_count};
+
+    fn fading_t() -> f64 {
+        -1.0 / 0.99_f64.ln()
+    }
+
+    fn empty_model(k: usize, x: usize, rho: f64, n_features: usize) -> SdoStreamModel {
+        SdoStreamModel::new(&SdoStreamConfig::new(k, x, rho, 0, fading_t(), n_features))
+    }
 
     fn observations_sum_uncached(model: &SdoStreamModel, now: f64) -> f64 {
         model
@@ -138,26 +148,34 @@ mod tests {
 
     #[test]
     fn cached_sum_and_worst_match_uncached() {
-        let mut model = SdoStreamModel::new_empty(4, 2, 0.1, 2, 0.99);
+        let mut model = empty_model(4, 2, 0.1, 2);
         let h0 = model.insert(vec![0.0, 0.0], 0.0).unwrap();
         let h1 = model.insert(vec![1.0, 1.0], 1.0).unwrap();
-        assert!((model.observations_sum(1.0) - observations_sum_uncached(&model, 1.0)).abs() < 1e-9);
+        assert!(
+            (model.observations_sum(1.0) - observations_sum_uncached(&model, 1.0)).abs() < 1e-9
+        );
 
         model.apply_fit_nearest(
             &[(h0.observer_index, 0.1), (h1.observer_index, 0.2)],
             &[0.5, 0.5],
             2.0,
         );
-        assert!((model.observations_sum(2.0) - observations_sum_uncached(&model, 2.0)).abs() < 1e-9);
+        assert!(
+            (model.observations_sum(2.0) - observations_sum_uncached(&model, 2.0)).abs() < 1e-9
+        );
 
-        model.replace(h1.observer_index, vec![5.0, 5.0], 3.0).unwrap();
-        assert!((model.observations_sum(3.0) - observations_sum_uncached(&model, 3.0)).abs() < 1e-9);
+        model
+            .replace(h1.observer_index, vec![5.0, 5.0], 3.0)
+            .unwrap();
+        assert!(
+            (model.observations_sum(3.0) - observations_sum_uncached(&model, 3.0)).abs() < 1e-9
+        );
         assert_eq!(model.worst_index(3.0), model.worst_index_uncached(3.0));
     }
 
     #[test]
     fn batch_age_end_increases_all_ages_equally() {
-        let mut model = SdoStreamModel::new_empty(3, 2, 0.0, 2, 0.99);
+        let mut model = empty_model(3, 2, 0.0, 2);
         model.insert(vec![0.0, 0.0], 0.0).unwrap();
         model.insert(vec![1.0, 0.0], 0.0).unwrap();
         model.insert(vec![0.0, 1.0], 0.0).unwrap();
@@ -181,14 +199,13 @@ mod tests {
 
         let mut rng = ChaCha8Rng::seed_from_u64(42);
         let spec = InitialModelSpec {
-            points: InitialPoints::Given(vec![
-                0.0, 0.0, 1.0, 0.0, 0.0, 1.0, 1.0, 1.0,
-            ]),
+            points: InitialPoints::Given(vec![0.0, 0.0, 1.0, 0.0, 0.0, 1.0, 1.0, 1.0]),
             counts: InitialCounts::Given(vec![10.0, 8.0, 0.5, 0.1]),
             t0: 0.0,
         };
-        let mut model =
-            SdoStreamModel::from_initial(4, 2, 0.5, 2, 0.99, &spec, &mut rng).unwrap();
+        let config =
+            SdoStreamConfig::new(4, 2, 0.5, 42, fading_t(), 2).with_initial(spec);
+        let mut model = SdoStreamModel::from_initial(&config, &mut rng).unwrap();
         let idle = model
             .core
             .observers_sorted()
@@ -211,14 +228,13 @@ mod tests {
 
         let mut rng = ChaCha8Rng::seed_from_u64(7);
         let spec = InitialModelSpec {
-            points: InitialPoints::Given(vec![
-                0.0, 0.0, 1.0, 0.0, 0.0, 1.0, 1.0, 1.0,
-            ]),
+            points: InitialPoints::Given(vec![0.0, 0.0, 1.0, 0.0, 0.0, 1.0, 1.0, 1.0]),
             counts: InitialCounts::Given(vec![10.0, 8.0, 0.01, 0.01]),
             t0: 0.0,
         };
-        let mut model =
-            SdoStreamModel::from_initial(4, 2, 0.5, 2, 0.99, &spec, &mut rng).unwrap();
+        let config =
+            SdoStreamConfig::new(4, 2, 0.5, 7, fading_t(), 2).with_initial(spec);
+        let mut model = SdoStreamModel::from_initial(&config, &mut rng).unwrap();
         // Init sets age == obs_count (ratio 1). Boost actives so idle have worse obs/age.
         let actives: Vec<_> = model
             .stream_observer_indices()

@@ -199,23 +199,15 @@ pub(crate) fn process_row_with_session(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::init::InitialModelSpec;
+    use crate::config::SdoStreamConfig;
     use crate::search::{nearest_x, query_row, repair_nearest};
     use rand_chacha::rand_core::SeedableRng;
     use rand_chacha::ChaCha8Rng;
 
     fn full_model(k: usize, n_features: usize) -> SdoStreamModel {
         let mut rng = ChaCha8Rng::seed_from_u64(0);
-        SdoStreamModel::from_initial(
-            k,
-            1,
-            0.0,
-            n_features,
-            0.99,
-            &InitialModelSpec::default(),
-            &mut rng,
-        )
-        .unwrap()
+        let config = SdoStreamConfig::new(k, 1, 0.0, 0, -1.0 / 0.99_f64.ln(), n_features);
+        SdoStreamModel::from_initial(&config, &mut rng).unwrap()
     }
 
     #[test]

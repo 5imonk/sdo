@@ -212,7 +212,7 @@ sequenceDiagram
 
   Note over U,S: Konstruktion
   U->>S: new(config)
-  S->>M: from_initial(..., initial, rng)
+  S->>M: from_initial(&config, rng)
   M->>C: insert_observer × k
 
   Note over U,S: Ein Punkt
@@ -240,7 +240,7 @@ sequenceDiagram
 
 | Methode | Effekt |
 |---------|--------|
-| `new(config)` | Validieren, `k` Observer aus `initial`, Session bei `t0` |
+| `new(config)` | Validieren via `from_initial`, `k` Observer aus `config.initial`, Session bei `t0` |
 | `fit_predict(p, t)` | volle Pipeline, Score |
 | `fit(p, t)` | Pipeline ohne Score-Rückgabe |
 | `learn(data, n_rows, times?)` | Batch (Default-Zeiten `0..n_rows`) |

@@ -100,6 +100,7 @@ mod tests {
     use rand_chacha::ChaCha8Rng;
     use rand_chacha::rand_core::SeedableRng;
 
+    use crate::config::SdoStreamConfig;
     use crate::model::SdoStreamModel;
 
     #[test]
@@ -112,8 +113,8 @@ mod tests {
             counts: InitialCounts::Given(counts.clone()),
         };
         let mut rng = ChaCha8Rng::seed_from_u64(7);
-        let model =
-            SdoStreamModel::from_initial(5, 1, 0.0, 2, 0.99, &spec, &mut rng).unwrap();
+        let config = SdoStreamConfig::new(5, 1, 0.0, 7, -1.0 / 0.99_f64.ln(), 2).with_initial(spec);
+        let model = SdoStreamModel::from_initial(&config, &mut rng).unwrap();
         assert_eq!(model.len(), 5);
         let mut got: Vec<f64> = model
             .core
@@ -129,16 +130,8 @@ mod tests {
     #[test]
     fn random_unit_square_in_bounds() {
         let mut rng = ChaCha8Rng::seed_from_u64(8);
-        let model = SdoStreamModel::from_initial(
-            10,
-            1,
-            0.0,
-            4,
-            0.99,
-            &InitialModelSpec::default(),
-            &mut rng,
-        )
-        .unwrap();
+        let config = SdoStreamConfig::new(10, 1, 0.0, 8, -1.0 / 0.99_f64.ln(), 4);
+        let model = SdoStreamModel::from_initial(&config, &mut rng).unwrap();
         for (obs, _) in model.core.iter_active_nodes() {
             for c in model.core.coords(obs).unwrap() {
                 assert!((0.0..=1.0).contains(&c));

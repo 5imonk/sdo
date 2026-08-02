@@ -19,20 +19,10 @@ pub struct SdoStream {
 
 impl SdoStream {
     pub fn new(config: SdoStreamConfig) -> Result<Self> {
-        config.validate()?;
-        let fading = config.fading();
         let seed = config.seed();
         let t0 = config.initial.t0;
         let mut rng = ChaCha8Rng::seed_from_u64(seed);
-        let model = SdoStreamModel::from_initial(
-            config.k(),
-            config.x(),
-            config.rho(),
-            config.n_features(),
-            fading,
-            &config.initial,
-            &mut rng,
-        )?;
+        let model = SdoStreamModel::from_initial(&config, &mut rng)?;
         Ok(Self {
             model,
             config,
