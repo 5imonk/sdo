@@ -25,9 +25,9 @@ fn bench_learn_mode(c: &mut Criterion, mode: &str, batch_mode: StreamBatchMode) 
 
 fn bench_fit_predict(c: &mut Criterion) {
     let mut group = c.benchmark_group("fit_predict_row");
+    let dim = 32;
     let config = SdoStreamConfig::new(50, 5, 0.1, 42, 10_000.0, dim);
     let n = 10_000usize;
-    let dim = 32;
     let mut rng = ChaCha8Rng::seed_from_u64(0);
     let data: Vec<f64> = (0..n * dim).map(|_| rng.gen::<f64>()).collect();
     group.bench_function("k50_dim32", |b| {

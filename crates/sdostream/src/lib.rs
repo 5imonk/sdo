@@ -19,7 +19,7 @@ mod score;
 mod search;
 mod stream;
 
-pub use batch::{RowFit, RowOutcome, RowQuery};
+pub use batch::{RowFit, RowOutcome, RowQuery, StepOutcome};
 pub use config::{SdoStreamConfig, StreamBatchMode};
 pub use error::{Result, SdoStreamError};
 pub use init::{InitialCounts, InitialModelSpec, InitialPoints};

@@ -6,11 +6,18 @@ pub struct RowQuery {
     pub nearest: Vec<(ObserverIndex, f64)>,
 }
 
-/// Per-row result after the full pipeline.
+/// Per-row result after the full pipeline (internal; may keep neighbor lists).
 #[derive(Debug, Clone)]
 pub struct RowOutcome {
     pub score: f64,
     pub nearest: Vec<(ObserverIndex, f64)>,
+    pub sampled: bool,
+}
+
+/// Public per-step result: outlier score and whether an observer was replaced.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct StepOutcome {
+    pub score: f64,
     pub sampled: bool,
 }
 

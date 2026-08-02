@@ -1,12 +1,14 @@
-use rand_chacha::ChaCha8Rng;
 use rand_chacha::rand_core::SeedableRng;
+use rand_chacha::ChaCha8Rng;
 
+use crate::batch::StepOutcome;
 use crate::config::SdoStreamConfig;
 use crate::error::{Result, SdoStreamError};
-use crate::learn::learn_batch;
+use crate::learn::{learn_chunk, learn_point};
 use crate::model::SdoStreamModel;
-use crate::pipeline::{process_row_with_session, StreamSession};
+use crate::pipeline::{process_point, StreamSession};
 use crate::score::stream_score_tree;
+use crate::StreamBatchMode;
 
 /// Streaming SDO outlier detector (dSalmon `SDOstream`).
 pub struct SdoStream {
@@ -14,7 +16,6 @@ pub struct SdoStream {
     config: SdoStreamConfig,
     rng: ChaCha8Rng,
     session: StreamSession,
-    last_sampled: bool,
 }
 
 impl SdoStream {
@@ -31,7 +32,6 @@ impl SdoStream {
                 last_index: 0,
                 last_batch_end_time: t0,
             },
-            last_sampled: false,
         })
     }
 
@@ -48,25 +48,11 @@ impl SdoStream {
         &self.model
     }
 
-    pub fn last_was_sampled(&self) -> bool {
-        self.last_sampled
-    }
-
     pub fn data_points_processed(&self) -> i64 {
         self.session.last_index
     }
 
-    fn ensure_n_features(&self, dim: usize) -> Result<()> {
-        if dim != self.config.n_features() {
-            return Err(SdoStreamError::DimensionMismatch {
-                got: dim,
-                expected: self.config.n_features(),
-            });
-        }
-        Ok(())
-    }
-
-    fn check_point(&self, point: &[f64]) -> Result<()> {
+    fn validate_point(&self, point: &[f64]) -> Result<()> {
         if point.len() != self.config.n_features() {
             return Err(SdoStreamError::DimensionMismatch {
                 got: point.len(),
@@ -76,33 +62,30 @@ impl SdoStream {
         Ok(())
     }
 
-    fn step(&mut self, point: &[f64], now: f64, fit_only: bool) -> Result<f64> {
-        self.ensure_n_features(point.len())?;
-        self.check_point(point)?;
+    fn step(&mut self, point: &[f64], now: f64, fit_only: bool) -> Result<StepOutcome> {
+        self.validate_point(point)?;
 
-        let (score, sampled) = process_row_with_session(
+        let (score, sampled) = process_point(
             &mut self.model,
             &self.config,
             point,
             now,
             fit_only,
             &mut self.rng,
-            self.session.last_index,
-            self.session.last_batch_end_time,
+            self.session,
         );
 
-        self.last_sampled = sampled;
-        self.session.advance_after_row(now);
-        Ok(score)
+        self.session.advance_point(now);
+        Ok(StepOutcome { score, sampled })
     }
 
-    pub fn fit_predict(&mut self, point: &[f64], time: f64) -> Result<f64> {
+    pub fn fit_predict(&mut self, point: &[f64], time: f64) -> Result<StepOutcome> {
         self.step(point, time, false)
     }
 
-    pub fn fit(&mut self, point: &[f64], time: f64) -> Result<()> {
-        self.step(point, time, true)?;
-        Ok(())
+    /// Update the model without using the score; returns whether sampling replaced an observer.
+    pub fn fit(&mut self, point: &[f64], time: f64) -> Result<bool> {
+        Ok(self.step(point, time, true)?.sampled)
     }
 
     pub fn learn(
@@ -110,12 +93,17 @@ impl SdoStream {
         data: &[f64],
         n_rows: usize,
         times: Option<&[f64]>,
-    ) -> Result<Vec<f64>> {
+    ) -> Result<Vec<StepOutcome>> {
         if n_rows == 0 {
             return Ok(Vec::new());
         }
         let n_cols = data.len() / n_rows;
-        self.ensure_n_features(n_cols)?;
+        if n_cols != self.config.n_features() {
+            return Err(SdoStreamError::DimensionMismatch {
+                got: n_cols,
+                expected: self.config.n_features(),
+            });
+        }
         if data.len() != n_rows * self.config.n_features() {
             return Err(SdoStreamError::InvalidShape {
                 len: data.len(),
@@ -133,23 +121,40 @@ impl SdoStream {
         }
 
         let n_cols = self.config.n_features();
-        let scores = learn_batch(
-            &mut self.model,
-            &self.config,
-            data,
-            n_rows,
-            n_cols,
-            times,
-            &mut self.rng,
-            &mut self.session,
-            &mut self.last_sampled,
-        )?;
 
-        Ok(scores)
+        let times_vec: Vec<f64> = match times {
+            Some(ts) => ts.to_vec(),
+            None => (0..n_rows).map(|i| i as f64).collect(),
+        };
+
+        let outcomes = match self.config.batch_mode {
+            StreamBatchMode::Incremental => learn_point(
+                &mut self.model,
+                &self.config,
+                data,
+                n_rows,
+                n_cols,
+                &times_vec,
+                &mut self.rng,
+                &mut self.session,
+            ),
+            StreamBatchMode::Parallel { chunk_size } => learn_chunk(
+                &mut self.model,
+                &self.config,
+                data,
+                n_rows,
+                n_cols,
+                &times_vec,
+                chunk_size,
+                &mut self.rng,
+                &mut self.session,
+            ),
+        };
+        Ok(outcomes)
     }
 
     pub fn score(&self, point: &[f64]) -> Result<f64> {
-        self.check_point(point)?;
+        self.validate_point(point)?;
         Ok(stream_score_tree(&self.model, point))
     }
 }

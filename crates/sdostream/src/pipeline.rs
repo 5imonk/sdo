@@ -26,19 +26,18 @@ pub struct StreamSession {
 }
 
 impl StreamSession {
-    pub fn advance_after_row(&mut self, now: f64) {
-        self.last_batch_end_time = now;
-        self.last_index += 1;
-    }
-
-    pub fn advance_after_batch(&mut self, last_time: f64, n_rows: usize) {
+    pub fn advance(&mut self, last_time: f64, n_rows: usize) {
         self.last_batch_end_time = last_time;
         self.last_index += n_rows as i64;
+    }
+
+    pub fn advance_point(&mut self, now: f64) {
+        self.advance(now, 1);
     }
 }
 
 /// Phase 1: kNN query (read-only model).
-pub(crate) fn query_row_phase(
+pub(crate) fn query_point(
     model: &SdoStreamModel,
     config: &SdoStreamConfig,
     point: &[f64],
@@ -61,13 +60,13 @@ pub(crate) fn query_chunk(
         .map(|&i| {
             let start = i * n_cols;
             let row = &data[start..start + n_cols];
-            query_row_phase(model, config, row)
+            query_point(model, config, row)
         })
         .collect()
 }
 
 /// Phase 2: sample/replace with batch-derived probability. Returns new observer index if sampled.
-pub(crate) fn sample_row(
+pub(crate) fn sample_point(
     model: &mut SdoStreamModel,
     point: &[f64],
     now: f64,
@@ -87,7 +86,7 @@ pub(crate) fn sample_row(
 }
 
 /// One batch of rows: query (or use precomputed) → sample all → repair all → fit → predict.
-pub(crate) fn process_batch(
+pub(crate) fn process_chunk(
     model: &mut SdoStreamModel,
     config: &SdoStreamConfig,
     points: &[&[f64]],
@@ -119,7 +118,7 @@ pub(crate) fn process_batch(
     let mut sampled_flags = vec![false; n];
 
     for (i, (&point, &now)) in points.iter().zip(times.iter()).enumerate() {
-        if let Some(obs) = sample_row(model, point, now, sample_p, rng) {
+        if let Some(obs) = sample_point(model, point, now, sample_p, rng) {
             batch_new.push(obs);
             sampled_flags[i] = true;
         }
@@ -147,8 +146,8 @@ pub(crate) fn process_batch(
     outcomes
 }
 
-/// Single row via `process_batch` (incremental).
-pub(crate) fn process_row(
+/// Single row via `process_chunk` (incremental).
+pub(crate) fn process_point(
     model: &mut SdoStreamModel,
     config: &SdoStreamConfig,
     point: &[f64],
@@ -158,7 +157,7 @@ pub(crate) fn process_row(
     session: StreamSession,
 ) -> (f64, bool) {
     let batch_times = [session.last_batch_end_time, now];
-    let mut outcomes = process_batch(
+    let mut outcomes = process_chunk(
         model,
         config,
         &[point],
@@ -169,31 +168,6 @@ pub(crate) fn process_row(
         &batch_times,
     );
     outcomes.pop().unwrap_or((0.0, false))
-}
-
-/// Single-point API wrapper.
-pub(crate) fn process_row_with_session(
-    model: &mut SdoStreamModel,
-    config: &SdoStreamConfig,
-    point: &[f64],
-    now: f64,
-    fit_only: bool,
-    rng: &mut ChaCha8Rng,
-    last_index: i64,
-    last_batch_end_time: f64,
-) -> (f64, bool) {
-    process_row(
-        model,
-        config,
-        point,
-        now,
-        fit_only,
-        rng,
-        StreamSession {
-            last_index,
-            last_batch_end_time,
-        },
-    )
 }
 
 #[cfg(test)]

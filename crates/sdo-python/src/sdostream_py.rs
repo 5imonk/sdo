@@ -112,9 +112,12 @@ impl SDOstream {
         py: Python<'py>,
         x: PyReadonlyArray2<f64>,
         time: Option<PyReadonlyArray1<f64>>,
-    ) -> PyResult<Py<PyArray1<f64>>> {
-        let scores = fit_predict_batch(&mut slf.model, py, x, time)?;
-        Ok(PyArray1::from_vec(py, scores).into())
+    ) -> PyResult<(Py<PyArray1<f64>>, Py<PyArray1<bool>>)> {
+        let (scores, sampled) = fit_predict_batch(&mut slf.model, py, x, time)?;
+        Ok((
+            PyArray1::from_vec(py, scores).into(),
+            PyArray1::from_vec(py, sampled).into(),
+        ))
     }
 
     #[pyo3(signature = (x, time=None))]
@@ -123,7 +126,7 @@ impl SDOstream {
         py: Python<'py>,
         x: PyReadonlyArray2<f64>,
         time: Option<PyReadonlyArray1<f64>>,
-    ) -> PyResult<Py<PyArray1<f64>>> {
+    ) -> PyResult<(Py<PyArray1<f64>>, Py<PyArray1<bool>>)> {
         Self::fit_predict(slf, py, x, time)
     }
 
@@ -183,11 +186,6 @@ impl SDOstream {
     }
 
     #[getter]
-    fn last_was_sampled(&self) -> bool {
-        self.model.last_was_sampled()
-    }
-
-    #[getter]
     fn data_points_processed(&self) -> i64 {
         self.model.data_points_processed()
     }
@@ -219,7 +217,7 @@ fn fit_predict_batch(
     py: Python<'_>,
     x: PyReadonlyArray2<f64>,
     time: Option<PyReadonlyArray1<f64>>,
-) -> PyResult<Vec<f64>> {
+) -> PyResult<(Vec<f64>, Vec<bool>)> {
     let (n_rows, n_cols, data) = parse_x(x)?;
     if n_cols != stream.config().n_features() {
         return Err(PyValueError::new_err(format!(
@@ -229,9 +227,12 @@ fn fit_predict_batch(
     }
     let times_vec = parse_time(time, n_rows)?;
     py.allow_threads(|| {
-        stream
+        let outcomes = stream
             .learn(&data, n_rows, times_vec.as_deref())
-            .map_err(map_sdostream_error)
+            .map_err(map_sdostream_error)?;
+        let scores = outcomes.iter().map(|o| o.score).collect();
+        let sampled = outcomes.iter().map(|o| o.sampled).collect();
+        Ok((scores, sampled))
     })
 }
 

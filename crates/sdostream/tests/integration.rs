@@ -15,8 +15,8 @@ fn starts_with_k_observers() {
 #[test]
 fn first_point_finite_score() {
     let mut s = SdoStream::new(config(5, 0, 2)).unwrap();
-    let score = s.fit_predict(&[0.1, 0.2], 0.0).unwrap();
-    assert!(score.is_finite());
+    let out = s.fit_predict(&[0.1, 0.2], 0.0).unwrap();
+    assert!(out.score.is_finite());
     assert_eq!(s.observer_count(), 5);
 }
 
@@ -34,9 +34,9 @@ fn observer_count_stays_k() {
 fn learn_batch_finite_scores() {
     let mut s = SdoStream::new(config(8, 2, 3)).unwrap();
     let data: Vec<f64> = (0..30 * 3).map(|i| (i as f64) * 0.01).collect();
-    let scores = s.learn(&data, 30, None).unwrap();
-    assert_eq!(scores.len(), 30);
-    assert!(scores.iter().all(|s| s.is_finite()));
+    let outcomes = s.learn(&data, 30, None).unwrap();
+    assert_eq!(outcomes.len(), 30);
+    assert!(outcomes.iter().all(|o| o.score.is_finite()));
 }
 
 #[test]
@@ -44,9 +44,9 @@ fn learn_parallel_chunk_finite_scores() {
     let cfg = config(8, 2, 3).with_batch_mode(StreamBatchMode::Parallel { chunk_size: 8 });
     let mut s = SdoStream::new(cfg).unwrap();
     let data: Vec<f64> = (0..40 * 3).map(|i| (i as f64) * 0.01).collect();
-    let scores = s.learn(&data, 40, None).unwrap();
-    assert_eq!(scores.len(), 40);
-    assert!(scores.iter().all(|s| s.is_finite()));
+    let outcomes = s.learn(&data, 40, None).unwrap();
+    assert_eq!(outcomes.len(), 40);
+    assert!(outcomes.iter().all(|o| o.score.is_finite()));
     assert_eq!(s.observer_count(), 8);
 }
 
@@ -89,4 +89,12 @@ fn init_given_spec_smoke() {
     };
     let s = SdoStream::new(config(5, 7, 2).with_initial(spec)).unwrap();
     assert_eq!(s.observer_count(), 5);
+}
+
+#[test]
+fn fit_predict_returns_sampled_flag() {
+    let mut s = SdoStream::new(config(5, 0, 2)).unwrap();
+    let out = s.fit_predict(&[0.1, 0.2], 0.0).unwrap();
+    // Flag is part of the return value (not stored on the stream).
+    let _ = out.sampled;
 }

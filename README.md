@@ -80,9 +80,9 @@ from sdo import SDOstream
 stream = SDOstream(k=50, x=5, t=10_000.0, n_features=32, rho=0.1, random_state=42)
 X = np.random.randn(1000, 32).astype(np.float64)
 
-scores = stream.fit_predict(X)   # update model + outlier scores
-scores = stream.learn(X)         # alias for fit_predict
-scores_only = stream.predict(X)  # scores without updating the model
+scores, sampled = stream.fit_predict(X)   # update model + scores + per-row sample flags
+scores, sampled = stream.learn(X)         # alias for fit_predict
+scores_only = stream.predict(X)           # scores without updating the model
 ```
 
 Optional initial model (modes 2–4):

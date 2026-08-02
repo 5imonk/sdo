@@ -159,7 +159,6 @@ flowchart TB
 | `config` | nach `new` fest |
 | `rng` | Sampling / Init |
 | `session` | Fortschritt Zeit/Index |
-| `last_sampled` | letzter Punkt hat ersetzt? |
 
 #### `SdoStreamConfig`
 
@@ -241,12 +240,11 @@ sequenceDiagram
 | Methode | Effekt |
 |---------|--------|
 | `new(config)` | Validieren via `from_initial`, `k` Observer aus `config.initial`, Session bei `t0` |
-| `fit_predict(p, t)` | volle Pipeline, Score |
-| `fit(p, t)` | Pipeline ohne Score-Rückgabe |
-| `learn(data, n_rows, times?)` | Batch (Default-Zeiten `0..n_rows`) |
+| `fit_predict(p, t)` | volle Pipeline → `StepOutcome { score, sampled }` |
+| `fit(p, t)` | Pipeline ohne Score-Nutzung → `sampled: bool` |
+| `learn(data, n_rows, times?)` | Batch → `Vec<StepOutcome>` |
 | `score(p)` | Score ohne Modell-Update |
 | `observer_count()` | immer `k` |
-| `last_was_sampled()` | Replace beim letzten Punkt? |
 | `data_points_processed()` | `session.last_index` |
 
 ### Pipeline-Phasen (`process_batch`)
