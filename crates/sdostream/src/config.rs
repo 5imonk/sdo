@@ -27,7 +27,8 @@ pub struct SdoStreamConfig {
     pub batch_mode: StreamBatchMode,
     /// Initial full model: k observers at construction time.
     pub initial: InitialModelSpec,
-    /// Target sampling rate (samples per time unit); window = current batch timestamps.
+    /// Target sampling rate (samples per time unit).
+    /// Expected samples per batch ≈ `rate * (t_batch_end − t_prev_batch_end)`.
     pub target_sampling_rate: f64,
 }
 

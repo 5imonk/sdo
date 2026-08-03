@@ -63,7 +63,7 @@ pub(crate) fn learn_chunk(
             Some(queries),
             false,
             rng,
-            &row_times,
+            session.last_batch_end_time,
         );
 
         for (idx, (score, sampled)) in indices.iter().zip(batch.iter()) {

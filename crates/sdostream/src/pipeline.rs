@@ -7,7 +7,6 @@
 //! - Phase 5: `predict_score` uses `nearest_active_x`; requeries if short or too few active.
 //! - Phase 6: `apply_batch_age_end` updates theoretical `age` for all observers.
 
-use rand::Rng;
 use rand_chacha::ChaCha8Rng;
 use rayon::prelude::*;
 use sdo::ObserverIndex;
@@ -15,7 +14,7 @@ use sdo::ObserverIndex;
 use crate::batch::RowQuery;
 use crate::config::SdoStreamConfig;
 use crate::model::SdoStreamModel;
-use crate::sampler::sample_probability;
+use crate::sampler::{batch_time, sample_mask};
 use crate::search::{predict_score_cached, query_row, repair_nearest};
 
 /// Session state for batch timing and row index.
@@ -65,24 +64,19 @@ pub(crate) fn query_chunk(
         .collect()
 }
 
-/// Phase 2: sample/replace with batch-derived probability. Returns new observer index if sampled.
-pub(crate) fn sample_point(
+/// Phase 2: replace worst observer with `point` (caller already decided to sample).
+pub(crate) fn replace_sampled_point(
     model: &mut SdoStreamModel,
     point: &[f64],
     now: f64,
-    sample_p: f64,
-    rng: &mut ChaCha8Rng,
-) -> Option<ObserverIndex> {
-    if rng.gen::<f64>() >= sample_p {
-        return None;
-    }
+) -> ObserverIndex {
     let worst = model
         .worst_index(now)
         .expect("full model always has a worst observer");
     let handle = model
         .replace(worst, point.to_vec(), now)
         .expect("replace with new coords");
-    Some(handle.observer_index)
+    handle.observer_index
 }
 
 /// One batch of rows: query (or use precomputed) → sample all → repair all → fit → predict.
@@ -94,7 +88,7 @@ pub(crate) fn process_chunk(
     precomputed_queries: Option<Vec<RowQuery>>,
     fit_only: bool,
     rng: &mut ChaCha8Rng,
-    batch_times: &[f64],
+    last_batch_end_time: f64,
 ) -> Vec<(f64, bool)> {
     assert_eq!(points.len(), times.len());
     let n = points.len();
@@ -113,14 +107,14 @@ pub(crate) fn process_chunk(
             .collect(),
     };
 
-    let sample_p = sample_probability(config.target_sampling_rate, batch_times);
-    let mut batch_new = Vec::new();
-    let mut sampled_flags = vec![false; n];
+    let dt = batch_time(last_batch_end_time, times[n - 1]);
+    let sampled_flags = sample_mask(n, config.target_sampling_rate, dt, None, rng);
 
+    let mut batch_new = Vec::new();
     for (i, (&point, &now)) in points.iter().zip(times.iter()).enumerate() {
-        if let Some(obs) = sample_point(model, point, now, sample_p, rng) {
+        if sampled_flags[i] {
+            let obs = replace_sampled_point(model, point, now);
             batch_new.push(obs);
-            sampled_flags[i] = true;
         }
     }
 
@@ -165,7 +159,6 @@ pub(crate) fn process_point(
     rng: &mut ChaCha8Rng,
     session: StreamSession,
 ) -> (f64, bool) {
-    let batch_times = [session.last_batch_end_time, now];
     let mut outcomes = process_chunk(
         model,
         config,
@@ -174,7 +167,7 @@ pub(crate) fn process_point(
         None,
         fit_only,
         rng,
-        &batch_times,
+        session.last_batch_end_time,
     );
     outcomes.pop().unwrap_or((0.0, false))
 }
