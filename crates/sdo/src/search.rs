@@ -1,6 +1,5 @@
 use crate::error::{Result, SdoError};
 use crate::model::SdoModel;
-use crate::score::median_distances;
 
 /// Active observer fraction q = n_active / k.
 pub fn active_fraction(model: &SdoModel) -> f64 {
@@ -29,12 +28,12 @@ pub fn candidate_k_from(k: usize, k_active: usize, x: usize) -> usize {
     y.min(k).max(x)
 }
 
-/// Median uses m = ceil(x / 2) smallest active distances.
+/// Score uses the m-th nearest active distance, m = ceil(x / 2).
 pub fn median_active_count(x: usize) -> usize {
     (x + 1) / 2
 }
 
-/// Score one point: kNN with y candidates, filter active, median of m closest active.
+/// Score one point: kNN with y candidates, filter active, take m-th closest active distance.
 pub fn active_knn_median(model: &SdoModel, row: &[f64]) -> Result<f64> {
     let y = candidate_k(model);
     let m = median_active_count(model.x);
@@ -58,7 +57,7 @@ pub fn active_knn_median(model: &SdoModel, row: &[f64]) -> Result<f64> {
         });
     }
 
-    Ok(median_distances(&mut distances))
+    Ok(distances[m - 1])
 }
 
 #[cfg(test)]

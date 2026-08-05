@@ -24,7 +24,12 @@ pub fn score_row(model: &SdoModel, row: &[f64]) -> Result<f64> {
 }
 
 /// Score all rows in row-major `data` (`n_rows` × `n_cols`).
-pub fn score_samples(model: &SdoModel, data: &[f64], n_rows: usize, n_cols: usize) -> Result<Vec<f64>> {
+pub fn score_samples(
+    model: &mut SdoModel,
+    data: &[f64],
+    n_rows: usize,
+    n_cols: usize,
+) -> Result<Vec<f64>> {
     validate_shape(data, n_rows, n_cols)?;
     if n_cols != model.n_features {
         return Err(SdoError::InvalidShape {
@@ -33,6 +38,9 @@ pub fn score_samples(model: &SdoModel, data: &[f64], n_rows: usize, n_cols: usiz
             len: data.len(),
         });
     }
+
+    model.ensure_active_threshold();
+    let model = &*model;
 
     let scores: Vec<f64> = (0..n_rows)
         .into_par_iter()

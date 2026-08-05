@@ -108,6 +108,11 @@ impl SdoStreamModel {
         self.core.is_active(obs)
     }
 
+    /// Warm the SDO active/idle cutoff cache (one sort). Call before parallel predict.
+    pub fn ensure_active_threshold(&mut self) {
+        self.core.ensure_active_threshold();
+    }
+
     pub fn knn(&self, point: &[f64], k_neighbors: usize) -> Vec<(ObserverIndex, f64)> {
         self.core.knn(point, k_neighbors)
     }
@@ -131,6 +136,19 @@ impl SdoStreamModel {
             .write()
             .expect("rank cache lock")
             .worst_index(self, now)
+    }
+
+    /// All live observers sorted worst-first at `now` (for batch replace queue).
+    pub fn observers_worst_first(&self, now: f64) -> Vec<ObserverIndex> {
+        use crate::observer::observers_worst_first as sort_worst_first;
+
+        sort_worst_first(
+            &self.core,
+            &self.stream_meta,
+            self.fading,
+            now,
+            self.stream_observer_indices(),
+        )
     }
 
     #[cfg(test)]
@@ -197,7 +215,12 @@ impl SdoStreamModel {
     }
 
     /// Apply fit from repaired `nearest`; updates **obs_count** only (not `age`).
-    pub fn apply_fit_nearest(&mut self, nearest: &[(ObserverIndex, f64)], point: &[f64], now: f64) {
+    pub fn update_observations(
+        &mut self,
+        nearest: &[(ObserverIndex, f64)],
+        point: &[f64],
+        now: f64,
+    ) {
         let x = self.x();
         let need = x.max(candidate_k_from(self.k(), self.n_active_observers(), x));
         let fresh;
@@ -218,12 +241,17 @@ impl SdoStreamModel {
             count += 1.0;
             self.core.set_count(obs, count);
             meta.obs_at = now;
+        }
+        for &(obs, _) in fit_neighbors.iter().take(x) {
+            if !self.has_observer(obs) {
+                continue;
+            }
             cache.on_fit_observer(self, obs, now);
         }
     }
 
     /// Update **age** for every observer in `stream_meta` (active and idle) at batch end.
-    pub fn apply_batch_age_end(&mut self, batch_times: &[f64]) {
+    pub fn update_age(&mut self, batch_times: &[f64]) {
         if batch_times.is_empty() {
             return;
         }

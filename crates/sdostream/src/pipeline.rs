@@ -1,11 +1,13 @@
 //! Batch pipeline: **query → sample/replace (batch) → repair nearest → fit → predict**.
 //!
 //! - Phase 1: kNN with `y = max(x, candidate_k)` into `nearest`.
-//! - Phase 2: probabilistic sample/replace for all rows; collect `batch_new_observers`.
+//! - Phase 2: worst-first queue at chunk end time; sample/replace; collect `batch_new` (not re-queued).
 //! - Phase 3: repair each row's `nearest` (batch inserts, stale removal).
-//! - Phase 4: `apply_fit_nearest` uses `nearest_x`; requeries if `nearest` is short.
-//! - Phase 5: `predict_score` uses `nearest_active_x`; requeries if short or too few active.
+//! - Phase 4: `update_model_fit` uses `nearest_x`; requeries if `nearest` is short.
+//! - Phase 5: ensure active threshold once, then score with active `nearest(m)` if `>= m`.
 //! - Phase 6: `apply_batch_age_end` updates theoretical `age` for all observers.
+
+use std::collections::VecDeque;
 
 use rand_chacha::ChaCha8Rng;
 use rayon::prelude::*;
@@ -15,7 +17,7 @@ use crate::batch::RowQuery;
 use crate::config::SdoStreamConfig;
 use crate::model::SdoStreamModel;
 use crate::sampler::{batch_time, sample_mask};
-use crate::search::{predict_score_cached, query_row, repair_nearest};
+use crate::search::{query_row, score_point, update_nearest};
 
 /// Session state for batch timing and row index.
 #[derive(Debug, Clone, Copy)]
@@ -64,19 +66,27 @@ pub(crate) fn query_chunk(
         .collect()
 }
 
-/// Phase 2: replace worst observer with `point` (caller already decided to sample).
-pub(crate) fn replace_sampled_point(
+/// Phase 2: replace next queued worst observer with `point` (caller already decided to sample).
+///
+/// New observers are not pushed back onto `worst_q`, so they cannot be re-replaced in this chunk.
+/// Returns `None` when no replaceable observer remains in the queue (at most `k` replacements
+/// per chunk; large `chunk_size` × `target_sampling_rate` can request more).
+pub(crate) fn sample_and_replace(
     model: &mut SdoStreamModel,
     point: &[f64],
     now: f64,
-) -> ObserverIndex {
-    let worst = model
-        .worst_index(now)
-        .expect("full model always has a worst observer");
+    worst_q: &mut VecDeque<ObserverIndex>,
+) -> Option<ObserverIndex> {
+    let worst = loop {
+        let cand = worst_q.pop_front()?;
+        if model.has_observer(cand) {
+            break cand;
+        }
+    };
     let handle = model
         .replace(worst, point.to_vec(), now)
         .expect("replace with new coords");
-    handle.observer_index
+    Some(handle.observer_index)
 }
 
 /// One batch of rows: query (or use precomputed) → sample all → repair all → fit → predict.
@@ -84,13 +94,13 @@ pub(crate) fn process_chunk(
     model: &mut SdoStreamModel,
     config: &SdoStreamConfig,
     points: &[&[f64]],
-    times: &[f64],
+    timestamps: &[f64],
     precomputed_queries: Option<Vec<RowQuery>>,
     fit_only: bool,
     rng: &mut ChaCha8Rng,
     last_batch_end_time: f64,
 ) -> Vec<(f64, bool)> {
-    assert_eq!(points.len(), times.len());
+    assert_eq!(points.len(), timestamps.len());
     let n = points.len();
     if n == 0 {
         return Vec::new();
@@ -107,23 +117,38 @@ pub(crate) fn process_chunk(
             .collect(),
     };
 
-    let dt = batch_time(last_batch_end_time, times[n - 1]);
-    let sampled_flags = sample_mask(n, config.target_sampling_rate, dt, None, rng);
+    let dt = batch_time(last_batch_end_time, timestamps[n - 1]);
+    let mut sampled_flags = sample_mask(n, config.target_sampling_rate, dt, None, rng);
 
-    let mut batch_new = Vec::new();
-    for (i, (&point, &now)) in points.iter().zip(times.iter()).enumerate() {
-        if sampled_flags[i] {
-            let obs = replace_sampled_point(model, point, now);
-            batch_new.push(obs);
+    let mut worst_q: VecDeque<ObserverIndex> =
+        model.observers_worst_first(timestamps[n - 1]).into();
+    let mut sampled = Vec::new();
+    for (i, (&point, &now)) in points.iter().zip(timestamps.iter()).enumerate() {
+        if !sampled_flags[i] {
+            continue;
+        }
+        match sample_and_replace(model, point, now, &mut worst_q) {
+            Some(obs) => sampled.push(obs),
+            None => {
+                // Cap at available observers; clear remaining sample flags.
+                for flag in &mut sampled_flags[i..] {
+                    *flag = false;
+                }
+                break;
+            }
         }
     }
 
-    for (nearest_row, &point) in nearest.iter_mut().zip(points.iter()) {
-        repair_nearest(nearest_row, model, point, &batch_new);
-    }
+    // Update the nearest list for each row/point in parallel.
+    nearest
+        .par_iter_mut()
+        .zip(points.par_iter())
+        .for_each(|(nearest_row, &point)| {
+            update_nearest(nearest_row, model, point, &sampled);
+        });
 
-    for (nearest_row, (&point, &now)) in nearest.iter().zip(points.iter().zip(times.iter())) {
-        model.apply_fit_nearest(nearest_row, point, now);
+    for (nearest_row, (&point, &now)) in nearest.iter().zip(points.iter().zip(timestamps.iter())) {
+        model.update_observations(nearest_row, point, now);
     }
 
     let outcomes: Vec<(f64, bool)> = if fit_only {
@@ -132,20 +157,18 @@ pub(crate) fn process_chunk(
             .map(|sampled| (0.0, sampled))
             .collect()
     } else {
+        model.ensure_active_threshold();
         points
             .par_iter()
             .zip(nearest.par_iter())
             .zip(sampled_flags.into_par_iter())
             .map(|((&point, nearest_row), sampled)| {
-                (
-                    predict_score_cached(model, config, point, nearest_row),
-                    sampled,
-                )
+                (score_point(model, config, point, nearest_row), sampled)
             })
             .collect()
     };
 
-    model.apply_batch_age_end(times);
+    model.update_age(timestamps);
     outcomes
 }
 
@@ -176,7 +199,7 @@ pub(crate) fn process_point(
 mod tests {
     use super::*;
     use crate::config::SdoStreamConfig;
-    use crate::search::{nearest_x, query_row, repair_nearest};
+    use crate::search::{query_row, update_nearest};
     use rand_chacha::rand_core::SeedableRng;
     use rand_chacha::ChaCha8Rng;
 
@@ -189,31 +212,21 @@ mod tests {
     #[test]
     fn fit_skips_removed_observer() {
         let mut model = full_model(2, 2);
-        let obs0 = model
-            .core
-            .iter_active_nodes()
-            .next()
-            .map(|(idx, _)| idx)
-            .unwrap();
+        let obs0 = model.core.iter_nodes().next().map(|(idx, _)| idx).unwrap();
         let nearest = vec![(obs0, 0.1), (obs0, 0.2)];
         model.replace(obs0, vec![5.0, 5.0], 1.0).unwrap();
-        model.apply_fit_nearest(&nearest, &[0.0, 0.0], 1.0);
+        model.update_observations(&nearest, &[0.0, 0.0], 1.0);
         assert!(!model.has_observer(obs0));
     }
 
     #[test]
     fn repair_drops_stale_observer() {
         let mut model = full_model(3, 2);
-        let obs0 = model
-            .core
-            .iter_active_nodes()
-            .next()
-            .map(|(idx, _)| idx)
-            .unwrap();
+        let obs0 = model.core.iter_nodes().next().map(|(idx, _)| idx).unwrap();
         let point = [0.0, 0.0];
         let mut nearest = vec![(obs0, 0.1)];
         model.replace(obs0, vec![5.0, 5.0], 1.0).unwrap();
-        repair_nearest(&mut nearest, &model, &point, &[]);
+        update_nearest(&mut nearest, &model, &point, &[]);
         assert!(nearest.iter().all(|&(o, _)| model.has_observer(o)));
         assert!(!nearest.iter().any(|&(o, _)| o == obs0));
     }
@@ -232,14 +245,63 @@ mod tests {
         let new_obs = handle.observer_index;
         let batch_new = [new_obs];
 
-        repair_nearest(&mut nearest0, &model, &p0, &batch_new);
-        repair_nearest(&mut nearest1, &model, &p1, &batch_new);
+        update_nearest(&mut nearest0, &model, &p0, &batch_new);
+        update_nearest(&mut nearest1, &model, &p1, &batch_new);
 
         assert!(
             nearest1.iter().any(|&(o, _)| o == new_obs),
             "batch new observer should be incorporable into another row when closer"
         );
-        let nx = nearest_x(&nearest1, config.x());
+        let nx: Vec<_> = nearest1.iter().take(config.x()).copied().collect();
         assert!(nx.iter().any(|&(o, _)| o == new_obs) || nearest1[0].0 == new_obs);
+    }
+
+    #[test]
+    fn chunk_replacements_skip_newly_inserted() {
+        let mut model = full_model(5, 2);
+        let now = 1.0;
+        let original: Vec<_> = model.stream_observer_indices().collect();
+        let mut worst_q: VecDeque<_> = model.observers_worst_first(now).into();
+        assert_eq!(worst_q.len(), original.len());
+
+        let expected_first = *worst_q.front().unwrap();
+        let new0 = sample_and_replace(&mut model, &[0.0, 0.0], now, &mut worst_q).unwrap();
+        let new1 = sample_and_replace(&mut model, &[1.0, 1.0], now, &mut worst_q).unwrap();
+
+        assert!(!original.contains(&new0));
+        assert!(!original.contains(&new1));
+        assert_ne!(new0, new1);
+        assert!(model.has_observer(new0));
+        assert!(model.has_observer(new1));
+        assert!(!model.has_observer(expected_first));
+        assert!(!worst_q.iter().any(|&o| o == new0 || o == new1));
+    }
+
+    #[test]
+    fn sample_stops_when_worst_queue_empty() {
+        let mut model = full_model(2, 2);
+        let now = 1.0;
+        let mut worst_q: VecDeque<_> = model.observers_worst_first(now).into();
+        assert!(sample_and_replace(&mut model, &[0.0, 0.0], now, &mut worst_q).is_some());
+        assert!(sample_and_replace(&mut model, &[1.0, 1.0], now, &mut worst_q).is_some());
+        assert!(sample_and_replace(&mut model, &[2.0, 2.0], now, &mut worst_q).is_none());
+    }
+
+    #[test]
+    fn observers_worst_first_head_not_beaten_by_worst_index() {
+        use crate::observer::observer_is_worse;
+
+        let model = full_model(5, 2);
+        let now = 0.0;
+        let head = *model.observers_worst_first(now).first().unwrap();
+        let wi = model.worst_index(now).unwrap();
+        assert!(!observer_is_worse(
+            &model.core,
+            &model.stream_meta,
+            wi,
+            head,
+            model.fading(),
+            now,
+        ));
     }
 }

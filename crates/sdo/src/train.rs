@@ -31,7 +31,7 @@ pub fn fit(data: &[f64], n_rows: usize, n_cols: usize, config: &SdoConfig) -> Re
     }
 
     let counters: HashMap<ObserverIndex, AtomicUsize> = model
-        .active_observer_indices()
+        .observer_indices()
         .iter()
         .map(|&obs| (obs, AtomicUsize::new(0)))
         .collect();
@@ -92,8 +92,8 @@ mod tests {
     fn fit_scores_outlier_higher() {
         let (data, rows, cols) = toy_data();
         let config = SdoConfig::new(4, 2, 0.25, cols, 42);
-        let model = fit(&data, rows, cols, &config).unwrap();
-        let scores = crate::score::score_samples(&model, &data, rows, cols).unwrap();
+        let mut model = fit(&data, rows, cols, &config).unwrap();
+        let scores = crate::score::score_samples(&mut model, &data, rows, cols).unwrap();
         assert!(scores[5] > scores[0]);
         assert!(scores[5] > scores[4]);
     }
@@ -141,5 +141,21 @@ mod tests {
         assert!(model.is_active(h0.observer_index));
         assert!(model.is_active(h1.observer_index));
         assert!(!model.is_active(h2.observer_index));
+    }
+
+    #[test]
+    fn ensure_active_threshold_caches_until_mutation() {
+        let mut model = SdoModel::new(&SdoConfig::new(4, 1, 0.5, 1, 0));
+        let h0 = model.insert_observer(vec![0.0], 5.0).unwrap();
+        let _h1 = model.insert_observer(vec![1.0], 5.0).unwrap();
+        let _h2 = model.insert_observer(vec![2.0], 5.0).unwrap();
+        let _h3 = model.insert_observer(vec![3.0], 1.0).unwrap();
+        assert!(!model.threshold_cache_is_some());
+        model.ensure_active_threshold();
+        assert!(model.threshold_cache_is_some());
+        let _ = model.is_active(h0.observer_index);
+        assert!(model.threshold_cache_is_some());
+        model.set_count(h0.observer_index, 10.0);
+        assert!(!model.threshold_cache_is_some());
     }
 }

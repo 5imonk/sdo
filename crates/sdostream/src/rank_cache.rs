@@ -155,7 +155,7 @@ mod tests {
             (model.observations_sum(1.0) - observations_sum_uncached(&model, 1.0)).abs() < 1e-9
         );
 
-        model.apply_fit_nearest(
+        model.update_observations(
             &[(h0.observer_index, 0.1), (h1.observer_index, 0.2)],
             &[0.5, 0.5],
             2.0,
@@ -183,7 +183,7 @@ mod tests {
         let t_end = 3.0;
         let expected_delta = batch_age(0.99, &times, t_end);
         let expected_age = 0.99_f64.powf(t_end) * 1.0 + expected_delta;
-        model.apply_batch_age_end(&times);
+        model.update_age(&times);
         for meta in model.stream_meta.values() {
             assert!((meta.age - expected_age).abs() < 1e-9);
             assert_eq!(meta.age_at, t_end);
@@ -203,8 +203,7 @@ mod tests {
             counts: InitialCounts::Given(vec![10.0, 8.0, 0.5, 0.1]),
             t0: 0.0,
         };
-        let config =
-            SdoStreamConfig::new(4, 2, 0.5, 42, fading_t(), 2).with_initial(spec);
+        let config = SdoStreamConfig::new(4, 2, 0.5, 42, fading_t(), 2).with_initial(spec);
         let mut model = SdoStreamModel::from_initial(&config, &mut rng).unwrap();
         let idle = model
             .core
@@ -213,7 +212,7 @@ mod tests {
             .find(|&obs| !model.is_active(obs))
             .expect("idle observer");
         let age_before = model.stream_meta.get(&idle).unwrap().age;
-        model.apply_batch_age_end(&[5.0]);
+        model.update_age(&[5.0]);
         let meta = model.stream_meta.get(&idle).unwrap();
         assert!(meta.age > age_before);
         assert_eq!(meta.age_at, 5.0);
@@ -232,8 +231,7 @@ mod tests {
             counts: InitialCounts::Given(vec![10.0, 8.0, 0.01, 0.01]),
             t0: 0.0,
         };
-        let config =
-            SdoStreamConfig::new(4, 2, 0.5, 7, fading_t(), 2).with_initial(spec);
+        let config = SdoStreamConfig::new(4, 2, 0.5, 7, fading_t(), 2).with_initial(spec);
         let mut model = SdoStreamModel::from_initial(&config, &mut rng).unwrap();
         // Init sets age == obs_count (ratio 1). Boost actives so idle have worse obs/age.
         let actives: Vec<_> = model
@@ -242,7 +240,7 @@ mod tests {
             .collect();
         for &obs in &actives {
             let coords = model.core.coords(obs).unwrap();
-            model.apply_fit_nearest(&[(obs, 0.0)], &coords, 0.0);
+            model.update_observations(&[(obs, 0.0)], &coords, 0.0);
         }
         let idle: Vec<_> = model
             .stream_observer_indices()
