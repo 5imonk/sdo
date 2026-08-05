@@ -2,16 +2,18 @@
 
 ## Zweck
 
-End-to-End-Tests der **öffentlichen Streaming-API**: `SdoStream`, `SdoStreamConfig`, `fit_predict`, `learn`, `score`. Ergänzen Unit-Tests in `src/` und Python-`pytest` unter [`tests/`](../../tests/).
+End-to-End-Tests der **öffentlichen Streaming-API**: `SdoStream`, `SdoStreamConfig`, `fit_predict`, `learn`, `score`, `score_point`. Ergänzen Unit-Tests in `src/` und Python-`pytest` unter [`tests/`](../../tests/).
 
 ## Inhalt (`integration.rs`)
 
 | Test | Beschreibung |
 |------|----------------|
-| `first_point_zero_score_and_sampled` | Erster Punkt: Score 0, Observer wird gesampelt |
-| `observer_count_bounded_by_k` | Nach vielen Schritten: höchstens `k` Observer |
+| `starts_with_k_observers` | Modell startet mit genau `k` Observern |
+| `first_point_finite_score` | Erster Punkt: endlicher Score |
+| `observer_count_stays_k` | Nach vielen Schritten: weiterhin `k` Observer |
 | `learn_batch_finite_scores` | Batch `learn`: Länge und endliche Scores |
 | `score_without_update` | `score` ohne Update: deterministisch und endlich |
+| `score_point_without_update` | `score_point` idempotent und gleich zu Batch-`score` |
 | `data_points_processed_increments` | Zähler verarbeiteter Punkte steigt |
 
 ## How to use
