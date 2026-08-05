@@ -4,9 +4,9 @@ use rand_chacha::ChaCha8Rng;
 use crate::batch::StepOutcome;
 use crate::config::SdoStreamConfig;
 use crate::error::{Result, SdoStreamError};
-use crate::learn::{learn_chunk, learn_point};
+use crate::learn::{learn_chunk, learn_chunk_timed, learn_point};
 use crate::model::SdoStreamModel;
-use crate::pipeline::{process_point, StreamSession};
+use crate::pipeline::{process_point, PhaseTimings, StreamSession};
 use crate::search::{predict_score_chunk, score_point_uncached};
 use crate::StreamBatchMode;
 
@@ -158,6 +158,81 @@ impl SdoStream {
             ),
         };
         Ok(outcomes)
+    }
+
+    /// Like [`learn`], but accumulates wall-clock time for query / sort / fit / rest.
+    ///
+    /// Used for phase attribution when `perf`/flamegraph is unavailable.
+    pub fn learn_with_phase_timings(
+        &mut self,
+        data: &[f64],
+        n_rows: usize,
+        times: Option<&[f64]>,
+    ) -> Result<(Vec<StepOutcome>, PhaseTimings)> {
+        if n_rows == 0 {
+            return Ok((Vec::new(), PhaseTimings::default()));
+        }
+        let n_cols = data.len() / n_rows;
+        if n_cols != self.config.n_features() {
+            return Err(SdoStreamError::DimensionMismatch {
+                got: n_cols,
+                expected: self.config.n_features(),
+            });
+        }
+        if data.len() != n_rows * self.config.n_features() {
+            return Err(SdoStreamError::InvalidShape {
+                len: data.len(),
+                rows: n_rows,
+                cols: self.config.n_features(),
+            });
+        }
+        if let Some(ts) = times {
+            if ts.len() != n_rows {
+                return Err(SdoStreamError::TimesLengthMismatch {
+                    got: ts.len(),
+                    rows: n_rows,
+                });
+            }
+        }
+
+        let times_vec: Vec<f64> = match times {
+            Some(ts) => ts.to_vec(),
+            None => (0..n_rows).map(|i| i as f64).collect(),
+        };
+
+        let mut timings = PhaseTimings::default();
+        let outcomes = match self.config.batch_mode {
+            StreamBatchMode::Incremental => {
+                // Phase breakdown is defined for the parallel chunk pipeline only.
+                let mut outcomes = Vec::with_capacity(n_rows);
+                for i in 0..n_rows {
+                    let start = i * self.config.n_features();
+                    let row = &data[start..start + self.config.n_features()];
+                    outcomes.push(learn_point(
+                        &mut self.model,
+                        &self.config,
+                        row,
+                        times_vec[i],
+                        &mut self.rng,
+                        &mut self.session,
+                    ));
+                }
+                outcomes
+            }
+            StreamBatchMode::Parallel { chunk_size } => learn_chunk_timed(
+                &mut self.model,
+                &self.config,
+                data,
+                n_rows,
+                self.config.n_features(),
+                &times_vec,
+                chunk_size,
+                &mut self.rng,
+                &mut self.session,
+                Some(&mut timings),
+            ),
+        };
+        Ok((outcomes, timings))
     }
 
     /// Read-only outlier score for a single point (no model update).

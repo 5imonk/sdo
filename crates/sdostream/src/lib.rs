@@ -26,5 +26,6 @@ pub use model::SdoStreamModel;
 pub use sdo::{
     observer_ge, observer_gt, EntryId, ObserverHandle, ObserverIndex, SdoConfig, SdoError,
 };
+pub use pipeline::PhaseTimings;
 pub use search::{active_fraction, candidate_k, candidate_k_from, median_active_count};
 pub use stream::SdoStream;
