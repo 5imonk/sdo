@@ -3,8 +3,8 @@
 //! - Phase 1: kNN with `y = max(x, candidate_k)` into `nearest`.
 //! - Phase 2: probabilistic sample/replace for all rows; collect `batch_new_observers`.
 //! - Phase 3: repair each row's `nearest` (batch inserts, stale removal).
-//! - Phase 4: `apply_fit_nearest` uses `nearest_x`; requeries if `nearest` is short.
-//! - Phase 5: `predict_score` uses `nearest_active_x`; requeries if short or too few active.
+//! - Phase 4: `update_model_fit` uses `nearest_x`; requeries if `nearest` is short.
+//! - Phase 5: score with active `nearest(m)` if `>= m`; else requery / spatial fallback.
 //! - Phase 6: `apply_batch_age_end` updates theoretical `age` for all observers.
 
 use rand_chacha::ChaCha8Rng;
@@ -15,7 +15,7 @@ use crate::batch::RowQuery;
 use crate::config::SdoStreamConfig;
 use crate::model::SdoStreamModel;
 use crate::sampler::{batch_time, sample_mask};
-use crate::search::{predict_score_cached, query_row, repair_nearest};
+use crate::search::{predict_score_cached, query_row, update_nearest};
 
 /// Session state for batch timing and row index.
 #[derive(Debug, Clone, Copy)]
@@ -84,13 +84,13 @@ pub(crate) fn process_chunk(
     model: &mut SdoStreamModel,
     config: &SdoStreamConfig,
     points: &[&[f64]],
-    times: &[f64],
+    timestamps: &[f64],
     precomputed_queries: Option<Vec<RowQuery>>,
     fit_only: bool,
     rng: &mut ChaCha8Rng,
     last_batch_end_time: f64,
 ) -> Vec<(f64, bool)> {
-    assert_eq!(points.len(), times.len());
+    assert_eq!(points.len(), timestamps.len());
     let n = points.len();
     if n == 0 {
         return Vec::new();
@@ -107,23 +107,27 @@ pub(crate) fn process_chunk(
             .collect(),
     };
 
-    let dt = batch_time(last_batch_end_time, times[n - 1]);
+    let dt = batch_time(last_batch_end_time, timestamps[n - 1]);
     let sampled_flags = sample_mask(n, config.target_sampling_rate, dt, None, rng);
 
     let mut batch_new = Vec::new();
-    for (i, (&point, &now)) in points.iter().zip(times.iter()).enumerate() {
+    for (i, (&point, &now)) in points.iter().zip(timestamps.iter()).enumerate() {
         if sampled_flags[i] {
             let obs = replace_sampled_point(model, point, now);
             batch_new.push(obs);
         }
     }
 
-    for (nearest_row, &point) in nearest.iter_mut().zip(points.iter()) {
-        repair_nearest(nearest_row, model, point, &batch_new);
-    }
+    // Update the nearest list for each row/point in parallel.
+    nearest
+        .par_iter_mut()
+        .zip(points.par_iter())
+        .for_each(|(nearest_row, &point)| {
+            update_nearest(nearest_row, model, point, &batch_new);
+        });
 
-    for (nearest_row, (&point, &now)) in nearest.iter().zip(points.iter().zip(times.iter())) {
-        model.apply_fit_nearest(nearest_row, point, now);
+    for (nearest_row, (&point, &now)) in nearest.iter().zip(points.iter().zip(timestamps.iter())) {
+        model.update_model_fit(nearest_row, point, now);
     }
 
     let outcomes: Vec<(f64, bool)> = if fit_only {
@@ -145,7 +149,7 @@ pub(crate) fn process_chunk(
             .collect()
     };
 
-    model.apply_batch_age_end(times);
+    model.apply_batch_age_end(timestamps);
     outcomes
 }
 
@@ -176,7 +180,7 @@ pub(crate) fn process_point(
 mod tests {
     use super::*;
     use crate::config::SdoStreamConfig;
-    use crate::search::{nearest_x, query_row, repair_nearest};
+    use crate::search::{nearest_x, query_row, update_nearest};
     use rand_chacha::rand_core::SeedableRng;
     use rand_chacha::ChaCha8Rng;
 
@@ -197,7 +201,7 @@ mod tests {
             .unwrap();
         let nearest = vec![(obs0, 0.1), (obs0, 0.2)];
         model.replace(obs0, vec![5.0, 5.0], 1.0).unwrap();
-        model.apply_fit_nearest(&nearest, &[0.0, 0.0], 1.0);
+        model.update_model_fit(&nearest, &[0.0, 0.0], 1.0);
         assert!(!model.has_observer(obs0));
     }
 
@@ -213,7 +217,7 @@ mod tests {
         let point = [0.0, 0.0];
         let mut nearest = vec![(obs0, 0.1)];
         model.replace(obs0, vec![5.0, 5.0], 1.0).unwrap();
-        repair_nearest(&mut nearest, &model, &point, &[]);
+        update_nearest(&mut nearest, &model, &point, &[]);
         assert!(nearest.iter().all(|&(o, _)| model.has_observer(o)));
         assert!(!nearest.iter().any(|&(o, _)| o == obs0));
     }
@@ -232,8 +236,8 @@ mod tests {
         let new_obs = handle.observer_index;
         let batch_new = [new_obs];
 
-        repair_nearest(&mut nearest0, &model, &p0, &batch_new);
-        repair_nearest(&mut nearest1, &model, &p1, &batch_new);
+        update_nearest(&mut nearest0, &model, &p0, &batch_new);
+        update_nearest(&mut nearest1, &model, &p1, &batch_new);
 
         assert!(
             nearest1.iter().any(|&(o, _)| o == new_obs),

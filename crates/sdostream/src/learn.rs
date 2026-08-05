@@ -24,7 +24,7 @@ pub(crate) fn learn_chunk(
     data: &[f64],
     n_rows: usize,
     n_cols: usize,
-    times: &[f64],
+    ts_data: &[f64],
     chunk_size: usize,
     rng: &mut ChaCha8Rng,
     session: &mut StreamSession,
@@ -53,13 +53,13 @@ pub(crate) fn learn_chunk(
                 &data[start..start + n_cols]
             })
             .collect();
-        let row_times: Vec<f64> = indices.iter().map(|&i| times[i]).collect();
+        let timestamps: Vec<f64> = indices.iter().map(|&i| ts_data[i]).collect();
 
         let batch = process_chunk(
             model,
             config,
             &points,
-            &row_times,
+            &timestamps,
             Some(queries),
             false,
             rng,
@@ -74,7 +74,7 @@ pub(crate) fn learn_chunk(
         }
 
         if let Some(&last_i) = indices.last() {
-            session.advance(times[last_i], indices.len());
+            session.advance(ts_data[last_i], indices.len());
         }
 
         row = chunk_end;

@@ -1,5 +1,5 @@
 use rayon::prelude::*;
-use sdo::{median_distances, ObserverIndex, SdoError};
+use sdo::{ObserverIndex, SdoError};
 
 use crate::config::SdoStreamConfig;
 use crate::model::SdoStreamModel;
@@ -68,6 +68,7 @@ fn farthest_dist(nearest: &[(ObserverIndex, f64)]) -> Option<f64> {
         .max_by(|a, b| a.partial_cmp(b).unwrap())
 }
 
+#[allow(unused)]
 fn insert_into_sorted_nearest(
     nearest: &mut Vec<(ObserverIndex, f64)>,
     obs: ObserverIndex,
@@ -77,7 +78,8 @@ fn insert_into_sorted_nearest(
     nearest.sort_by(|a, b| a.1.partial_cmp(&b.1).unwrap_or(std::cmp::Ordering::Equal));
 }
 
-fn incorporate_batch_new_observers(
+// Incorporate batch new observers into the nearest list.
+fn insert_sampled_observers(
     nearest: &mut Vec<(ObserverIndex, f64)>,
     model: &SdoStreamModel,
     point: &[f64],
@@ -92,9 +94,11 @@ fn incorporate_batch_new_observers(
             .map(|d_far| d_new < d_far)
             .unwrap_or(true);
         if insert_new {
-            insert_into_sorted_nearest(nearest, obs, d_new);
+            nearest.push((obs, d_new));
+            // insert_into_sorted_nearest(nearest, obs, d_new);
         }
     }
+    nearest.sort_by(|a, b| a.1.partial_cmp(&b.1).unwrap_or(std::cmp::Ordering::Equal));
 }
 
 fn count_active_in_nearest(
@@ -110,61 +114,48 @@ fn count_active_in_nearest(
 }
 
 /// Repair `nearest` after batch sample/replace: incorporate batch inserts, drop stale.
-pub fn repair_nearest(
+pub fn update_nearest(
     nearest: &mut Vec<(ObserverIndex, f64)>,
     model: &SdoStreamModel,
     point: &[f64],
     batch_new: &[ObserverIndex],
 ) {
-    incorporate_batch_new_observers(nearest, model, point, batch_new);
+    insert_sampled_observers(nearest, model, point, batch_new);
     nearest.retain(|&(obs, _)| model.has_observer(obs));
 }
 
-/// Score from active neighbors in order (typically `nearest_active_x`).
+/// Score from active neighbors in order (typically `nearest_active_x`): distance at index `m-1`.
 pub fn score_from_active_nearest(
     model: &SdoStreamModel,
     active_nearest: &[(ObserverIndex, f64)],
 ) -> Result<f64, SdoError> {
     let m = median_active_count(model.x());
-    let mut distances = Vec::with_capacity(m);
-
-    for &(_, d) in active_nearest {
-        distances.push(d);
-        if distances.len() == m {
-            break;
-        }
-    }
-
-    if distances.len() < m {
+    if active_nearest.len() < m {
         return Err(SdoError::InsufficientActiveNeighbors {
             needed: m,
-            found: distances.len(),
+            found: active_nearest.len(),
         });
     }
-
-    Ok(median_distances(&mut distances))
+    Ok(active_nearest[m - 1].1)
 }
 
-/// Score from active neighbors; fallback median over `nearest_x(nearest, x)`.
+/// Score with active `nearest(m)` when `>= m` actives; else farthest distance in `nearest`
+/// (active or idle).
 pub fn score_from_nearest_or_fallback(
     model: &SdoStreamModel,
     nearest: &[(ObserverIndex, f64)],
     x: usize,
 ) -> f64 {
-    let m = median_active_count(model.x());
+    let m = median_active_count(x);
     let active = nearest_active_x(model, nearest, m);
-    score_from_active_nearest(model, &active).unwrap_or_else(|_| {
-        let nx = nearest_x(nearest, x);
-        let mut distances: Vec<f64> = nx.iter().map(|(_, d)| *d).collect();
-        if distances.is_empty() {
-            0.0
-        } else {
-            median_distances(&mut distances)
-        }
-    })
+    if active.len() >= m {
+        return score_from_active_nearest(model, &active).expect("m active distances");
+    }
+
+    farthest_dist(nearest).unwrap_or(0.0)
 }
 
-/// Phase 5: score from repaired `nearest`; requery if short or too few active neighbors.
+/// Phase 5: score from repaired `nearest`; requery if short or fewer than `m` actives.
 pub fn predict_score_cached(
     model: &SdoStreamModel,
     config: &SdoStreamConfig,
@@ -186,12 +177,8 @@ pub fn predict_score_cached(
     };
 
     if count_active_in_nearest(model, nearest, m) >= m {
-        return score_from_nearest_or_fallback(model, nearest, x);
-    }
-
-    let nx = nearest_x(nearest, x);
-    if count_active_in_nearest(model, nx, m) >= m {
-        return score_from_nearest_or_fallback(model, nearest, x);
+        let active = nearest_active_x(model, nearest, m);
+        return score_from_active_nearest(model, &active).expect("m active distances");
     }
 
     let fresh = model.knn(point, knn_need(config, model));
