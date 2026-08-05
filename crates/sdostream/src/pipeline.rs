@@ -69,16 +69,16 @@ pub(crate) fn query_chunk(
 /// Phase 2: replace next queued worst observer with `point` (caller already decided to sample).
 ///
 /// New observers are not pushed back onto `worst_q`, so they cannot be re-replaced in this chunk.
+/// Returns `None` when no replaceable observer remains in the queue (at most `k` replacements
+/// per chunk; large `chunk_size` × `target_sampling_rate` can request more).
 pub(crate) fn sample_and_replace(
     model: &mut SdoStreamModel,
     point: &[f64],
     now: f64,
     worst_q: &mut VecDeque<ObserverIndex>,
-) -> ObserverIndex {
+) -> Option<ObserverIndex> {
     let worst = loop {
-        let cand = worst_q
-            .pop_front()
-            .expect("worst queue exhausted before sampling finished");
+        let cand = worst_q.pop_front()?;
         if model.has_observer(cand) {
             break cand;
         }
@@ -86,7 +86,7 @@ pub(crate) fn sample_and_replace(
     let handle = model
         .replace(worst, point.to_vec(), now)
         .expect("replace with new coords");
-    handle.observer_index
+    Some(handle.observer_index)
 }
 
 /// One batch of rows: query (or use precomputed) → sample all → repair all → fit → predict.
@@ -118,15 +118,24 @@ pub(crate) fn process_chunk(
     };
 
     let dt = batch_time(last_batch_end_time, timestamps[n - 1]);
-    let sampled_flags = sample_mask(n, config.target_sampling_rate, dt, None, rng);
+    let mut sampled_flags = sample_mask(n, config.target_sampling_rate, dt, None, rng);
 
     let mut worst_q: VecDeque<ObserverIndex> =
         model.observers_worst_first(timestamps[n - 1]).into();
     let mut sampled = Vec::new();
     for (i, (&point, &now)) in points.iter().zip(timestamps.iter()).enumerate() {
-        if sampled_flags[i] {
-            let obs = sample_and_replace(model, point, now, &mut worst_q);
-            sampled.push(obs);
+        if !sampled_flags[i] {
+            continue;
+        }
+        match sample_and_replace(model, point, now, &mut worst_q) {
+            Some(obs) => sampled.push(obs),
+            None => {
+                // Cap at available observers; clear remaining sample flags.
+                for flag in &mut sampled_flags[i..] {
+                    *flag = false;
+                }
+                break;
+            }
         }
     }
 
@@ -190,7 +199,7 @@ pub(crate) fn process_point(
 mod tests {
     use super::*;
     use crate::config::SdoStreamConfig;
-    use crate::search::{nearest_x, query_row, update_nearest};
+    use crate::search::{query_row, update_nearest};
     use rand_chacha::rand_core::SeedableRng;
     use rand_chacha::ChaCha8Rng;
 
@@ -243,7 +252,7 @@ mod tests {
             nearest1.iter().any(|&(o, _)| o == new_obs),
             "batch new observer should be incorporable into another row when closer"
         );
-        let nx = nearest_x(&nearest1, config.x());
+        let nx: Vec<_> = nearest1.iter().take(config.x()).copied().collect();
         assert!(nx.iter().any(|&(o, _)| o == new_obs) || nearest1[0].0 == new_obs);
     }
 
@@ -256,8 +265,8 @@ mod tests {
         assert_eq!(worst_q.len(), original.len());
 
         let expected_first = *worst_q.front().unwrap();
-        let new0 = sample_and_replace(&mut model, &[0.0, 0.0], now, &mut worst_q);
-        let new1 = sample_and_replace(&mut model, &[1.0, 1.0], now, &mut worst_q);
+        let new0 = sample_and_replace(&mut model, &[0.0, 0.0], now, &mut worst_q).unwrap();
+        let new1 = sample_and_replace(&mut model, &[1.0, 1.0], now, &mut worst_q).unwrap();
 
         assert!(!original.contains(&new0));
         assert!(!original.contains(&new1));
@@ -266,6 +275,16 @@ mod tests {
         assert!(model.has_observer(new1));
         assert!(!model.has_observer(expected_first));
         assert!(!worst_q.iter().any(|&o| o == new0 || o == new1));
+    }
+
+    #[test]
+    fn sample_stops_when_worst_queue_empty() {
+        let mut model = full_model(2, 2);
+        let now = 1.0;
+        let mut worst_q: VecDeque<_> = model.observers_worst_first(now).into();
+        assert!(sample_and_replace(&mut model, &[0.0, 0.0], now, &mut worst_q).is_some());
+        assert!(sample_and_replace(&mut model, &[1.0, 1.0], now, &mut worst_q).is_some());
+        assert!(sample_and_replace(&mut model, &[2.0, 2.0], now, &mut worst_q).is_none());
     }
 
     #[test]
