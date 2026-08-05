@@ -8,6 +8,10 @@ dist/
 *.egg-info/
 .mypy_cache/
 crates/sdostream/benches/phase_profile_*.txt
+crates/sdostream/benches/flamegraph_*.svg
+/perf.data
+/perf.data.old
+flamegraph.svg
 
 # Python virtual environments
 .venv/
