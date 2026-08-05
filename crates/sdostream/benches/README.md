@@ -40,3 +40,4 @@ pytest benches/ --benchmark-only
 - Batch-Benchmarks: [`crates/sdo/benches/README.md`](../sdo/benches/README.md).
 - Python-Batch-Calls sollten nahe an Rust liegen; `python_loop_1row` zeigt FFI-Kosten.
 - Flamegraph / `perf` für `learn_parallel`: [`FLAMEGRAPH.md`](FLAMEGRAPH.md).
+- Ausgewertete Findings: [`PROFILE_FINDINGS.md`](PROFILE_FINDINGS.md).
