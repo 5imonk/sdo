@@ -7,6 +7,7 @@
 dist/
 *.egg-info/
 .mypy_cache/
+crates/sdostream/benches/phase_profile_*.txt
 
 # Python virtual environments
 .venv/
