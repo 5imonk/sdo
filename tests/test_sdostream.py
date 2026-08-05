@@ -100,3 +100,44 @@ def test_initial_points_and_counts():
         random_state=7,
     )
     assert s.observer_count == k
+
+
+def test_row_wise_fit_predict_finite():
+    s = SDOstream(k=5, x=3, t=1000.0, n_features=2, random_state=8)
+    X = np.random.default_rng(0).normal(size=(40, 2)).astype(np.float64)
+    scores, sampled = s.fit_predict(X, row_wise=True)
+    assert scores.shape == (40,)
+    assert sampled.shape == (40,)
+    assert np.all(np.isfinite(scores))
+    assert s.observer_count == 5
+    assert s.data_points_processed == 40
+
+
+def test_row_wise_predict_idempotent():
+    s = SDOstream(k=6, x=3, t=1000.0, n_features=2, random_state=9)
+    X = np.random.default_rng(1).normal(size=(20, 2)).astype(np.float64)
+    s.learn(X)
+    p = np.array([[1.0, 1.0], [0.5, -0.5]], dtype=np.float64)
+    a = s.predict(p, row_wise=True)
+    b = s.predict(p, row_wise=True)
+    np.testing.assert_array_equal(a, b)
+    np.testing.assert_allclose(a, s.predict(p, row_wise=False))
+
+
+def test_incremental_batch_matches_row_wise():
+    """Incremental learn is one-point batches; should match row_wise fit_predict."""
+    X = np.random.default_rng(2).normal(size=(50, 3)).astype(np.float64)
+    kwargs = dict(
+        k=8,
+        x=3,
+        t=1000.0,
+        n_features=3,
+        random_state=10,
+        batch_mode="incremental",
+    )
+    batch = SDOstream(**kwargs)
+    row = SDOstream(**kwargs)
+    scores_b, sampled_b = batch.fit_predict(X, row_wise=False)
+    scores_r, sampled_r = row.fit_predict(X, row_wise=True)
+    np.testing.assert_allclose(scores_b, scores_r)
+    np.testing.assert_array_equal(sampled_b, sampled_r)

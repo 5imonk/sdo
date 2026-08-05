@@ -63,6 +63,19 @@ fn score_without_update() {
 }
 
 #[test]
+fn score_point_without_update() {
+    let mut s = SdoStream::new(config(6, 3, 2)).unwrap();
+    for i in 0..20 {
+        s.fit_predict(&[i as f64 * 0.1, 0.5], i as f64).unwrap();
+    }
+    let a = s.predict(&[1.0, 1.0]).unwrap();
+    let b = s.predict(&[1.0, 1.0]).unwrap();
+    assert_eq!(a, b);
+    assert!(a.is_finite());
+    assert_eq!(a, s.score(&[1.0, 1.0], 1).unwrap()[0]);
+}
+
+#[test]
 fn data_points_processed_increments() {
     let mut s = SdoStream::new(config(4, 4, 2)).unwrap();
     s.fit_predict(&[0.0, 0.0], 0.0).unwrap();
@@ -74,7 +87,8 @@ fn data_points_processed_increments() {
 fn observations_sum_positive_after_learn() {
     let mut s = SdoStream::new(config(5, 3, 2)).unwrap();
     for i in 0..5 {
-        s.fit_predict(&[i as f64, i as f64 * 0.1], i as f64).unwrap();
+        s.fit_predict(&[i as f64, i as f64 * 0.1], i as f64)
+            .unwrap();
     }
     assert!(s.stream_model().observations_sum(10.0) > 0.0);
 }

@@ -16,6 +16,10 @@ use crate::sdo_py::map_sdo_error;
 ///
 /// ``batch_mode="parallel"`` runs phase 1 on a per-chunk model snapshot; scores may
 /// differ from ``"incremental"`` (the default).
+///
+/// ``fit_predict`` / ``learn`` / ``predict`` default to batch Rust ``learn`` / ``score``.
+/// Pass ``row_wise=True`` to process each row via the point APIs (``fit_predict`` /
+/// ``score_point``); slower, closer to per-row streaming semantics.
 #[pyclass]
 pub struct SDOstream {
     model: SdoStream,
@@ -106,34 +110,47 @@ impl SDOstream {
         Ok(Self { model })
     }
 
-    #[pyo3(signature = (x, time=None))]
+    /// Update the model and return per-row scores and sample flags.
+    ///
+    /// By default uses batch ``learn``. With ``row_wise=True``, each row is processed
+    /// via the single-point ``fit_predict`` path (typically slower).
+    #[pyo3(signature = (x, time=None, *, row_wise=false))]
     fn fit_predict<'py>(
         mut slf: PyRefMut<'py, Self>,
         py: Python<'py>,
         x: PyReadonlyArray2<f64>,
         time: Option<PyReadonlyArray1<f64>>,
+        row_wise: bool,
     ) -> PyResult<(Py<PyArray1<f64>>, Py<PyArray1<bool>>)> {
-        let (scores, sampled) = fit_predict_batch(&mut slf.model, py, x, time)?;
+        let (scores, sampled) = fit_predict_batch(&mut slf.model, py, x, time, row_wise)?;
         Ok((
             PyArray1::from_vec(py, scores).into(),
             PyArray1::from_vec(py, sampled).into(),
         ))
     }
 
-    #[pyo3(signature = (x, time=None))]
+    /// Alias for :meth:`fit_predict`.
+    #[pyo3(signature = (x, time=None, *, row_wise=false))]
     fn learn<'py>(
         slf: PyRefMut<'py, Self>,
         py: Python<'py>,
         x: PyReadonlyArray2<f64>,
         time: Option<PyReadonlyArray1<f64>>,
+        row_wise: bool,
     ) -> PyResult<(Py<PyArray1<f64>>, Py<PyArray1<bool>>)> {
-        Self::fit_predict(slf, py, x, time)
+        Self::fit_predict(slf, py, x, time, row_wise)
     }
 
+    /// Read-only outlier scores (no model update).
+    ///
+    /// By default uses batch ``score``. With ``row_wise=True``, each row is scored via
+    /// ``score_point``.
+    #[pyo3(signature = (x, *, row_wise=false))]
     fn predict<'py>(
         &mut self,
         py: Python<'py>,
         x: PyReadonlyArray2<f64>,
+        row_wise: bool,
     ) -> PyResult<Py<PyArray1<f64>>> {
         let (n_rows, n_cols, data) = parse_x(x)?;
         let n_features = self.model.config().n_features();
@@ -143,9 +160,17 @@ impl SDOstream {
             )));
         }
         let scores = py.allow_threads(|| {
-            self.model
-                .score(&data, n_rows)
-                .map_err(map_sdostream_error)
+            if row_wise {
+                let mut scores = Vec::with_capacity(n_rows);
+                for i in 0..n_rows {
+                    let start = i * n_cols;
+                    let row = &data[start..start + n_cols];
+                    scores.push(self.model.predict(row).map_err(map_sdostream_error)?);
+                }
+                Ok(scores)
+            } else {
+                self.model.score(&data, n_rows).map_err(map_sdostream_error)
+            }
         })?;
         Ok(PyArray1::from_vec(py, scores).into())
     }
@@ -213,6 +238,7 @@ fn fit_predict_batch(
     py: Python<'_>,
     x: PyReadonlyArray2<f64>,
     time: Option<PyReadonlyArray1<f64>>,
+    row_wise: bool,
 ) -> PyResult<(Vec<f64>, Vec<bool>)> {
     let (n_rows, n_cols, data) = parse_x(x)?;
     if n_cols != stream.config().n_features() {
@@ -223,12 +249,31 @@ fn fit_predict_batch(
     }
     let times_vec = parse_time(time, n_rows)?;
     py.allow_threads(|| {
-        let outcomes = stream
-            .learn(&data, n_rows, times_vec.as_deref())
-            .map_err(map_sdostream_error)?;
-        let scores = outcomes.iter().map(|o| o.score).collect();
-        let sampled = outcomes.iter().map(|o| o.sampled).collect();
-        Ok((scores, sampled))
+        if row_wise {
+            let times: Vec<f64> = match times_vec.as_deref() {
+                Some(ts) => ts.to_vec(),
+                None => (0..n_rows).map(|i| i as f64).collect(),
+            };
+            let mut scores = Vec::with_capacity(n_rows);
+            let mut sampled = Vec::with_capacity(n_rows);
+            for i in 0..n_rows {
+                let start = i * n_cols;
+                let row = &data[start..start + n_cols];
+                let out = stream
+                    .fit_predict(row, times[i])
+                    .map_err(map_sdostream_error)?;
+                scores.push(out.score);
+                sampled.push(out.sampled);
+            }
+            Ok((scores, sampled))
+        } else {
+            let outcomes = stream
+                .learn(&data, n_rows, times_vec.as_deref())
+                .map_err(map_sdostream_error)?;
+            let scores = outcomes.iter().map(|o| o.score).collect();
+            let sampled = outcomes.iter().map(|o| o.sampled).collect();
+            Ok((scores, sampled))
+        }
     })
 }
 
@@ -256,14 +301,11 @@ fn parse_1d(arr: PyReadonlyArray1<f64>, name: &str) -> PyResult<Vec<f64>> {
     if array.ndim() != 1 {
         return Err(PyValueError::new_err(format!("{name} must be a 1D array")));
     }
-    array
-        .as_slice()
-        .map(|s| s.to_vec())
-        .ok_or_else(|| {
-            PyValueError::new_err(format!(
-                "{name} must be C-contiguous float64; use numpy.ascontiguousarray"
-            ))
-        })
+    array.as_slice().map(|s| s.to_vec()).ok_or_else(|| {
+        PyValueError::new_err(format!(
+            "{name} must be C-contiguous float64; use numpy.ascontiguousarray"
+        ))
+    })
 }
 
 fn parse_time(time: Option<PyReadonlyArray1<f64>>, n_rows: usize) -> PyResult<Option<Vec<f64>>> {

@@ -83,6 +83,7 @@ X = np.random.randn(1000, 32).astype(np.float64)
 scores, sampled = stream.fit_predict(X)   # update model + scores + per-row sample flags
 scores, sampled = stream.learn(X)         # alias for fit_predict
 scores_only = stream.predict(X)           # scores without updating the model
+# Optional: row_wise=True uses per-point fit_predict / score_point (slower)
 ```
 
 Optional initial model (modes 2–4):
@@ -182,6 +183,11 @@ Details: [crates/sdo/tests/README.md](crates/sdo/tests/README.md), [crates/sdost
 ```bash
 cargo bench -p sdo
 cargo bench -p sdostream
+
+# Python (pytest-benchmark; not on default testpaths)
+maturin develop --release
+pip install -e ".[dev]"
+pytest benches/ --benchmark-only
 ```
 
 Details: [crates/sdo/benches/README.md](crates/sdo/benches/README.md), [crates/sdostream/benches/README.md](crates/sdostream/benches/README.md). HTML-Reports unter `target/criterion/`.
