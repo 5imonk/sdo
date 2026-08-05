@@ -8,6 +8,7 @@
 //! - Phase 6: `apply_batch_age_end` updates theoretical `age` for all observers.
 
 use std::collections::VecDeque;
+use std::time::{Duration, Instant};
 
 use rand_chacha::ChaCha8Rng;
 use rayon::prelude::*;
@@ -18,6 +19,21 @@ use crate::config::SdoStreamConfig;
 use crate::model::SdoStreamModel;
 use crate::sampler::{batch_time, sample_mask};
 use crate::search::{query_row, score_point, update_nearest};
+
+/// Wall-clock accumulators for parallel-learn phase attribution (profiling).
+#[derive(Debug, Default, Clone)]
+pub struct PhaseTimings {
+    pub query: Duration,
+    pub sort: Duration,
+    pub fit: Duration,
+    pub rest: Duration,
+}
+
+impl PhaseTimings {
+    pub fn total(&self) -> Duration {
+        self.query + self.sort + self.fit + self.rest
+    }
+}
 
 /// Session state for batch timing and row index.
 #[derive(Debug, Clone, Copy)]
@@ -99,6 +115,7 @@ pub(crate) fn process_chunk(
     fit_only: bool,
     rng: &mut ChaCha8Rng,
     last_batch_end_time: f64,
+    mut timings: Option<&mut PhaseTimings>,
 ) -> Vec<(f64, bool)> {
     assert_eq!(points.len(), timestamps.len());
     let n = points.len();
@@ -111,17 +128,34 @@ pub(crate) fn process_chunk(
             assert_eq!(queries.len(), n);
             queries.into_iter().map(|q| q.nearest).collect()
         }
-        None => points
-            .par_iter()
-            .map(|&point| query_row(model, config, point))
-            .collect(),
+        None => {
+            let t0 = timings.is_some().then(Instant::now);
+            let nearest = points
+                .par_iter()
+                .map(|&point| query_row(model, config, point))
+                .collect();
+            if let (Some(t), Some(t0)) = (timings.as_deref_mut(), t0) {
+                t.query += t0.elapsed();
+            }
+            nearest
+        }
     };
 
+    let t_rest0 = timings.is_some().then(Instant::now);
     let dt = batch_time(last_batch_end_time, timestamps[n - 1]);
     let mut sampled_flags = sample_mask(n, config.target_sampling_rate, dt, None, rng);
+    if let (Some(t), Some(t0)) = (timings.as_deref_mut(), t_rest0) {
+        t.rest += t0.elapsed();
+    }
 
+    let t_sort0 = timings.is_some().then(Instant::now);
     let mut worst_q: VecDeque<ObserverIndex> =
         model.observers_worst_first(timestamps[n - 1]).into();
+    if let (Some(t), Some(t0)) = (timings.as_deref_mut(), t_sort0) {
+        t.sort += t0.elapsed();
+    }
+
+    let t_rest1 = timings.is_some().then(Instant::now);
     let mut sampled = Vec::new();
     for (i, (&point, &now)) in points.iter().zip(timestamps.iter()).enumerate() {
         if !sampled_flags[i] {
@@ -146,11 +180,19 @@ pub(crate) fn process_chunk(
         .for_each(|(nearest_row, &point)| {
             update_nearest(nearest_row, model, point, &sampled);
         });
+    if let (Some(t), Some(t0)) = (timings.as_deref_mut(), t_rest1) {
+        t.rest += t0.elapsed();
+    }
 
+    let t_fit0 = timings.is_some().then(Instant::now);
     for (nearest_row, (&point, &now)) in nearest.iter().zip(points.iter().zip(timestamps.iter())) {
         model.update_observations(nearest_row, point, now);
     }
+    if let (Some(t), Some(t0)) = (timings.as_deref_mut(), t_fit0) {
+        t.fit += t0.elapsed();
+    }
 
+    let t_rest2 = timings.is_some().then(Instant::now);
     let outcomes: Vec<(f64, bool)> = if fit_only {
         sampled_flags
             .into_iter()
@@ -169,6 +211,9 @@ pub(crate) fn process_chunk(
     };
 
     model.update_age(timestamps);
+    if let (Some(t), Some(t0)) = (timings.as_deref_mut(), t_rest2) {
+        t.rest += t0.elapsed();
+    }
     outcomes
 }
 
@@ -191,6 +236,7 @@ pub(crate) fn process_point(
         fit_only,
         rng,
         session.last_batch_end_time,
+        None,
     );
     outcomes.pop().unwrap_or((0.0, false))
 }
