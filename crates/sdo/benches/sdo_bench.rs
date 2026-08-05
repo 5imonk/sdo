@@ -29,10 +29,10 @@ fn bench_score(c: &mut Criterion) {
         let mut rng = ChaCha8Rng::seed_from_u64(0);
         let data: Vec<f64> = (0..n * dim).map(|_| rng.gen::<f64>()).collect();
         let config = SdoConfig::new(k, 5, 0.3, dim, 42);
-        let model = fit(&data, n, dim, &config).unwrap();
+        let mut model = fit(&data, n, dim, &config).unwrap();
         group.bench_function(label, |b| {
             b.iter(|| {
-                black_box(score_samples(&model, &data, n, dim).unwrap());
+                black_box(score_samples(&mut model, &data, n, dim).unwrap());
             });
         });
     }

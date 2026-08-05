@@ -192,12 +192,14 @@ pub fn predict_score(model: &SdoStreamModel, config: &SdoStreamConfig, point: &[
 
 /// Parallel read-only scores for a row-major batch.
 pub fn predict_score_chunk(
-    model: &SdoStreamModel,
+    model: &mut SdoStreamModel,
     config: &SdoStreamConfig,
     data: &[f64],
     n_rows: usize,
     n_cols: usize,
 ) -> Vec<f64> {
+    model.ensure_active_threshold();
+    let model = &*model;
     (0..n_rows)
         .into_par_iter()
         .map(|i| {

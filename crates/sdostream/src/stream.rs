@@ -160,7 +160,7 @@ impl SdoStream {
     }
 
     /// Read-only outlier scores for a row-major batch (parallel over rows).
-    pub fn score(&self, data: &[f64], n_rows: usize) -> Result<Vec<f64>> {
+    pub fn score(&mut self, data: &[f64], n_rows: usize) -> Result<Vec<f64>> {
         if n_rows == 0 {
             return Ok(Vec::new());
         }
@@ -179,7 +179,7 @@ impl SdoStream {
             });
         }
         Ok(predict_score_chunk(
-            &self.model,
+            &mut self.model,
             &self.config,
             data,
             n_rows,

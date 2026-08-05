@@ -45,24 +45,24 @@ impl SDO {
         x: PyReadonlyArray2<f64>,
     ) -> PyResult<Py<PyArray1<f64>>> {
         let (n_rows, n_cols, data) = parse_x(x)?;
-        let model = py
+        let mut model = py
             .allow_threads(|| fit(&data, n_rows, n_cols, &self.config))
             .map_err(map_sdo_error)?;
         let scores = py
-            .allow_threads(|| score_samples(&model, &data, n_rows, n_cols))
+            .allow_threads(|| score_samples(&mut model, &data, n_rows, n_cols))
             .map_err(map_sdo_error)?;
         self.model = Some(model);
         Ok(PyArray1::from_vec(py, scores).into())
     }
 
     fn predict<'py>(
-        &self,
+        &mut self,
         py: Python<'py>,
         x: PyReadonlyArray2<f64>,
     ) -> PyResult<Py<PyArray1<f64>>> {
         let model = self
             .model
-            .as_ref()
+            .as_mut()
             .ok_or_else(|| PyRuntimeError::new_err("SDO is not fitted yet; call fit first"))?;
         let (n_rows, n_cols, data) = parse_x(x)?;
         if n_cols != model.n_features() {

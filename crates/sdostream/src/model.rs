@@ -108,6 +108,11 @@ impl SdoStreamModel {
         self.core.is_active(obs)
     }
 
+    /// Warm the SDO active/idle cutoff cache (one sort). Call before parallel predict.
+    pub fn ensure_active_threshold(&mut self) {
+        self.core.ensure_active_threshold();
+    }
+
     pub fn knn(&self, point: &[f64], k_neighbors: usize) -> Vec<(ObserverIndex, f64)> {
         self.core.knn(point, k_neighbors)
     }

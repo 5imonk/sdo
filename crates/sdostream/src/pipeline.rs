@@ -4,7 +4,7 @@
 //! - Phase 2: probabilistic sample/replace for all rows; collect `batch_new_observers`.
 //! - Phase 3: repair each row's `nearest` (batch inserts, stale removal).
 //! - Phase 4: `update_model_fit` uses `nearest_x`; requeries if `nearest` is short.
-//! - Phase 5: score with active `nearest(m)` if `>= m`; else requery / spatial fallback.
+//! - Phase 5: ensure active threshold once, then score with active `nearest(m)` if `>= m`.
 //! - Phase 6: `apply_batch_age_end` updates theoretical `age` for all observers.
 
 use rand_chacha::ChaCha8Rng;
@@ -136,6 +136,7 @@ pub(crate) fn process_chunk(
             .map(|sampled| (0.0, sampled))
             .collect()
     } else {
+        model.ensure_active_threshold();
         points
             .par_iter()
             .zip(nearest.par_iter())
@@ -193,12 +194,7 @@ mod tests {
     #[test]
     fn fit_skips_removed_observer() {
         let mut model = full_model(2, 2);
-        let obs0 = model
-            .core
-            .iter_active_nodes()
-            .next()
-            .map(|(idx, _)| idx)
-            .unwrap();
+        let obs0 = model.core.iter_nodes().next().map(|(idx, _)| idx).unwrap();
         let nearest = vec![(obs0, 0.1), (obs0, 0.2)];
         model.replace(obs0, vec![5.0, 5.0], 1.0).unwrap();
         model.update_model_fit(&nearest, &[0.0, 0.0], 1.0);
@@ -208,12 +204,7 @@ mod tests {
     #[test]
     fn repair_drops_stale_observer() {
         let mut model = full_model(3, 2);
-        let obs0 = model
-            .core
-            .iter_active_nodes()
-            .next()
-            .map(|(idx, _)| idx)
-            .unwrap();
+        let obs0 = model.core.iter_nodes().next().map(|(idx, _)| idx).unwrap();
         let point = [0.0, 0.0];
         let mut nearest = vec![(obs0, 0.1)];
         model.replace(obs0, vec![5.0, 5.0], 1.0).unwrap();

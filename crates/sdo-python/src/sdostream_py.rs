@@ -131,7 +131,7 @@ impl SDOstream {
     }
 
     fn predict<'py>(
-        &self,
+        &mut self,
         py: Python<'py>,
         x: PyReadonlyArray2<f64>,
     ) -> PyResult<Py<PyArray1<f64>>> {

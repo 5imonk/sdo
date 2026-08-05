@@ -118,7 +118,7 @@ mod tests {
         assert_eq!(model.len(), 5);
         let mut got: Vec<f64> = model
             .core
-            .iter_active_nodes()
+            .iter_nodes()
             .map(|(obs, _)| model.core.count(obs).unwrap())
             .collect();
         got.sort_by(|a, b| a.partial_cmp(b).unwrap());
@@ -132,7 +132,7 @@ mod tests {
         let mut rng = ChaCha8Rng::seed_from_u64(8);
         let config = SdoStreamConfig::new(10, 1, 0.0, 8, -1.0 / 0.99_f64.ln(), 4);
         let model = SdoStreamModel::from_initial(&config, &mut rng).unwrap();
-        for (obs, _) in model.core.iter_active_nodes() {
+        for (obs, _) in model.core.iter_nodes() {
             for c in model.core.coords(obs).unwrap() {
                 assert!((0.0..=1.0).contains(&c));
             }
