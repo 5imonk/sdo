@@ -183,7 +183,7 @@ mod tests {
         let t_end = 3.0;
         let expected_delta = batch_age(0.99, &times, t_end);
         let expected_age = 0.99_f64.powf(t_end) * 1.0 + expected_delta;
-        model.apply_batch_age_end(&times);
+        model.update_age(&times);
         for meta in model.stream_meta.values() {
             assert!((meta.age - expected_age).abs() < 1e-9);
             assert_eq!(meta.age_at, t_end);
@@ -212,7 +212,7 @@ mod tests {
             .find(|&obs| !model.is_active(obs))
             .expect("idle observer");
         let age_before = model.stream_meta.get(&idle).unwrap().age;
-        model.apply_batch_age_end(&[5.0]);
+        model.update_age(&[5.0]);
         let meta = model.stream_meta.get(&idle).unwrap();
         assert!(meta.age > age_before);
         assert_eq!(meta.age_at, 5.0);

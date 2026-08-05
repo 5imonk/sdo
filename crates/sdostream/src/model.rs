@@ -138,6 +138,19 @@ impl SdoStreamModel {
             .worst_index(self, now)
     }
 
+    /// All live observers sorted worst-first at `now` (for batch replace queue).
+    pub fn observers_worst_first(&self, now: f64) -> Vec<ObserverIndex> {
+        use crate::observer::observers_worst_first as sort_worst_first;
+
+        sort_worst_first(
+            &self.core,
+            &self.stream_meta,
+            self.fading,
+            now,
+            self.stream_observer_indices(),
+        )
+    }
+
     #[cfg(test)]
     pub(crate) fn worst_index_uncached(&self, now: f64) -> Option<ObserverIndex> {
         use crate::observer::observer_is_worse;
@@ -233,7 +246,7 @@ impl SdoStreamModel {
     }
 
     /// Update **age** for every observer in `stream_meta` (active and idle) at batch end.
-    pub fn apply_batch_age_end(&mut self, batch_times: &[f64]) {
+    pub fn update_age(&mut self, batch_times: &[f64]) {
         if batch_times.is_empty() {
             return;
         }

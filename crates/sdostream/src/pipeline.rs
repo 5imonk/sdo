@@ -1,11 +1,13 @@
 //! Batch pipeline: **query → sample/replace (batch) → repair nearest → fit → predict**.
 //!
 //! - Phase 1: kNN with `y = max(x, candidate_k)` into `nearest`.
-//! - Phase 2: probabilistic sample/replace for all rows; collect `batch_new_observers`.
+//! - Phase 2: worst-first queue at chunk end time; sample/replace; collect `batch_new` (not re-queued).
 //! - Phase 3: repair each row's `nearest` (batch inserts, stale removal).
 //! - Phase 4: `update_model_fit` uses `nearest_x`; requeries if `nearest` is short.
 //! - Phase 5: ensure active threshold once, then score with active `nearest(m)` if `>= m`.
 //! - Phase 6: `apply_batch_age_end` updates theoretical `age` for all observers.
+
+use std::collections::VecDeque;
 
 use rand_chacha::ChaCha8Rng;
 use rayon::prelude::*;
@@ -64,15 +66,23 @@ pub(crate) fn query_chunk(
         .collect()
 }
 
-/// Phase 2: replace worst observer with `point` (caller already decided to sample).
+/// Phase 2: replace next queued worst observer with `point` (caller already decided to sample).
+///
+/// New observers are not pushed back onto `worst_q`, so they cannot be re-replaced in this chunk.
 pub(crate) fn replace_sampled_point(
     model: &mut SdoStreamModel,
     point: &[f64],
     now: f64,
+    worst_q: &mut VecDeque<ObserverIndex>,
 ) -> ObserverIndex {
-    let worst = model
-        .worst_index(now)
-        .expect("full model always has a worst observer");
+    let worst = loop {
+        let cand = worst_q
+            .pop_front()
+            .expect("worst queue exhausted before sampling finished");
+        if model.has_observer(cand) {
+            break cand;
+        }
+    };
     let handle = model
         .replace(worst, point.to_vec(), now)
         .expect("replace with new coords");
@@ -110,10 +120,12 @@ pub(crate) fn process_chunk(
     let dt = batch_time(last_batch_end_time, timestamps[n - 1]);
     let sampled_flags = sample_mask(n, config.target_sampling_rate, dt, None, rng);
 
+    let mut worst_q: VecDeque<ObserverIndex> =
+        model.observers_worst_first(timestamps[n - 1]).into();
     let mut batch_new = Vec::new();
     for (i, (&point, &now)) in points.iter().zip(timestamps.iter()).enumerate() {
         if sampled_flags[i] {
-            let obs = replace_sampled_point(model, point, now);
+            let obs = replace_sampled_point(model, point, now, &mut worst_q);
             batch_new.push(obs);
         }
     }
@@ -150,7 +162,7 @@ pub(crate) fn process_chunk(
             .collect()
     };
 
-    model.apply_batch_age_end(timestamps);
+    model.update_age(timestamps);
     outcomes
 }
 
@@ -236,5 +248,44 @@ mod tests {
         );
         let nx = nearest_x(&nearest1, config.x());
         assert!(nx.iter().any(|&(o, _)| o == new_obs) || nearest1[0].0 == new_obs);
+    }
+
+    #[test]
+    fn chunk_replacements_skip_newly_inserted() {
+        let mut model = full_model(5, 2);
+        let now = 1.0;
+        let original: Vec<_> = model.stream_observer_indices().collect();
+        let mut worst_q: VecDeque<_> = model.observers_worst_first(now).into();
+        assert_eq!(worst_q.len(), original.len());
+
+        let expected_first = *worst_q.front().unwrap();
+        let new0 = replace_sampled_point(&mut model, &[0.0, 0.0], now, &mut worst_q);
+        let new1 = replace_sampled_point(&mut model, &[1.0, 1.0], now, &mut worst_q);
+
+        assert!(!original.contains(&new0));
+        assert!(!original.contains(&new1));
+        assert_ne!(new0, new1);
+        assert!(model.has_observer(new0));
+        assert!(model.has_observer(new1));
+        assert!(!model.has_observer(expected_first));
+        assert!(!worst_q.iter().any(|&o| o == new0 || o == new1));
+    }
+
+    #[test]
+    fn observers_worst_first_head_not_beaten_by_worst_index() {
+        use crate::observer::observer_is_worse;
+
+        let model = full_model(5, 2);
+        let now = 0.0;
+        let head = *model.observers_worst_first(now).first().unwrap();
+        let wi = model.worst_index(now).unwrap();
+        assert!(!observer_is_worse(
+            &model.core,
+            &model.stream_meta,
+            wi,
+            head,
+            model.fading(),
+            now,
+        ));
     }
 }
