@@ -155,7 +155,7 @@ mod tests {
             (model.observations_sum(1.0) - observations_sum_uncached(&model, 1.0)).abs() < 1e-9
         );
 
-        model.update_model_fit(
+        model.update_observations(
             &[(h0.observer_index, 0.1), (h1.observer_index, 0.2)],
             &[0.5, 0.5],
             2.0,
@@ -240,7 +240,7 @@ mod tests {
             .collect();
         for &obs in &actives {
             let coords = model.core.coords(obs).unwrap();
-            model.update_model_fit(&[(obs, 0.0)], &coords, 0.0);
+            model.update_observations(&[(obs, 0.0)], &coords, 0.0);
         }
         let idle: Vec<_> = model
             .stream_observer_indices()

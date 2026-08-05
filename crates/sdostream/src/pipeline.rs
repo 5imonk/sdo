@@ -17,7 +17,7 @@ use crate::batch::RowQuery;
 use crate::config::SdoStreamConfig;
 use crate::model::SdoStreamModel;
 use crate::sampler::{batch_time, sample_mask};
-use crate::search::{predict_score_cached, query_row, update_nearest};
+use crate::search::{query_row, score_point, update_nearest};
 
 /// Session state for batch timing and row index.
 #[derive(Debug, Clone, Copy)]
@@ -69,7 +69,7 @@ pub(crate) fn query_chunk(
 /// Phase 2: replace next queued worst observer with `point` (caller already decided to sample).
 ///
 /// New observers are not pushed back onto `worst_q`, so they cannot be re-replaced in this chunk.
-pub(crate) fn replace_sampled_point(
+pub(crate) fn sample_and_replace(
     model: &mut SdoStreamModel,
     point: &[f64],
     now: f64,
@@ -122,11 +122,11 @@ pub(crate) fn process_chunk(
 
     let mut worst_q: VecDeque<ObserverIndex> =
         model.observers_worst_first(timestamps[n - 1]).into();
-    let mut batch_new = Vec::new();
+    let mut sampled = Vec::new();
     for (i, (&point, &now)) in points.iter().zip(timestamps.iter()).enumerate() {
         if sampled_flags[i] {
-            let obs = replace_sampled_point(model, point, now, &mut worst_q);
-            batch_new.push(obs);
+            let obs = sample_and_replace(model, point, now, &mut worst_q);
+            sampled.push(obs);
         }
     }
 
@@ -135,11 +135,11 @@ pub(crate) fn process_chunk(
         .par_iter_mut()
         .zip(points.par_iter())
         .for_each(|(nearest_row, &point)| {
-            update_nearest(nearest_row, model, point, &batch_new);
+            update_nearest(nearest_row, model, point, &sampled);
         });
 
     for (nearest_row, (&point, &now)) in nearest.iter().zip(points.iter().zip(timestamps.iter())) {
-        model.update_model_fit(nearest_row, point, now);
+        model.update_observations(nearest_row, point, now);
     }
 
     let outcomes: Vec<(f64, bool)> = if fit_only {
@@ -154,10 +154,7 @@ pub(crate) fn process_chunk(
             .zip(nearest.par_iter())
             .zip(sampled_flags.into_par_iter())
             .map(|((&point, nearest_row), sampled)| {
-                (
-                    predict_score_cached(model, config, point, nearest_row),
-                    sampled,
-                )
+                (score_point(model, config, point, nearest_row), sampled)
             })
             .collect()
     };
@@ -209,7 +206,7 @@ mod tests {
         let obs0 = model.core.iter_nodes().next().map(|(idx, _)| idx).unwrap();
         let nearest = vec![(obs0, 0.1), (obs0, 0.2)];
         model.replace(obs0, vec![5.0, 5.0], 1.0).unwrap();
-        model.update_model_fit(&nearest, &[0.0, 0.0], 1.0);
+        model.update_observations(&nearest, &[0.0, 0.0], 1.0);
         assert!(!model.has_observer(obs0));
     }
 
@@ -259,8 +256,8 @@ mod tests {
         assert_eq!(worst_q.len(), original.len());
 
         let expected_first = *worst_q.front().unwrap();
-        let new0 = replace_sampled_point(&mut model, &[0.0, 0.0], now, &mut worst_q);
-        let new1 = replace_sampled_point(&mut model, &[1.0, 1.0], now, &mut worst_q);
+        let new0 = sample_and_replace(&mut model, &[0.0, 0.0], now, &mut worst_q);
+        let new1 = sample_and_replace(&mut model, &[1.0, 1.0], now, &mut worst_q);
 
         assert!(!original.contains(&new0));
         assert!(!original.contains(&new1));

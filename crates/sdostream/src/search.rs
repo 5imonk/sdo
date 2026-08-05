@@ -25,15 +25,6 @@ pub fn query_row(
     model.knn(point, knn_need(config, model))
 }
 
-/// First `x` spatially nearest entries from `nearest` (sorted by distance).
-pub(crate) fn nearest_x<'a>(
-    nearest: &'a [(ObserverIndex, f64)],
-    x: usize,
-) -> &'a [(ObserverIndex, f64)] {
-    let end = x.min(nearest.len());
-    &nearest[..end]
-}
-
 /// Up to `count` active observers from `nearest`, preserving distance order.
 pub(crate) fn nearest_active_x(
     model: &SdoStreamModel,
@@ -66,16 +57,6 @@ fn farthest_dist(nearest: &[(ObserverIndex, f64)]) -> Option<f64> {
         .iter()
         .map(|(_, d)| *d)
         .max_by(|a, b| a.partial_cmp(b).unwrap())
-}
-
-#[allow(unused)]
-fn insert_into_sorted_nearest(
-    nearest: &mut Vec<(ObserverIndex, f64)>,
-    obs: ObserverIndex,
-    dist: f64,
-) {
-    nearest.push((obs, dist));
-    nearest.sort_by(|a, b| a.1.partial_cmp(&b.1).unwrap_or(std::cmp::Ordering::Equal));
 }
 
 // Incorporate batch new observers into the nearest list.
@@ -125,7 +106,7 @@ pub fn update_nearest(
 }
 
 /// Score from active neighbors in order (typically `nearest_active_x`): distance at index `m-1`.
-pub fn score_from_active_nearest(
+pub fn score_from_active(
     model: &SdoStreamModel,
     active_nearest: &[(ObserverIndex, f64)],
 ) -> Result<f64, SdoError> {
@@ -141,7 +122,7 @@ pub fn score_from_active_nearest(
 
 /// Score with active `nearest(m)` when `>= m` actives; else farthest distance in `nearest`
 /// (active or idle).
-pub fn score_from_nearest_or_fallback(
+pub fn score_from_active_or_fallback(
     model: &SdoStreamModel,
     nearest: &[(ObserverIndex, f64)],
     x: usize,
@@ -149,14 +130,14 @@ pub fn score_from_nearest_or_fallback(
     let m = median_active_count(x);
     let active = nearest_active_x(model, nearest, m);
     if active.len() >= m {
-        return score_from_active_nearest(model, &active).expect("m active distances");
+        return score_from_active(model, &active).expect("m active distances");
     }
 
     farthest_dist(nearest).unwrap_or(0.0)
 }
 
 /// Phase 5: score from repaired `nearest`; requery if short or fewer than `m` actives.
-pub fn predict_score_cached(
+pub fn score_point(
     model: &SdoStreamModel,
     config: &SdoStreamConfig,
     point: &[f64],
@@ -178,16 +159,20 @@ pub fn predict_score_cached(
 
     if count_active_in_nearest(model, nearest, m) >= m {
         let active = nearest_active_x(model, nearest, m);
-        return score_from_active_nearest(model, &active).expect("m active distances");
+        return score_from_active(model, &active).expect("m active distances");
     }
 
     let fresh = model.knn(point, knn_need(config, model));
-    score_from_nearest_or_fallback(model, &fresh, x)
+    score_from_active_or_fallback(model, &fresh, x)
 }
 
 /// Score one point via M-Tree kNN (read-only, no batch phases).
-pub fn predict_score(model: &SdoStreamModel, config: &SdoStreamConfig, point: &[f64]) -> f64 {
-    predict_score_cached(model, config, point, &[])
+pub fn score_point_uncached(
+    model: &SdoStreamModel,
+    config: &SdoStreamConfig,
+    point: &[f64],
+) -> f64 {
+    score_point(model, config, point, &[])
 }
 
 /// Parallel read-only scores for a row-major batch.
@@ -205,7 +190,7 @@ pub fn predict_score_chunk(
         .map(|i| {
             let start = i * n_cols;
             let row = &data[start..start + n_cols];
-            predict_score(model, config, row)
+            score_point_uncached(model, config, row)
         })
         .collect()
 }

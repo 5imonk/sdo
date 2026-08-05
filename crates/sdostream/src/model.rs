@@ -215,7 +215,12 @@ impl SdoStreamModel {
     }
 
     /// Apply fit from repaired `nearest`; updates **obs_count** only (not `age`).
-    pub fn update_model_fit(&mut self, nearest: &[(ObserverIndex, f64)], point: &[f64], now: f64) {
+    pub fn update_observations(
+        &mut self,
+        nearest: &[(ObserverIndex, f64)],
+        point: &[f64],
+        now: f64,
+    ) {
         let x = self.x();
         let need = x.max(candidate_k_from(self.k(), self.n_active_observers(), x));
         let fresh;
