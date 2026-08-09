@@ -683,6 +683,7 @@ dependencies = [
  "rand_chacha",
  "rayon",
  "sdo",
+ "serde_json",
  "thiserror",
 ]
 
