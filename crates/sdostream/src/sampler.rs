@@ -133,7 +133,7 @@ mod tests {
     #[test]
     fn probability_weighted_uses_sum_w() {
         let w = [1.0, 1.0, 2.0, 2.0]; // sum=6
-        // rate=3, dt=2 → mass=6, p=1
+                                      // rate=3, dt=2 → mass=6, p=1
         let p = sample_probability(3.0, 2.0, 4, Some(&w));
         assert!((p - 1.0).abs() < 1e-12);
     }

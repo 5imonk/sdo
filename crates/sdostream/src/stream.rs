@@ -7,7 +7,7 @@ use crate::error::{Result, SdoStreamError};
 use crate::learn::{learn_chunk, learn_chunk_timed, learn_point};
 use crate::model::SdoStreamModel;
 use crate::pipeline::{process_point, PhaseTimings, StreamSession};
-use crate::search::{predict_score_chunk, score_point_uncached};
+use crate::search::{predict_score_chunk, score_point};
 use crate::StreamBatchMode;
 
 /// Streaming SDO outlier detector (dSalmon `SDOstream`).
@@ -239,7 +239,7 @@ impl SdoStream {
     pub fn predict(&mut self, point: &[f64]) -> Result<f64> {
         self.validate_point(point)?;
         self.model.ensure_active_threshold();
-        Ok(score_point_uncached(&self.model, &self.config, point))
+        Ok(score_point(&self.model, &self.config, point))
     }
 
     /// Read-only outlier scores for a row-major batch (parallel over rows).

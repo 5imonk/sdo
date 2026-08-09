@@ -26,9 +26,7 @@ pub enum SdoStreamError {
     InvalidTargetSamplingRate { rate: f64 },
     #[error("initial time t0 must be finite, got {t0}")]
     InvalidInitialTime { t0: f64 },
-    #[error(
-        "initial_points length {len} != k * n_features ({expected_rows} * {n_features})"
-    )]
+    #[error("initial_points length {len} != k * n_features ({expected_rows} * {n_features})")]
     InitialPointsShape {
         len: usize,
         expected_rows: usize,
