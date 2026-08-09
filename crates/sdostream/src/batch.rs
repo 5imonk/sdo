@@ -1,6 +1,6 @@
 use sdo::ObserverIndex;
 
-/// Phase 1 output: kNN neighbors (`y = max(x, candidate_k)`), no score.
+/// Phase 1 output: kNN neighbors (`x`), no score.
 #[derive(Debug, Clone)]
 pub struct RowQuery {
     pub nearest: Vec<(ObserverIndex, f64)>,

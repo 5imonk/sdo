@@ -2,7 +2,6 @@ use std::collections::HashMap;
 use std::sync::RwLock;
 
 use rand_chacha::ChaCha8Rng;
-use sdo::search::candidate_k_from;
 use sdo::{DuplicateKey, ObserverHandle, ObserverIndex, SdoError, SdoModel};
 
 use crate::config::SdoStreamConfig;
@@ -108,12 +107,7 @@ impl SdoStreamModel {
         self.core.is_active(obs)
     }
 
-    pub fn maintain_active_tree(&self) -> bool {
-        self.core.maintain_active_tree()
-    }
-
     /// Warm the SDO active/idle cutoff cache (one sort). Call before parallel predict.
-    /// Also syncs the active M-Tree via strategy when dirty / membership drifted.
     pub fn ensure_active_threshold(&mut self) {
         self.core.ensure_active_threshold();
     }
@@ -231,14 +225,9 @@ impl SdoStreamModel {
         now: f64,
     ) {
         let x = self.x();
-        let need = if self.maintain_active_tree() {
-            x
-        } else {
-            x.max(candidate_k_from(self.k(), self.n_active_observers(), x))
-        };
         let fresh;
         let fit_neighbors = if nearest.len() < x {
-            fresh = self.knn(point, need);
+            fresh = self.knn(point, x);
             fresh.as_slice()
         } else {
             nearest

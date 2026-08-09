@@ -239,7 +239,7 @@ impl SdoStream {
     pub fn predict(&mut self, point: &[f64]) -> Result<f64> {
         self.validate_point(point)?;
         self.model.ensure_active_threshold();
-        Ok(score_point(&self.model, &self.config, point))
+        Ok(score_point(&self.model, point))
     }
 
     /// Read-only outlier scores for a row-major batch (parallel over rows).
@@ -261,12 +261,6 @@ impl SdoStream {
                 cols: self.config.n_features(),
             });
         }
-        Ok(predict_score_chunk(
-            &mut self.model,
-            &self.config,
-            data,
-            n_rows,
-            n_cols,
-        ))
+        Ok(predict_score_chunk(&mut self.model, data, n_rows, n_cols))
     }
 }

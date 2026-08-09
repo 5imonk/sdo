@@ -66,7 +66,7 @@ pub(crate) fn learn_chunk_timed(
         }
 
         let t_query = timings.is_some().then(Instant::now);
-        let queries = query_chunk(model, config, data, n_cols, &indices);
+        let queries = query_chunk(model, data, n_cols, &indices);
         if let (Some(t), Some(t0)) = (timings.as_deref_mut(), t_query) {
             t.query += t0.elapsed();
         }
