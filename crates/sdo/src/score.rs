@@ -2,7 +2,8 @@ use rayon::prelude::*;
 
 use crate::error::{Result, SdoError};
 use crate::model::SdoModel;
-use crate::search::active_knn_median;
+
+pub use crate::search::score_row;
 
 /// Median of distance slice (caller ensures sorted order not required for small m).
 pub fn median_distances(distances: &mut [f64]) -> f64 {
@@ -16,11 +17,6 @@ pub fn median_distances(distances: &mut [f64]) -> f64 {
     } else {
         (distances[n / 2 - 1] + distances[n / 2]) / 2.0
     }
-}
-
-/// Score one row against the trained model.
-pub fn score_row(model: &SdoModel, row: &[f64]) -> Result<f64> {
-    active_knn_median(model, row)
 }
 
 /// Score all rows in row-major `data` (`n_rows` × `n_cols`).

@@ -44,20 +44,12 @@ pub(crate) struct TreeIndex {
 }
 
 impl TreeIndex {
-    fn new() -> Self {
+    fn new(dirty: bool) -> Self {
         Self {
             tree: MTree::with_distance(EuclideanDistance),
             entry_by_observer: HashMap::new(),
             observer_by_entry: HashMap::new(),
-            dirty: false,
-        }
-    }
-
-    /// Active index starts dirty until the first ensure/rebuild.
-    fn new_active() -> Self {
-        Self {
-            dirty: true,
-            ..Self::new()
+            dirty: dirty,
         }
     }
 
@@ -167,8 +159,8 @@ impl SdoModel {
     /// New model from config.
     pub fn new(config: &SdoConfig) -> Self {
         Self {
-            live: TreeIndex::new(),
-            active: config.maintain_active_tree.then(TreeIndex::new_active),
+            live: TreeIndex::new(false),
+            active: config.maintain_active_tree.then(|| TreeIndex::new(true)),
             next_observer_index: 0,
             observers: Vec::new(),
             threshold_cache: None,
@@ -281,6 +273,9 @@ impl SdoModel {
     /// [`Self::is_active`].
     pub fn knn_active(&self, point: &[f64], k_neighbors: usize) -> Vec<(ObserverIndex, f64)> {
         let Some(active) = self.tree_index(TreeKind::Active) else {
+            log::warn!(
+                "knn_active without maintain_active_tree: falling back to full live kNN + is_active filter"
+            );
             return self
                 .knn_on(TreeKind::Live, point, self.live.size())
                 .into_iter()

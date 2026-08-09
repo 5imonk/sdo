@@ -42,7 +42,10 @@ pub fn median_active_count(x: usize) -> usize {
 ///
 /// When [`SdoModel::maintain_active_tree`] is enabled (after `ensure_active_threshold`),
 /// queries exactly `m` neighbors from the active M-Tree.
-pub fn active_knn_median(model: &SdoModel, row: &[f64]) -> Result<f64> {
+///
+/// Without the active tree: try `candidate_k` first; if fewer than `m` actives are found,
+/// retry with a full live-tree kNN before erroring.
+pub fn score_row(model: &SdoModel, row: &[f64]) -> Result<f64> {
     let m = median_active_count(model.x);
 
     let distances: Vec<f64> = if model.maintain_active_tree() {
@@ -53,14 +56,11 @@ pub fn active_knn_median(model: &SdoModel, row: &[f64]) -> Result<f64> {
             .collect()
     } else {
         let y = candidate_k(model);
-        let knn = model.knn(row, y);
-        let mut distances = Vec::with_capacity(m);
-        for (obs, d) in knn {
-            if model.is_active(obs) {
-                distances.push(d);
-                if distances.len() == m {
-                    break;
-                }
+        let mut distances = active_distances_from_knn(model, row, y, m);
+        if distances.len() < m {
+            let n_live = model.n_observers();
+            if n_live > y {
+                distances = active_distances_from_knn(model, row, n_live, m);
             }
         }
         distances
@@ -74,6 +74,19 @@ pub fn active_knn_median(model: &SdoModel, row: &[f64]) -> Result<f64> {
     }
 
     Ok(distances[m - 1])
+}
+
+fn active_distances_from_knn(model: &SdoModel, row: &[f64], y: usize, m: usize) -> Vec<f64> {
+    let mut distances = Vec::with_capacity(m);
+    for (obs, d) in model.knn(row, y) {
+        if model.is_active(obs) {
+            distances.push(d);
+            if distances.len() == m {
+                break;
+            }
+        }
+    }
+    distances
 }
 
 #[cfg(test)]
@@ -125,8 +138,8 @@ mod tests {
         assert_eq!(candidate_k(&off), off.k);
 
         for row in [[0.25], [1.5], [3.5], [-1.0]] {
-            let a = active_knn_median(&off, &row).unwrap();
-            let b = active_knn_median(&on, &row).unwrap();
+            let a = score_row(&off, &row).unwrap();
+            let b = score_row(&on, &row).unwrap();
             assert!(
                 (a - b).abs() < 1e-12,
                 "row={row:?}: live_fallback={a} vs active_tree={b}"
