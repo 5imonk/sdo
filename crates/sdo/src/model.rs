@@ -36,6 +36,8 @@ pub struct SdoModel {
     pub(crate) observers: Vec<ObserverIndex>,
     /// Cached active/idle cutoff; `None` means dirty (recompute on ensure / uncached path).
     threshold_cache: Option<ActiveCutoff>,
+    /// Bumped when the active set may change (threshold cache invalidate or active tree dirty).
+    active_epoch: u64,
     pub k: usize,
     pub x: usize,
     pub rho: f64,
@@ -55,11 +57,17 @@ impl SdoModel {
             next_observer_index: 0,
             observers: Vec::new(),
             threshold_cache: None,
+            active_epoch: 0,
             k: config.k,
             x: config.x,
             rho: config.rho,
             n_features: config.n_features,
         }
+    }
+
+    /// Monotonic counter: rises when the SDO-active set may have changed.
+    pub fn active_epoch(&self) -> u64 {
+        self.active_epoch
     }
 
     fn tree_index(&self, kind: ActiveTreeStrategy) -> Option<&TreeIndex> {
@@ -264,11 +272,13 @@ impl SdoModel {
 
     fn invalidate_threshold_cache(&mut self) {
         self.threshold_cache = None;
+        self.active_epoch = self.active_epoch.wrapping_add(1);
     }
 
     fn mark_active_tree_dirty(&mut self) {
         if let Some(active) = self.tree_index_mut(ActiveTreeStrategy::Active) {
             active.dirty = true;
+            self.active_epoch = self.active_epoch.wrapping_add(1);
         }
     }
 

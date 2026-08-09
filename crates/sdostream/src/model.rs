@@ -108,6 +108,31 @@ impl SdoStreamModel {
         self.core.is_active(obs)
     }
 
+    pub fn active_epoch(&self) -> u64 {
+        self.core.active_epoch()
+    }
+
+    pub fn coords(&self, obs: ObserverIndex) -> Option<Vec<f64>> {
+        self.core.coords(obs)
+    }
+
+    pub fn set_count(&mut self, obs: ObserverIndex, count: f64) -> bool {
+        self.core.set_count(obs, count)
+    }
+
+    /// Live observer indices (active and idle), unsorted.
+    pub fn observer_indices(&self) -> Vec<ObserverIndex> {
+        self.stream_meta.keys().copied().collect()
+    }
+
+    /// Currently SDO-active observer indices (requires a warm or uncached active cutoff).
+    pub fn active_observer_indices(&self) -> Vec<ObserverIndex> {
+        self.observer_indices()
+            .into_iter()
+            .filter(|&obs| self.is_active(obs))
+            .collect()
+    }
+
     pub fn maintain_active_tree(&self) -> bool {
         self.core.maintain_active_tree()
     }

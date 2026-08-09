@@ -7,7 +7,7 @@ use crate::config::SdoStreamConfig;
 use crate::model::SdoStreamModel;
 use crate::pipeline::{process_chunk, process_point, query_chunk, PhaseTimings, StreamSession};
 
-pub(crate) fn learn_point(
+pub fn learn_point(
     model: &mut SdoStreamModel,
     config: &SdoStreamConfig,
     point: &[f64],
@@ -20,7 +20,7 @@ pub(crate) fn learn_point(
     StepOutcome { score, sampled }
 }
 
-pub(crate) fn learn_chunk(
+pub fn learn_chunk(
     model: &mut SdoStreamModel,
     config: &SdoStreamConfig,
     data: &[f64],

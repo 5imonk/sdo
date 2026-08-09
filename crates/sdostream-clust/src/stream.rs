@@ -1,0 +1,223 @@
+use rand_chacha::rand_core::SeedableRng;
+use rand_chacha::ChaCha8Rng;
+use sdostream::{
+    learn_chunk, learn_point, predict_score_chunk, process_point, score_point, ObserverIndex,
+    StepOutcome, StreamBatchMode, StreamSession,
+};
+
+use crate::config::SdoStreamClustConfig;
+use crate::error::{Result, SdoStreamClustError};
+use crate::model::SdoStreamClustModel;
+
+/// Streaming SDOclust detector (cutoffs layer on SDOstream).
+pub struct SdoStreamClust {
+    model: SdoStreamClustModel,
+    config: SdoStreamClustConfig,
+    rng: ChaCha8Rng,
+    session: StreamSession,
+}
+
+impl SdoStreamClust {
+    pub fn new(config: SdoStreamClustConfig) -> Result<Self> {
+        config.validate()?;
+        let seed = config.stream.seed();
+        let t0 = config.stream.initial.t0;
+        let mut rng = ChaCha8Rng::seed_from_u64(seed);
+        let model = SdoStreamClustModel::from_initial(&config, &mut rng)?;
+        Ok(Self {
+            model,
+            config,
+            rng,
+            session: StreamSession {
+                last_index: 0,
+                last_batch_end_time: t0,
+            },
+        })
+    }
+
+    pub fn config(&self) -> &SdoStreamClustConfig {
+        &self.config
+    }
+
+    pub fn model(&self) -> &SdoStreamClustModel {
+        &self.model
+    }
+
+    pub fn model_mut(&mut self) -> &mut SdoStreamClustModel {
+        &mut self.model
+    }
+
+    pub fn observer_count(&self) -> usize {
+        self.model.stream().len()
+    }
+
+    pub fn data_points_processed(&self) -> i64 {
+        self.session.last_index
+    }
+
+    fn validate_point(&self, point: &[f64]) -> Result<()> {
+        let expected = self.config.stream.n_features();
+        if point.len() != expected {
+            return Err(SdoStreamClustError::Stream(
+                sdostream::SdoStreamError::DimensionMismatch {
+                    got: point.len(),
+                    expected,
+                },
+            ));
+        }
+        Ok(())
+    }
+
+    fn step(&mut self, point: &[f64], now: f64, fit_only: bool) -> Result<StepOutcome> {
+        self.validate_point(point)?;
+        let (score, sampled) = process_point(
+            &mut self.model.stream,
+            &self.config.stream,
+            point,
+            now,
+            fit_only,
+            &mut self.rng,
+            self.session,
+        );
+        self.session.advance_point(now);
+        Ok(StepOutcome { score, sampled })
+    }
+
+    pub fn fit_predict(&mut self, point: &[f64], time: f64) -> Result<StepOutcome> {
+        self.step(point, time, false)
+    }
+
+    pub fn fit(&mut self, point: &[f64], time: f64) -> Result<bool> {
+        Ok(self.step(point, time, true)?.sampled)
+    }
+
+    pub fn learn(
+        &mut self,
+        data: &[f64],
+        n_rows: usize,
+        times: Option<&[f64]>,
+    ) -> Result<Vec<StepOutcome>> {
+        if n_rows == 0 {
+            return Ok(Vec::new());
+        }
+        let n_cols = data.len() / n_rows;
+        let n_features = self.config.stream.n_features();
+        if n_cols != n_features {
+            return Err(SdoStreamClustError::Stream(
+                sdostream::SdoStreamError::DimensionMismatch {
+                    got: n_cols,
+                    expected: n_features,
+                },
+            ));
+        }
+        if data.len() != n_rows * n_features {
+            return Err(SdoStreamClustError::Stream(
+                sdostream::SdoStreamError::InvalidShape {
+                    len: data.len(),
+                    rows: n_rows,
+                    cols: n_features,
+                },
+            ));
+        }
+        if let Some(ts) = times {
+            if ts.len() != n_rows {
+                return Err(SdoStreamClustError::Stream(
+                    sdostream::SdoStreamError::TimesLengthMismatch {
+                        got: ts.len(),
+                        rows: n_rows,
+                    },
+                ));
+            }
+        }
+
+        let times_vec: Vec<f64> = match times {
+            Some(ts) => ts.to_vec(),
+            None => (0..n_rows).map(|i| i as f64).collect(),
+        };
+
+        let outcomes = match self.config.stream.batch_mode {
+            StreamBatchMode::Incremental => {
+                let mut outcomes = Vec::with_capacity(n_rows);
+                for i in 0..n_rows {
+                    let start = i * n_features;
+                    let row = &data[start..start + n_features];
+                    outcomes.push(learn_point(
+                        &mut self.model.stream,
+                        &self.config.stream,
+                        row,
+                        times_vec[i],
+                        &mut self.rng,
+                        &mut self.session,
+                    ));
+                }
+                outcomes
+            }
+            StreamBatchMode::Parallel { chunk_size } => learn_chunk(
+                &mut self.model.stream,
+                &self.config.stream,
+                data,
+                n_rows,
+                n_features,
+                &times_vec,
+                chunk_size,
+                &mut self.rng,
+                &mut self.session,
+            ),
+        };
+        Ok(outcomes)
+    }
+
+    pub fn predict(&mut self, point: &[f64]) -> Result<f64> {
+        self.validate_point(point)?;
+        self.model.stream.ensure_active_threshold();
+        Ok(score_point(
+            &self.model.stream,
+            &self.config.stream,
+            point,
+        ))
+    }
+
+    pub fn score(&mut self, data: &[f64], n_rows: usize) -> Result<Vec<f64>> {
+        if n_rows == 0 {
+            return Ok(Vec::new());
+        }
+        let n_cols = data.len() / n_rows;
+        let n_features = self.config.stream.n_features();
+        if n_cols != n_features {
+            return Err(SdoStreamClustError::Stream(
+                sdostream::SdoStreamError::DimensionMismatch {
+                    got: n_cols,
+                    expected: n_features,
+                },
+            ));
+        }
+        if data.len() != n_rows * n_features {
+            return Err(SdoStreamClustError::Stream(
+                sdostream::SdoStreamError::InvalidShape {
+                    len: data.len(),
+                    rows: n_rows,
+                    cols: n_features,
+                },
+            ));
+        }
+        Ok(predict_score_chunk(
+            &mut self.model.stream,
+            &self.config.stream,
+            data,
+            n_rows,
+            n_cols,
+        ))
+    }
+
+    pub fn local_cutoff(&mut self, obs: ObserverIndex) -> Option<f64> {
+        self.model.local_cutoff(obs)
+    }
+
+    pub fn global_cutoff(&mut self) -> f64 {
+        self.model.global_cutoff()
+    }
+
+    pub fn final_cutoff(&mut self, obs: ObserverIndex) -> Option<f64> {
+        self.model.final_cutoff(obs)
+    }
+}

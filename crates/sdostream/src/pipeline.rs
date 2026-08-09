@@ -318,7 +318,7 @@ pub(crate) fn process_chunk(
 }
 
 /// Single row via `process_chunk` (incremental).
-pub(crate) fn process_point(
+pub fn process_point(
     model: &mut SdoStreamModel,
     config: &SdoStreamConfig,
     point: &[f64],
