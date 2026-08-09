@@ -108,13 +108,22 @@ impl SdoStreamModel {
         self.core.is_active(obs)
     }
 
+    pub fn maintain_active_tree(&self) -> bool {
+        self.core.maintain_active_tree()
+    }
+
     /// Warm the SDO active/idle cutoff cache (one sort). Call before parallel predict.
+    /// Also rebuilds the active M-Tree when [`Self::maintain_active_tree`] is enabled.
     pub fn ensure_active_threshold(&mut self) {
         self.core.ensure_active_threshold();
     }
 
     pub fn knn(&self, point: &[f64], k_neighbors: usize) -> Vec<(ObserverIndex, f64)> {
         self.core.knn(point, k_neighbors)
+    }
+
+    pub fn knn_active(&self, point: &[f64], k_neighbors: usize) -> Vec<(ObserverIndex, f64)> {
+        self.core.knn_active(point, k_neighbors)
     }
 
     /// All observer slots with stream metadata (active and idle).
@@ -222,7 +231,11 @@ impl SdoStreamModel {
         now: f64,
     ) {
         let x = self.x();
-        let need = x.max(candidate_k_from(self.k(), self.n_active_observers(), x));
+        let need = if self.maintain_active_tree() {
+            x
+        } else {
+            x.max(candidate_k_from(self.k(), self.n_active_observers(), x))
+        };
         let fresh;
         let fit_neighbors = if nearest.len() < x {
             fresh = self.knn(point, need);

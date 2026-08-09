@@ -58,6 +58,15 @@ impl SdoStreamConfig {
         self
     }
 
+    pub fn with_maintain_active_tree(mut self, maintain: bool) -> Self {
+        self.base.maintain_active_tree = maintain;
+        self
+    }
+
+    pub fn maintain_active_tree(&self) -> bool {
+        self.base.maintain_active_tree
+    }
+
     pub fn k(&self) -> usize {
         self.base.k
     }

@@ -1,10 +1,11 @@
 //! Batch pipeline: **query → sample/replace (batch) → repair nearest → fit → predict**.
 //!
-//! - Phase 1: kNN with `y = max(x, candidate_k)` into `nearest`.
+//! - Phase 1: kNN with `y = max(x, candidate_k)` into `nearest` (or `x` when active tree is on).
 //! - Phase 2: worst-first queue at chunk end time; sample/replace; collect `batch_new` (not re-queued).
 //! - Phase 3: repair each row's `nearest` (batch inserts, stale removal).
 //! - Phase 4: `update_model_fit` uses `nearest_x`; requeries if `nearest` is short.
-//! - Phase 5: ensure active threshold once, then score with active `nearest(m)` if `>= m`.
+//! - Phase 5: ensure active threshold once, then score with active `nearest(m)` if `>= m`
+//!   (or `knn_active(m)` when the active M-Tree is maintained).
 //! - Phase 6: `apply_batch_age_end` updates theoretical `age` for all observers.
 
 use std::collections::VecDeque;

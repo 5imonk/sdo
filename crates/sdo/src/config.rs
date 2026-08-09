@@ -8,6 +8,8 @@ pub struct SdoConfig {
     pub rho: f64,
     pub n_features: usize,
     pub seed: u64,
+    /// When true, maintain a second M-Tree of SDO-active observers for exact active kNN.
+    pub maintain_active_tree: bool,
 }
 
 impl SdoConfig {
@@ -18,7 +20,13 @@ impl SdoConfig {
             rho,
             n_features,
             seed,
+            maintain_active_tree: false,
         }
+    }
+
+    pub fn with_maintain_active_tree(mut self, maintain: bool) -> Self {
+        self.maintain_active_tree = maintain;
+        self
     }
 
     pub fn set_n_features(&mut self, n_features: usize) -> &mut Self {
