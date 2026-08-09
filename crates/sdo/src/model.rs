@@ -1,12 +1,11 @@
-use std::collections::HashMap;
 use std::sync::Arc;
 
-use mtree::distance::EuclideanDistance;
 use mtree::node::ObjectNode;
-use mtree::{DuplicateKey, EntryId, MTree, Point};
+use mtree::{DuplicateKey, EntryId, Point};
 
 use crate::config::SdoConfig;
 use crate::observer::observer_gt;
+use crate::tree_index::{TreeIndex, TreeKind};
 
 /// Stabile Observer-Identität (monoton vergeben, nie wiederverwendet).
 pub type ObserverIndex = usize;
@@ -25,118 +24,6 @@ enum ActiveCutoff {
     AllActive,
     /// First idle observer after sorting by count desc (tie-break index asc).
     FirstIdle { obs: ObserverIndex, count: f64 },
-}
-
-/// Which observer M-Tree to use on [`SdoModel`].
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum TreeKind {
-    Live,
-    Active,
-}
-
-/// M-Tree plus ObserverIndex ↔ EntryId maps (shared by live and active indexes).
-pub(crate) struct TreeIndex {
-    pub(crate) tree: MTree<Point, f64>,
-    pub(crate) entry_by_observer: HashMap<ObserverIndex, EntryId>,
-    pub(crate) observer_by_entry: HashMap<EntryId, ObserverIndex>,
-    /// Only meaningful for the active tree; live stays `false`.
-    dirty: bool,
-}
-
-impl TreeIndex {
-    fn new(dirty: bool) -> Self {
-        Self {
-            tree: MTree::with_distance(EuclideanDistance),
-            entry_by_observer: HashMap::new(),
-            observer_by_entry: HashMap::new(),
-            dirty: dirty,
-        }
-    }
-
-    fn clear(&mut self) {
-        self.tree.clear();
-        self.entry_by_observer.clear();
-        self.observer_by_entry.clear();
-    }
-
-    fn size(&self) -> usize {
-        self.tree.size()
-    }
-
-    fn contains(&self, obs: ObserverIndex) -> bool {
-        self.entry_by_observer.contains_key(&obs)
-    }
-
-    fn entry_id(&self, obs: ObserverIndex) -> Option<EntryId> {
-        self.entry_by_observer.get(&obs).copied()
-    }
-
-    fn observer_index(&self, entry: EntryId) -> Option<ObserverIndex> {
-        self.observer_by_entry.get(&entry).copied()
-    }
-
-    fn count(&self, obs: ObserverIndex) -> Option<f64> {
-        let entry = self.entry_by_observer.get(&obs)?;
-        self.tree.get(*entry).map(|n| n.payload())
-    }
-
-    fn set_count(&mut self, obs: ObserverIndex, count: f64) -> bool {
-        let Some(&entry) = self.entry_by_observer.get(&obs) else {
-            return false;
-        };
-        self.tree.update_value(entry, count)
-    }
-
-    fn coords(&self, obs: ObserverIndex) -> Option<Vec<f64>> {
-        let entry = self.entry_by_observer.get(&obs)?;
-        self.tree.get(*entry).map(|n| n.key().coords().to_vec())
-    }
-
-    /// Insert under a known observer index (maps + tree).
-    fn insert(
-        &mut self,
-        obs: ObserverIndex,
-        coords: Vec<f64>,
-        count: f64,
-    ) -> std::result::Result<EntryId, DuplicateKey> {
-        let entry_id = self.tree.insert(Point(coords), count)?;
-        self.entry_by_observer.insert(obs, entry_id);
-        self.observer_by_entry.insert(entry_id, obs);
-        Ok(entry_id)
-    }
-
-    fn remove(&mut self, obs: ObserverIndex) -> bool {
-        let Some(entry_id) = self.entry_by_observer.remove(&obs) else {
-            return false;
-        };
-        self.observer_by_entry.remove(&entry_id);
-        self.tree.erase_by_id(entry_id)
-    }
-
-    fn iter_nodes(
-        &self,
-    ) -> impl Iterator<Item = (ObserverIndex, &Arc<ObjectNode<Point, f64>>)> + '_ {
-        self.tree.iter().filter_map(|node| {
-            let obs = self.observer_by_entry.get(&node.id).copied()?;
-            Some((obs, node))
-        })
-    }
-
-    fn knn(&self, point: &[f64], k_neighbors: usize) -> Vec<(ObserverIndex, f64)> {
-        if self.tree.size() == 0 || k_neighbors == 0 {
-            return Vec::new();
-        }
-        let needle = Point(point.to_vec());
-        let k_neighbors = k_neighbors.min(self.tree.size());
-        self.tree
-            .knn_search(&needle, k_neighbors)
-            .into_iter()
-            .filter_map(|(node, d)| {
-                let obs = self.observer_by_entry.get(&node.id).copied()?;
-                Some((obs, d))
-            })
-            .collect()
-    }
 }
 
 /// Trained batch SDO model: observer coords in the M-Tree key, counts in the tree value.

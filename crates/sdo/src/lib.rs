@@ -7,6 +7,7 @@ mod observer;
 mod score;
 pub mod search;
 mod train;
+mod tree_index;
 
 pub use config::SdoConfig;
 pub use error::{Result, SdoError};
