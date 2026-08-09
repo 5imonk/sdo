@@ -82,9 +82,9 @@ impl StreamSession {
 }
 
 /// Phase 1: kNN query (read-only model).
-pub(crate) fn query_point(model: &SdoStreamModel, point: &[f64]) -> RowQuery {
+pub(crate) fn query_point(model: &SdoStreamModel, point: &[f64], fit_only: bool) -> RowQuery {
     RowQuery {
-        nearest: query_row(model, point),
+        nearest: query_row(model, point, fit_only),
     }
 }
 
@@ -94,13 +94,14 @@ pub(crate) fn query_chunk(
     data: &[f64],
     n_cols: usize,
     row_indices: &[usize],
+    fit_only: bool,
 ) -> Vec<RowQuery> {
     row_indices
         .par_iter()
         .map(|&i| {
             let start = i * n_cols;
             let row = &data[start..start + n_cols];
-            query_point(model, row)
+            query_point(model, row, fit_only)
         })
         .collect()
 }
@@ -133,6 +134,7 @@ fn phase_query(
     points: &[&[f64]],
     precomputed_queries: Option<Vec<RowQuery>>,
     timings: &mut Option<&mut PhaseTimings>,
+    fit_only: bool,
 ) -> Vec<Vec<(ObserverIndex, f64)>> {
     let n = points.len();
     match precomputed_queries {
@@ -143,7 +145,7 @@ fn phase_query(
         None => timed(timings, TimingBucket::Query, || {
             points
                 .par_iter()
-                .map(|&point| query_row(model, point))
+                .map(|&point| query_row(model, point, fit_only))
                 .collect()
         }),
     }
@@ -217,13 +219,14 @@ fn phase_fit(
     nearest: &[Vec<(ObserverIndex, f64)>],
     points: &[&[f64]],
     timestamps: &[f64],
+    fit_only: bool,
     timings: &mut Option<&mut PhaseTimings>,
 ) {
     timed(timings, TimingBucket::Fit, || {
         for (nearest_row, (&point, &now)) in
             nearest.iter().zip(points.iter().zip(timestamps.iter()))
         {
-            model.update_observations(nearest_row, point, now);
+            model.update_observations(nearest_row, point, now, fit_only);
         }
     });
 }
@@ -271,7 +274,7 @@ pub(crate) fn process_chunk(
         return Vec::new();
     }
 
-    let mut nearest = phase_query(model, points, precomputed_queries, &mut timings);
+    let mut nearest = phase_query(model, points, precomputed_queries, &mut timings, fit_only);
 
     let mut sampled_flags = phase_sample_mask(
         n,
@@ -290,7 +293,7 @@ pub(crate) fn process_chunk(
         phase_repair_nearest(&mut nearest, model, points, &sampled);
     });
 
-    phase_fit(model, &nearest, points, timestamps, &mut timings);
+    phase_fit(model, &nearest, points, timestamps, fit_only, &mut timings);
 
     timed(&mut timings, TimingBucket::Rest, || {
         let outcomes = phase_predict(model, points, &nearest, sampled_flags, fit_only);
@@ -343,7 +346,7 @@ mod tests {
         let obs0 = model.core.iter_nodes().next().map(|(idx, _)| idx).unwrap();
         let nearest = vec![(obs0, 0.1), (obs0, 0.2)];
         model.replace(obs0, vec![5.0, 5.0], 1.0).unwrap();
-        model.update_observations(&nearest, &[0.0, 0.0], 1.0);
+        model.update_observations(&nearest, &[0.0, 0.0], 1.0, false);
         assert!(!model.has_observer(obs0));
     }
 
@@ -365,8 +368,8 @@ mod tests {
         let config = SdoStreamConfig::new(5, 3, 0.0, 0, 1000.0, 2);
         let p0 = [0.0, 0.0];
         let p1 = [0.01, 0.01];
-        let mut nearest0 = query_row(&model, &p0);
-        let mut nearest1 = query_row(&model, &p1);
+        let mut nearest0 = query_row(&model, &p0, false);
+        let mut nearest1 = query_row(&model, &p1, false);
 
         let worst = model.worst_index(1.0).unwrap();
         let handle = model.replace(worst, p0.to_vec(), 1.0).unwrap();

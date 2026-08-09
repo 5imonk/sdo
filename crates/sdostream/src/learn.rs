@@ -66,7 +66,7 @@ pub(crate) fn learn_chunk_timed(
         }
 
         let t_query = timings.is_some().then(Instant::now);
-        let queries = query_chunk(model, data, n_cols, &indices);
+        let queries = query_chunk(model, data, n_cols, &indices, false);
         if let (Some(t), Some(t0)) = (timings.as_deref_mut(), t_query) {
             t.query += t0.elapsed();
         }
@@ -177,7 +177,7 @@ mod phase_profile {
                 parts.sort_by(|a, b| b.1.cmp(&a.1));
                 parts[0].0
             }
-        )
+        ).to_string()
     }
 
     /// Profiles Query vs Fit vs Sort for learn_parallel (same params as Criterion bench).

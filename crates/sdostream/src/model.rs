@@ -223,11 +223,17 @@ impl SdoStreamModel {
         nearest: &[(ObserverIndex, f64)],
         point: &[f64],
         now: f64,
+        fit_only: bool,
     ) {
         let x = self.x();
         let fresh;
         let fit_neighbors = if nearest.len() < x {
-            fresh = self.knn(point, x);
+            // TODO: Ranged knn possible as well to calculate only farther neighbors than whats known from nearest
+            fresh = if fit_only {
+                self.knn(point, x)
+            } else {
+                self.knn_active(point, x)
+            };
             fresh.as_slice()
         } else {
             nearest

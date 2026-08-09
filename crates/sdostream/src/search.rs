@@ -6,8 +6,16 @@ use crate::model::SdoStreamModel;
 pub use sdo::search::{active_fraction, median_active_count, oversampling_x};
 
 /// Phase 1: kNN with `x` neighbors into `nearest`.
-pub fn query_row(model: &SdoStreamModel, point: &[f64]) -> Vec<(ObserverIndex, f64)> {
-    model.knn(point, oversampling_x(&model.core))
+pub fn query_row(
+    model: &SdoStreamModel,
+    point: &[f64],
+    fit_only: bool,
+) -> Vec<(ObserverIndex, f64)> {
+    if fit_only {
+        model.knn(point, oversampling_x(&model.core))
+    } else {
+        model.knn_active(point, oversampling_x(&model.core))
+    }
 }
 
 /// Up to `count` active observers from `nearest`, preserving distance order.
@@ -44,11 +52,19 @@ fn farthest_dist(nearest: &[(ObserverIndex, f64)]) -> Option<f64> {
         .max_by(|a, b| a.partial_cmp(b).unwrap())
 }
 
+/// Nearest order: smaller distance first; on tie prefer older observer (smaller index).
+fn nearest_cmp(a: &(ObserverIndex, f64), b: &(ObserverIndex, f64)) -> std::cmp::Ordering {
+    a.1.partial_cmp(&b.1)
+        .unwrap_or(std::cmp::Ordering::Equal)
+        .then_with(|| a.0.cmp(&b.0))
+}
+
 // Incorporate batch new observers into the nearest list.
 fn insert_sampled_observers(
     nearest: &mut Vec<(ObserverIndex, f64)>,
     model: &SdoStreamModel,
     point: &[f64],
+    farthest_neighbor: (ObserverIndex, f64),
     batch_new: &[ObserverIndex],
 ) {
     for &obs in batch_new {
@@ -56,14 +72,13 @@ fn insert_sampled_observers(
             continue;
         }
         let d_new = observer_distance(model, obs, point);
-        let insert_new = farthest_dist(nearest)
-            .map(|d_far| d_new < d_far)
-            .unwrap_or(true);
+        let candidate = (obs, d_new);
+        let insert_new = nearest_cmp(&candidate, &farthest_neighbor) == std::cmp::Ordering::Less;
         if insert_new {
-            nearest.push((obs, d_new));
+            nearest.push(candidate);
         }
     }
-    nearest.sort_by(|a, b| a.1.partial_cmp(&b.1).unwrap_or(std::cmp::Ordering::Equal));
+    nearest.sort_by(nearest_cmp);
 }
 
 fn count_active_in_nearest(
@@ -78,14 +93,21 @@ fn count_active_in_nearest(
         .count()
 }
 
-/// Repair `nearest` after batch sample/replace: incorporate batch inserts, drop stale.
+/// Repair `nearest` after batch sample/replace: insert closer batch-new first, then drop stale.
 pub fn update_nearest(
     nearest: &mut Vec<(ObserverIndex, f64)>,
     model: &SdoStreamModel,
     point: &[f64],
     batch_new: &[ObserverIndex],
 ) {
-    insert_sampled_observers(nearest, model, point, batch_new);
+    // Sorted ascending: last entry is farthest. Empty → accept all inserts.
+    let far = nearest
+        .last()
+        .copied()
+        .unwrap_or((ObserverIndex::MAX, f64::INFINITY));
+    // 1) Try each newly sampled observer against the pre-repair farthest (distance + index tie-break).
+    insert_sampled_observers(nearest, model, point, far, batch_new);
+    // 2) Only after all inserts: remove observers that were replaced this batch.
     nearest.retain(|&(obs, _)| model.has_observer(obs));
 }
 
@@ -137,13 +159,14 @@ pub fn score_point_cached(
 ) -> f64 {
     let x = model.x();
     let m = median_active_count(x);
+    let count_active = count_active_in_nearest(model, nearest, m);
 
-    let refreshed = if nearest.len() < x {
-        model.knn(point, oversampling_x(&model.core))
+    let refreshed = if count_active < m {
+        model.knn_active(point, m)
     } else {
         Vec::new()
     };
-    let nearest = if nearest.len() < x {
+    let nearest = if count_active < m {
         refreshed.as_slice()
     } else {
         nearest
@@ -193,6 +216,39 @@ mod tests {
     use crate::init::{InitialCounts, InitialModelSpec, InitialPoints};
     use rand_chacha::rand_core::SeedableRng;
     use rand_chacha::ChaCha8Rng;
+
+    #[test]
+    fn nearest_cmp_prefers_older_on_equal_distance() {
+        let older = (1usize, 1.0);
+        let younger = (5usize, 1.0);
+        assert_eq!(nearest_cmp(&older, &younger), std::cmp::Ordering::Less);
+        let mut nearest = vec![older, younger];
+        nearest.sort_by(nearest_cmp);
+        assert_eq!(nearest.last().copied(), Some(younger));
+    }
+
+    #[test]
+    fn insert_uses_index_tiebreak_against_farthest() {
+        let mut nearest = vec![(10usize, 1.0), (20usize, 2.0)];
+        let far = *nearest.last().unwrap();
+        // Same distance as farthest (20), but older index → closer under tie-break → insert.
+        let candidate_older = (5usize, 2.0);
+        assert_eq!(
+            nearest_cmp(&candidate_older, &far),
+            std::cmp::Ordering::Less
+        );
+        nearest.push(candidate_older);
+        nearest.sort_by(nearest_cmp);
+        assert_eq!(nearest.last().map(|e| e.0), Some(20));
+
+        // Same distance as farthest, younger index → not closer → do not insert.
+        let far = *nearest.last().unwrap();
+        let candidate_younger = (30usize, 2.0);
+        assert_ne!(
+            nearest_cmp(&candidate_younger, &far),
+            std::cmp::Ordering::Less
+        );
+    }
 
     #[test]
     fn score_point_matches_manual_active_median() {
