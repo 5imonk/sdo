@@ -113,7 +113,7 @@ impl SdoStreamModel {
     }
 
     /// Warm the SDO active/idle cutoff cache (one sort). Call before parallel predict.
-    /// Also rebuilds the active M-Tree when [`Self::maintain_active_tree`] is enabled.
+    /// Also syncs the active M-Tree via strategy when dirty / membership drifted.
     pub fn ensure_active_threshold(&mut self) {
         self.core.ensure_active_threshold();
     }

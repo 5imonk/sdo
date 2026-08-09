@@ -1,4 +1,5 @@
 use crate::error::{Result, SdoError};
+use crate::tree_index::ActiveTreeStrategy;
 
 /// Hyperparameters for SDO training.
 #[derive(Debug, Clone)]
@@ -8,8 +9,8 @@ pub struct SdoConfig {
     pub rho: f64,
     pub n_features: usize,
     pub seed: u64,
-    /// When true, maintain a second M-Tree of SDO-active observers for exact active kNN.
-    pub maintain_active_tree: bool,
+    /// Live-only vs active M-Tree maintenance (and sync strategy).
+    pub tree_kind: ActiveTreeStrategy,
 }
 
 impl SdoConfig {
@@ -20,13 +21,31 @@ impl SdoConfig {
             rho,
             n_features,
             seed,
-            maintain_active_tree: false,
+            tree_kind: ActiveTreeStrategy::Live,
         }
     }
 
-    pub fn with_maintain_active_tree(mut self, maintain: bool) -> Self {
-        self.maintain_active_tree = maintain;
+    pub fn with_tree_kind(mut self, kind: ActiveTreeStrategy) -> Self {
+        self.tree_kind = kind;
         self
+    }
+
+    /// Convenience: `true` → [`TreeKind::ActiveFullRebuild`], `false` → [`TreeKind::Live`].
+    pub fn with_maintain_active_tree(mut self, maintain: bool) -> Self {
+        self.tree_kind = if maintain {
+            ActiveTreeStrategy::ActiveFullRebuild
+        } else {
+            ActiveTreeStrategy::Live
+        };
+        self
+    }
+
+    pub fn tree_kind(&self) -> ActiveTreeStrategy {
+        self.tree_kind
+    }
+
+    pub fn maintain_active_tree(&self) -> bool {
+        self.tree_kind.maintains_active_tree()
     }
 
     pub fn set_n_features(&mut self, n_features: usize) -> &mut Self {

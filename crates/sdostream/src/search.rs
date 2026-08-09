@@ -109,7 +109,7 @@ pub fn update_nearest(
 }
 
 /// Score from active neighbors in order (typically `nearest_active_x`): distance at index `m-1`.
-pub fn score_from_active(
+pub fn score_from_nearest_active(
     model: &SdoStreamModel,
     active_nearest: &[(ObserverIndex, f64)],
 ) -> Result<f64, SdoError> {
@@ -125,7 +125,7 @@ pub fn score_from_active(
 
 /// Score with active `nearest(m)` when `>= m` actives; else farthest distance in `nearest`
 /// (active or idle).
-pub fn score_from_active_or_fallback(
+pub fn score_from_nearest_active_or_fallback(
     model: &SdoStreamModel,
     nearest: &[(ObserverIndex, f64)],
     x: usize,
@@ -133,7 +133,7 @@ pub fn score_from_active_or_fallback(
     let m = median_active_count(x);
     let active = nearest_active_x(model, nearest, m);
     if active.len() >= m {
-        return score_from_active(model, &active).expect("m active distances");
+        return score_from_nearest_active(model, &active).expect("m active distances");
     }
 
     farthest_dist(nearest).unwrap_or(0.0)
@@ -145,27 +145,18 @@ fn score_from_active_tree(model: &SdoStreamModel, point: &[f64]) -> Option<f64> 
     if active.len() < m {
         return None;
     }
-    Some(score_from_active(model, &active).expect("m active distances"))
+    Some(score_from_nearest_active(model, &active).expect("m active distances"))
 }
 
 /// Phase 5: score from repaired `nearest`; requery if short or fewer than `m` actives.
 ///
 /// When the active M-Tree is maintained, scores via `knn_active(m)` (nearest list unused for score).
-pub fn score_point(
+pub fn score_point_cached(
     model: &SdoStreamModel,
     config: &SdoStreamConfig,
     point: &[f64],
     nearest: &[(ObserverIndex, f64)],
 ) -> f64 {
-    if model.maintain_active_tree() {
-        if let Some(score) = score_from_active_tree(model, point) {
-            return score;
-        }
-        // Rare: fewer than m actives in the tree — fall back to live neighbors.
-        let fresh = model.knn(point, knn_need(config, model));
-        return score_from_active_or_fallback(model, &fresh, model.x());
-    }
-
     let x = model.x();
     let m = median_active_count(x);
 
@@ -182,20 +173,24 @@ pub fn score_point(
 
     if count_active_in_nearest(model, nearest, m) >= m {
         let active = nearest_active_x(model, nearest, m);
-        return score_from_active(model, &active).expect("m active distances");
+        return score_from_nearest_active(model, &active).expect("m active distances");
     }
 
     let fresh = model.knn(point, knn_need(config, model));
-    score_from_active_or_fallback(model, &fresh, x)
+    score_from_nearest_active_or_fallback(model, &fresh, x)
 }
 
 /// Score one point via M-Tree kNN (read-only, no batch phases).
-pub fn score_point_uncached(
-    model: &SdoStreamModel,
-    config: &SdoStreamConfig,
-    point: &[f64],
-) -> f64 {
-    score_point(model, config, point, &[])
+pub fn score_point(model: &SdoStreamModel, config: &SdoStreamConfig, point: &[f64]) -> f64 {
+    if model.maintain_active_tree() {
+        if let Some(score) = score_from_active_tree(model, point) {
+            return score;
+        }
+    }
+    // Rare: fewer than m actives in the tree — fall back to live neighbors.
+    log::warn!("fewer than m actives in the tree, falling back to live neighbors");
+    let fresh = model.knn(point, knn_need(config, model));
+    return score_from_nearest_active_or_fallback(model, &fresh, model.x());
 }
 
 /// Parallel read-only scores for a row-major batch.
@@ -213,7 +208,7 @@ pub fn predict_score_chunk(
         .map(|i| {
             let start = i * n_cols;
             let row = &data[start..start + n_cols];
-            score_point_uncached(model, config, row)
+            score_point(model, config, row)
         })
         .collect()
 }
@@ -265,8 +260,8 @@ mod tests {
         model_on.ensure_active_threshold();
 
         for point in [[0.25], [1.5], [3.5], [-1.0]] {
-            let a = score_point_uncached(&model_off, &config_off, &point);
-            let b = score_point_uncached(&model_on, &config_on, &point);
+            let a = score_point(&model_off, &config_off, &point);
+            let b = score_point(&model_on, &config_on, &point);
             assert!(
                 (a - b).abs() < 1e-12,
                 "point={point:?}: live_fallback={a} vs active_tree={b}"

@@ -1,4 +1,4 @@
-use crate::model::ObserverIndex;
+use crate::tree_index::ObserverIndex;
 
 /// Sort order: higher count first; tie-break by smaller `observer_index`.
 pub fn observer_ge(count_a: f64, idx_a: ObserverIndex, count_b: f64, idx_b: ObserverIndex) -> bool {

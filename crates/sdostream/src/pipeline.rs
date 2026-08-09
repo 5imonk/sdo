@@ -3,10 +3,10 @@
 //! - Phase 1: kNN with `y = max(x, candidate_k)` into `nearest` (or `x` when active tree is on).
 //! - Phase 2: worst-first queue at chunk end time; sample/replace; collect `batch_new` (not re-queued).
 //! - Phase 3: repair each row's `nearest` (batch inserts, stale removal).
-//! - Phase 4: `update_model_fit` uses `nearest_x`; requeries if `nearest` is short.
-//! - Phase 5: ensure active threshold once, then score with active `nearest(m)` if `>= m`
-//!   (or `knn_active(m)` when the active M-Tree is maintained).
-//! - Phase 6: `apply_batch_age_end` updates theoretical `age` for all observers.
+//! - Phase 4: `update_observations` uses `nearest_x`; requeries if `nearest` is short.
+//! - Phase 5: after fit, `ensure_active_threshold`; score via `knn_active(m)` when the active
+//!   M-Tree is maintained, otherwise from repaired `nearest` (with live requery fallback).
+//! - Phase 6: `update_age` updates theoretical `age` for all observers.
 
 use std::collections::VecDeque;
 use std::time::{Duration, Instant};
@@ -19,7 +19,7 @@ use crate::batch::RowQuery;
 use crate::config::SdoStreamConfig;
 use crate::model::SdoStreamModel;
 use crate::sampler::{batch_time, sample_mask};
-use crate::search::{query_row, score_point, update_nearest};
+use crate::search::{query_row, score_point, score_point_cached, update_nearest};
 
 /// Wall-clock accumulators for parallel-learn phase attribution (profiling).
 #[derive(Debug, Default, Clone)]
@@ -34,6 +34,33 @@ impl PhaseTimings {
     pub fn total(&self) -> Duration {
         self.query + self.sort + self.fit + self.rest
     }
+}
+
+#[derive(Clone, Copy)]
+enum TimingBucket {
+    Query,
+    Sort,
+    Fit,
+    Rest,
+}
+
+fn timed<T>(
+    timings: &mut Option<&mut PhaseTimings>,
+    bucket: TimingBucket,
+    f: impl FnOnce() -> T,
+) -> T {
+    let start = timings.is_some().then(Instant::now);
+    let out = f();
+    if let (Some(t), Some(t0)) = (timings.as_deref_mut(), start) {
+        let dt = t0.elapsed();
+        match bucket {
+            TimingBucket::Query => t.query += dt,
+            TimingBucket::Sort => t.sort += dt,
+            TimingBucket::Fit => t.fit += dt,
+            TimingBucket::Rest => t.rest += dt,
+        }
+    }
+    out
 }
 
 /// Session state for batch timing and row index.
@@ -106,7 +133,145 @@ pub(crate) fn sample_and_replace(
     Some(handle.observer_index)
 }
 
-/// One batch of rows: query (or use precomputed) → sample all → repair all → fit → predict.
+fn phase_query(
+    model: &SdoStreamModel,
+    config: &SdoStreamConfig,
+    points: &[&[f64]],
+    precomputed_queries: Option<Vec<RowQuery>>,
+    timings: &mut Option<&mut PhaseTimings>,
+) -> Vec<Vec<(ObserverIndex, f64)>> {
+    let n = points.len();
+    match precomputed_queries {
+        Some(queries) => {
+            assert_eq!(queries.len(), n);
+            queries.into_iter().map(|q| q.nearest).collect()
+        }
+        None => timed(timings, TimingBucket::Query, || {
+            points
+                .par_iter()
+                .map(|&point| query_row(model, config, point))
+                .collect()
+        }),
+    }
+}
+
+fn phase_sample_mask(
+    n: usize,
+    config: &SdoStreamConfig,
+    timestamps: &[f64],
+    last_batch_end_time: f64,
+    rng: &mut ChaCha8Rng,
+    timings: &mut Option<&mut PhaseTimings>,
+) -> Vec<bool> {
+    timed(timings, TimingBucket::Rest, || {
+        let dt = batch_time(last_batch_end_time, timestamps[n - 1]);
+        sample_mask(n, config.target_sampling_rate, dt, None, rng)
+    })
+}
+
+fn phase_worst_queue(
+    model: &SdoStreamModel,
+    chunk_end_time: f64,
+    timings: &mut Option<&mut PhaseTimings>,
+) -> VecDeque<ObserverIndex> {
+    timed(timings, TimingBucket::Sort, || {
+        model.observers_worst_first(chunk_end_time).into()
+    })
+}
+
+fn phase_sample_replace(
+    model: &mut SdoStreamModel,
+    points: &[&[f64]],
+    timestamps: &[f64],
+    sampled_flags: &mut [bool],
+    worst_q: &mut VecDeque<ObserverIndex>,
+) -> Vec<ObserverIndex> {
+    let mut sampled = Vec::new();
+    for (i, (&point, &now)) in points.iter().zip(timestamps.iter()).enumerate() {
+        if !sampled_flags[i] {
+            continue;
+        }
+        match sample_and_replace(model, point, now, worst_q) {
+            Some(obs) => sampled.push(obs),
+            None => {
+                for flag in &mut sampled_flags[i..] {
+                    *flag = false;
+                }
+                break;
+            }
+        }
+    }
+    sampled
+}
+
+fn phase_repair_nearest(
+    nearest: &mut [Vec<(ObserverIndex, f64)>],
+    model: &SdoStreamModel,
+    points: &[&[f64]],
+    sampled: &[ObserverIndex],
+) {
+    nearest
+        .par_iter_mut()
+        .zip(points.par_iter())
+        .for_each(|(nearest_row, &point)| {
+            update_nearest(nearest_row, model, point, sampled);
+        });
+}
+
+fn phase_fit(
+    model: &mut SdoStreamModel,
+    nearest: &[Vec<(ObserverIndex, f64)>],
+    points: &[&[f64]],
+    timestamps: &[f64],
+    timings: &mut Option<&mut PhaseTimings>,
+) {
+    timed(timings, TimingBucket::Fit, || {
+        for (nearest_row, (&point, &now)) in
+            nearest.iter().zip(points.iter().zip(timestamps.iter()))
+        {
+            model.update_observations(nearest_row, point, now);
+        }
+    });
+}
+
+fn phase_predict(
+    model: &mut SdoStreamModel,
+    config: &SdoStreamConfig,
+    points: &[&[f64]],
+    nearest: &[Vec<(ObserverIndex, f64)>],
+    sampled_flags: Vec<bool>,
+    fit_only: bool,
+) -> Vec<(f64, bool)> {
+    if fit_only {
+        return sampled_flags
+            .into_iter()
+            .map(|sampled| (0.0, sampled))
+            .collect();
+    }
+
+    model.ensure_active_threshold();
+    if model.maintain_active_tree() {
+        points
+            .par_iter()
+            .zip(sampled_flags.into_par_iter())
+            .map(|(&point, sampled)| (score_point(model, config, point), sampled))
+            .collect()
+    } else {
+        points
+            .par_iter()
+            .zip(nearest.par_iter())
+            .zip(sampled_flags.into_par_iter())
+            .map(|((&point, nearest_row), sampled)| {
+                (
+                    score_point_cached(model, config, point, nearest_row),
+                    sampled,
+                )
+            })
+            .collect()
+    }
+}
+
+/// One batch of rows: query → sample/replace → repair → fit → predict → age.
 pub(crate) fn process_chunk(
     model: &mut SdoStreamModel,
     config: &SdoStreamConfig,
@@ -124,98 +289,32 @@ pub(crate) fn process_chunk(
         return Vec::new();
     }
 
-    let mut nearest: Vec<Vec<(ObserverIndex, f64)>> = match precomputed_queries {
-        Some(queries) => {
-            assert_eq!(queries.len(), n);
-            queries.into_iter().map(|q| q.nearest).collect()
-        }
-        None => {
-            let t0 = timings.is_some().then(Instant::now);
-            let nearest = points
-                .par_iter()
-                .map(|&point| query_row(model, config, point))
-                .collect();
-            if let (Some(t), Some(t0)) = (timings.as_deref_mut(), t0) {
-                t.query += t0.elapsed();
-            }
-            nearest
-        }
-    };
+    let mut nearest = phase_query(model, config, points, precomputed_queries, &mut timings);
 
-    let t_rest0 = timings.is_some().then(Instant::now);
-    let dt = batch_time(last_batch_end_time, timestamps[n - 1]);
-    let mut sampled_flags = sample_mask(n, config.target_sampling_rate, dt, None, rng);
-    if let (Some(t), Some(t0)) = (timings.as_deref_mut(), t_rest0) {
-        t.rest += t0.elapsed();
-    }
+    let mut sampled_flags = phase_sample_mask(
+        n,
+        config,
+        timestamps,
+        last_batch_end_time,
+        rng,
+        &mut timings,
+    );
 
-    let t_sort0 = timings.is_some().then(Instant::now);
-    let mut worst_q: VecDeque<ObserverIndex> =
-        model.observers_worst_first(timestamps[n - 1]).into();
-    if let (Some(t), Some(t0)) = (timings.as_deref_mut(), t_sort0) {
-        t.sort += t0.elapsed();
-    }
+    let mut worst_q = phase_worst_queue(model, timestamps[n - 1], &mut timings);
 
-    let t_rest1 = timings.is_some().then(Instant::now);
-    let mut sampled = Vec::new();
-    for (i, (&point, &now)) in points.iter().zip(timestamps.iter()).enumerate() {
-        if !sampled_flags[i] {
-            continue;
-        }
-        match sample_and_replace(model, point, now, &mut worst_q) {
-            Some(obs) => sampled.push(obs),
-            None => {
-                // Cap at available observers; clear remaining sample flags.
-                for flag in &mut sampled_flags[i..] {
-                    *flag = false;
-                }
-                break;
-            }
-        }
-    }
+    timed(&mut timings, TimingBucket::Rest, || {
+        let sampled =
+            phase_sample_replace(model, points, timestamps, &mut sampled_flags, &mut worst_q);
+        phase_repair_nearest(&mut nearest, model, points, &sampled);
+    });
 
-    // Update the nearest list for each row/point in parallel.
-    nearest
-        .par_iter_mut()
-        .zip(points.par_iter())
-        .for_each(|(nearest_row, &point)| {
-            update_nearest(nearest_row, model, point, &sampled);
-        });
-    if let (Some(t), Some(t0)) = (timings.as_deref_mut(), t_rest1) {
-        t.rest += t0.elapsed();
-    }
+    phase_fit(model, &nearest, points, timestamps, &mut timings);
 
-    let t_fit0 = timings.is_some().then(Instant::now);
-    for (nearest_row, (&point, &now)) in nearest.iter().zip(points.iter().zip(timestamps.iter())) {
-        model.update_observations(nearest_row, point, now);
-    }
-    if let (Some(t), Some(t0)) = (timings.as_deref_mut(), t_fit0) {
-        t.fit += t0.elapsed();
-    }
-
-    let t_rest2 = timings.is_some().then(Instant::now);
-    let outcomes: Vec<(f64, bool)> = if fit_only {
-        sampled_flags
-            .into_iter()
-            .map(|sampled| (0.0, sampled))
-            .collect()
-    } else {
-        model.ensure_active_threshold();
-        points
-            .par_iter()
-            .zip(nearest.par_iter())
-            .zip(sampled_flags.into_par_iter())
-            .map(|((&point, nearest_row), sampled)| {
-                (score_point(model, config, point, nearest_row), sampled)
-            })
-            .collect()
-    };
-
-    model.update_age(timestamps);
-    if let (Some(t), Some(t0)) = (timings.as_deref_mut(), t_rest2) {
-        t.rest += t0.elapsed();
-    }
-    outcomes
+    timed(&mut timings, TimingBucket::Rest, || {
+        let outcomes = phase_predict(model, config, points, &nearest, sampled_flags, fit_only);
+        model.update_age(timestamps);
+        outcomes
+    })
 }
 
 /// Single row via `process_chunk` (incremental).
@@ -350,5 +449,49 @@ mod tests {
             model.fading(),
             now,
         ));
+    }
+
+    #[test]
+    fn predict_with_active_tree_ignores_nearest() {
+        use crate::init::{InitialCounts, InitialModelSpec, InitialPoints};
+        use crate::search::score_point;
+
+        let initial = InitialModelSpec {
+            points: InitialPoints::Given(vec![0.0, 1.0, 2.0, 3.0, 4.0]),
+            t0: 0.0,
+            counts: InitialCounts::Given(vec![10.0, 9.0, 8.0, 1.0, 0.5]),
+        };
+        let config = SdoStreamConfig::new(5, 3, 0.4, 0, 10.0, 1)
+            .with_initial(initial)
+            .with_maintain_active_tree(true);
+        let mut rng = ChaCha8Rng::seed_from_u64(0);
+        let mut model = SdoStreamModel::from_initial(&config, &mut rng).unwrap();
+        model.ensure_active_threshold();
+
+        let point = [0.25];
+        let expected = score_point(&model, &config, &point);
+        let garbage_nearest = vec![(999, 0.0), (998, 1.0)];
+        let via_score_point = score_point_cached(&model, &config, &point, &garbage_nearest);
+        assert!(
+            (expected - via_score_point).abs() < 1e-12,
+            "active-tree predict must ignore nearest: {expected} vs {via_score_point}"
+        );
+
+        let points: &[&[f64]] = &[&point];
+        let timestamps = [1.0];
+        let outcomes = process_chunk(
+            &mut model,
+            &config,
+            points,
+            &timestamps,
+            None,
+            false,
+            &mut rng,
+            0.0,
+            None,
+        );
+        // After fit, scores may change; ensure path completes and uses active tree (no panic).
+        assert_eq!(outcomes.len(), 1);
+        assert!(outcomes[0].0.is_finite());
     }
 }

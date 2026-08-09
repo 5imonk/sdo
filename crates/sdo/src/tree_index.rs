@@ -5,13 +5,29 @@ use mtree::distance::EuclideanDistance;
 use mtree::node::ObjectNode;
 use mtree::{DuplicateKey, EntryId, MTree, Point};
 
-use crate::model::ObserverIndex;
+/// Stabile Observer-Identität (monoton vergeben, nie wiederverwendet).
+pub type ObserverIndex = usize;
 
-/// Which observer M-Tree to use on [`crate::model::SdoModel`].
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum TreeKind {
+/// Which observer tree(s) [`crate::model::SdoModel`] maintains, and how to sync the active one.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum ActiveTreeStrategy {
+    /// Only the live observer M-Tree.
+    #[default]
     Live,
+    /// Maintain an active M-Tree; sync via insert/remove deltas.
     Active,
+    /// Maintain an active M-Tree; sync via clear + full re-insert.
+    ActiveFullRebuild,
+}
+
+impl ActiveTreeStrategy {
+    /// Whether a second M-Tree of SDO-active observers is maintained.
+    pub fn maintains_active_tree(self) -> bool {
+        match self {
+            Self::Live => false,
+            Self::Active | Self::ActiveFullRebuild => true,
+        }
+    }
 }
 
 /// M-Tree plus ObserverIndex ↔ EntryId maps (shared by live and active indexes).
