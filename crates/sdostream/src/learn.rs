@@ -32,16 +32,7 @@ pub(crate) fn learn_chunk(
     session: &mut StreamSession,
 ) -> Vec<StepOutcome> {
     learn_chunk_timed(
-        model,
-        config,
-        data,
-        n_rows,
-        n_cols,
-        ts_data,
-        chunk_size,
-        rng,
-        session,
-        None,
+        model, config, data, n_rows, n_cols, ts_data, chunk_size, rng, session, None,
     )
 }
 
@@ -148,9 +139,7 @@ mod phase_profile {
         let mut acc = PhaseTimings::default();
         for _ in 0..repeats {
             let mut stream = SdoStream::new(config.clone()).unwrap();
-            let (_, timings) = stream
-                .learn_with_phase_timings(&data, n, None)
-                .unwrap();
+            let (_, timings) = stream.learn_with_phase_timings(&data, n, None).unwrap();
             acc.query += timings.query;
             acc.sort += timings.sort;
             acc.fit += timings.fit;

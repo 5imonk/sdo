@@ -1,6 +1,6 @@
 use rand::Rng;
-use rand_chacha::ChaCha8Rng;
 use rand_chacha::rand_core::SeedableRng;
+use rand_chacha::ChaCha8Rng;
 use sdo::{fit, observer_ge, score_samples, SdoConfig, SdoError};
 
 fn toy_data_small() -> (Vec<f64>, usize, usize) {

@@ -97,8 +97,8 @@ impl InitialModelSpec {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use rand_chacha::ChaCha8Rng;
     use rand_chacha::rand_core::SeedableRng;
+    use rand_chacha::ChaCha8Rng;
 
     use crate::config::SdoStreamConfig;
     use crate::model::SdoStreamModel;

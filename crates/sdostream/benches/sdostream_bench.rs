@@ -1,6 +1,4 @@
-use criterion::{
-    black_box, criterion_group, criterion_main, BenchmarkId, Criterion, Throughput,
-};
+use criterion::{black_box, criterion_group, criterion_main, BenchmarkId, Criterion, Throughput};
 use rand::Rng;
 use rand_chacha::rand_core::SeedableRng;
 use rand_chacha::ChaCha8Rng;
@@ -12,8 +10,8 @@ fn bench_learn_mode(c: &mut Criterion, mode: &str, batch_mode: StreamBatchMode) 
     for &(k, dim) in &[(50usize, 32usize), (200, 32)] {
         let label = format!("k={k}_dim={dim}");
         group.bench_function(label, |b| {
-            let config = SdoStreamConfig::new(k, 5, 0.1, 42, 10_000.0, dim)
-                .with_batch_mode(batch_mode);
+            let config =
+                SdoStreamConfig::new(k, 5, 0.1, 42, 10_000.0, dim).with_batch_mode(batch_mode);
             let n = 10_000usize;
             let mut rng = ChaCha8Rng::seed_from_u64(0);
             let data: Vec<f64> = (0..n * dim).map(|_| rng.gen::<f64>()).collect();
