@@ -22,7 +22,7 @@ pub use batch::{RowFit, RowOutcome, RowQuery, StepOutcome};
 pub use config::{SdoStreamConfig, StreamBatchMode};
 pub use error::{Result, SdoStreamError};
 pub use init::{InitialCounts, InitialModelSpec, InitialPoints};
-pub use learn::{learn_chunk, learn_point};
+pub use learn::{learn, learn_point};
 pub use model::SdoStreamModel;
 pub use pipeline::{process_point, PhaseTimings, StreamSession};
 pub use sdo::{

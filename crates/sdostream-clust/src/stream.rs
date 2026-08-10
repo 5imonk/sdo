@@ -1,8 +1,8 @@
 use rand_chacha::rand_core::SeedableRng;
 use rand_chacha::ChaCha8Rng;
 use sdostream::{
-    learn_chunk, learn_point, process_point, query_and_score, score_chunk, ObserverIndex,
-    StepOutcome, StreamBatchMode, StreamSession,
+    learn, learn_point, process_point, query_and_score, score_chunk, ObserverIndex, StepOutcome,
+    StreamBatchMode, StreamSession,
 };
 
 use crate::config::SdoStreamClustConfig;
@@ -152,7 +152,7 @@ impl SdoStreamClust {
                 }
                 outcomes
             }
-            StreamBatchMode::Parallel { chunk_size } => learn_chunk(
+            StreamBatchMode::Parallel { chunk_size } => learn(
                 &mut self.model.stream,
                 &self.config.stream,
                 data,
@@ -162,6 +162,7 @@ impl SdoStreamClust {
                 chunk_size,
                 &mut self.rng,
                 &mut self.session,
+                None,
             ),
         };
         Ok(outcomes)

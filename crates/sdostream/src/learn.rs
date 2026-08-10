@@ -19,25 +19,8 @@ pub fn learn_point(
     StepOutcome { score, sampled }
 }
 
-/// Learn a row-major batch in chunks of `chunk_size`.
-pub fn learn_chunk(
-    model: &mut SdoStreamModel,
-    config: &SdoStreamConfig,
-    points: &[f64],
-    n_rows: usize,
-    n_cols: usize,
-    timestamps: &[f64],
-    chunk_size: usize,
-    rng: &mut ChaCha8Rng,
-    session: &mut StreamSession,
-) -> Vec<StepOutcome> {
-    learn(
-        model, config, points, n_rows, n_cols, timestamps, chunk_size, rng, session, None,
-    )
-}
-
 /// Like [`learn_chunk`], optionally accumulating wall-clock phase timings.
-pub(crate) fn learn(
+pub fn learn(
     model: &mut SdoStreamModel,
     config: &SdoStreamConfig,
     points: &[f64],
