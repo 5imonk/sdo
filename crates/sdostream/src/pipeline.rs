@@ -105,7 +105,8 @@ pub(crate) fn replace(
 }
 
 /// Query kNN for each point.
-fn query(
+#[doc(hidden)]
+pub fn query(
     model: &SdoStreamModel,
     points: &[&[f64]],
     fit_only: bool,
@@ -232,7 +233,7 @@ fn predict(
 }
 
 /// One batch of rows: query → sample/replace → repair → fit → predict → age.
-pub(crate) fn process(
+pub fn process(
     model: &mut SdoStreamModel,
     config: &SdoStreamConfig,
     points: &[&[f64]],

@@ -41,6 +41,10 @@ impl SdoStreamClustModel {
         self.zeta
     }
 
+    pub fn fit(&mut self, last_batch_end_time: f64) {
+        self.stream.fit(last_batch_end_time);
+    }
+
     /// Local cutoff for an active observer (`None` if idle / missing).
     pub fn local_cutoff(&mut self, obs: ObserverIndex, now: f64) -> Option<f64> {
         self.cutoffs

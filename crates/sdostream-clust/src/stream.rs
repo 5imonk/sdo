@@ -1,13 +1,13 @@
 use rand_chacha::rand_core::SeedableRng;
 use rand_chacha::ChaCha8Rng;
-use sdostream::{
-    learn, learn_point, process_point, query_and_score, score_chunk, ObserverIndex, StepOutcome,
-    StreamBatchMode, StreamSession,
-};
+use sdostream::{query_and_score, score_chunk, ObserverIndex, StreamBatchMode};
 
+use crate::batch::ClustStepOutcome;
 use crate::config::SdoStreamClustConfig;
 use crate::error::{Result, SdoStreamClustError};
+use crate::learn::{learn, learn_point};
 use crate::model::SdoStreamClustModel;
+use crate::pipeline::{process_point, StreamSession};
 
 /// Streaming SDOclust detector (cutoffs layer on SDOstream).
 pub struct SdoStreamClust {
@@ -68,11 +68,11 @@ impl SdoStreamClust {
         Ok(())
     }
 
-    fn step(&mut self, point: &[f64], now: f64, fit_only: bool) -> Result<StepOutcome> {
+    fn step(&mut self, point: &[f64], now: f64, fit_only: bool) -> Result<ClustStepOutcome> {
         self.validate_point(point)?;
-        let (score, sampled) = process_point(
-            &mut self.model.stream,
-            &self.config.stream,
+        let (score, sampled, label) = process_point(
+            &mut self.model,
+            &self.config,
             point,
             now,
             fit_only,
@@ -80,10 +80,14 @@ impl SdoStreamClust {
             self.session,
         );
         self.session.advance_point(now);
-        Ok(StepOutcome { score, sampled })
+        Ok(ClustStepOutcome {
+            score,
+            sampled,
+            label,
+        })
     }
 
-    pub fn fit_predict(&mut self, point: &[f64], time: f64) -> Result<StepOutcome> {
+    pub fn fit_predict(&mut self, point: &[f64], time: f64) -> Result<ClustStepOutcome> {
         self.step(point, time, false)
     }
 
@@ -96,7 +100,7 @@ impl SdoStreamClust {
         data: &[f64],
         n_rows: usize,
         times: Option<&[f64]>,
-    ) -> Result<Vec<StepOutcome>> {
+    ) -> Result<Vec<ClustStepOutcome>> {
         if n_rows == 0 {
             return Ok(Vec::new());
         }
@@ -142,8 +146,8 @@ impl SdoStreamClust {
                     let start = i * n_features;
                     let row = &data[start..start + n_features];
                     outcomes.push(learn_point(
-                        &mut self.model.stream,
-                        &self.config.stream,
+                        &mut self.model,
+                        &self.config,
                         row,
                         times_vec[i],
                         &mut self.rng,
@@ -153,8 +157,8 @@ impl SdoStreamClust {
                 outcomes
             }
             StreamBatchMode::Parallel { chunk_size } => learn(
-                &mut self.model.stream,
-                &self.config.stream,
+                &mut self.model,
+                &self.config,
                 data,
                 n_rows,
                 n_features,
