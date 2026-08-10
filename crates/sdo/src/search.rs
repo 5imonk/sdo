@@ -67,7 +67,7 @@ mod tests {
         ] {
             model.insert_observer(coords, count).unwrap();
         }
-        model.ensure_active_threshold();
+        model.fit();
         model
     }
 

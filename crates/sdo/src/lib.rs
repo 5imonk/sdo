@@ -11,7 +11,7 @@ mod tree_index;
 
 pub use config::SdoConfig;
 pub use error::{Result, SdoError};
-pub use model::{ObserverHandle, SdoModel};
+pub use model::{ActiveCutoff, ObserverHandle, SdoModel};
 pub use mtree::{DuplicateKey, EntryId, UpdateKeyError};
 pub use observer::{observer_ge, observer_gt};
 pub use score::{median_distances, score_samples};

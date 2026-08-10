@@ -1,7 +1,8 @@
 //! Batch pipeline: **query → sample/replace (batch) → repair nearest → fit → predict**.
 //!
 //! - Phase 1: kNN with `x` neighbors into `nearest`.
-//! - Phase 2: worst-first queue at chunk end time; sample/replace; collect `batch_new` (not re-queued).
+//! - Phase 2: after `sample_mask`, build a worst-first queue of length `m` (skip if `m == 0`);
+//!   sample/replace; collect `batch_new` (not re-queued).
 //! - Phase 3: repair each row's `nearest` (batch inserts, stale removal).
 //! - Phase 4: `update_observations` uses `nearest_x`; requeries if `nearest` is short.
 //! - Phase 5: after fit, `ensure_active_threshold_at`; score from repaired `nearest` when it has
@@ -135,10 +136,11 @@ fn phase_sample_mask(
 fn phase_worst_queue(
     model: &SdoStreamModel,
     chunk_end_time: f64,
+    limit: usize,
     timings: &mut Option<&mut PhaseTimings>,
 ) -> VecDeque<ObserverIndex> {
     timed(timings, TimingBucket::Sort, || {
-        model.observers_worst_first(chunk_end_time).into()
+        model.observers_worst_first(chunk_end_time, limit).into()
     })
 }
 
@@ -193,7 +195,7 @@ fn phase_observe(
         for (nearest_row, (&point, &now)) in
             nearest.iter().zip(points.iter().zip(timestamps.iter()))
         {
-            model.update_observations(nearest_row, point, now, fit_only);
+            model.observe(nearest_row, point, now, fit_only);
         }
     });
 }
@@ -253,12 +255,18 @@ pub(crate) fn process_chunk(
         rng,
         &mut timings,
     );
+    let n_sample = sampled_flags.iter().filter(|&&b| b).count();
 
-    let mut worst_q = phase_worst_queue(model, timestamps[n - 1], &mut timings);
+    let sampled = if n_sample == 0 {
+        Vec::new()
+    } else {
+        let mut worst_q = phase_worst_queue(model, timestamps[n - 1], n_sample, &mut timings);
+        timed(&mut timings, TimingBucket::Rest, || {
+            phase_sample_replace(model, points, timestamps, &mut sampled_flags, &mut worst_q)
+        })
+    };
 
     timed(&mut timings, TimingBucket::Rest, || {
-        let sampled =
-            phase_sample_replace(model, points, timestamps, &mut sampled_flags, &mut worst_q);
         phase_repair_nearest(&mut nearest, model, points, &sampled);
     });
 
@@ -273,7 +281,7 @@ pub(crate) fn process_chunk(
             fit_only,
             timestamps[n - 1],
         );
-        model.update_age(timestamps);
+        model.age(timestamps);
         outcomes
     })
 }
@@ -321,7 +329,7 @@ mod tests {
         let obs0 = model.core.iter_nodes().next().map(|(idx, _)| idx).unwrap();
         let nearest = vec![(obs0, 0.1), (obs0, 0.2)];
         model.replace(obs0, vec![5.0, 5.0], 1.0).unwrap();
-        model.update_observations(&nearest, &[0.0, 0.0], 1.0, false);
+        model.observe(&nearest, &[0.0, 0.0], 1.0, false);
         assert!(!model.has_observer(obs0));
     }
 
@@ -343,6 +351,7 @@ mod tests {
         let config = SdoStreamConfig::new(5, 3, 0.0, 0, 1000.0, 2);
         let p0 = [0.0, 0.0];
         let p1 = [0.01, 0.01];
+        model.fit(0.0);
         let mut nearest0 = query_row(&model, &p0, false);
         let mut nearest1 = query_row(&model, &p1, false);
 
@@ -367,7 +376,7 @@ mod tests {
         let mut model = full_model(5, 2);
         let now = 1.0;
         let original: Vec<_> = model.stream_observer_indices().collect();
-        let mut worst_q: VecDeque<_> = model.observers_worst_first(now).into();
+        let mut worst_q: VecDeque<_> = model.observers_worst_first(now, original.len()).into();
         assert_eq!(worst_q.len(), original.len());
 
         let expected_first = *worst_q.front().unwrap();
@@ -387,7 +396,7 @@ mod tests {
     fn sample_stops_when_worst_queue_empty() {
         let mut model = full_model(2, 2);
         let now = 1.0;
-        let mut worst_q: VecDeque<_> = model.observers_worst_first(now).into();
+        let mut worst_q: VecDeque<_> = model.observers_worst_first(now, model.len()).into();
         assert!(sample_and_replace(&mut model, &[0.0, 0.0], now, &mut worst_q).is_some());
         assert!(sample_and_replace(&mut model, &[1.0, 1.0], now, &mut worst_q).is_some());
         assert!(sample_and_replace(&mut model, &[2.0, 2.0], now, &mut worst_q).is_none());
@@ -399,7 +408,7 @@ mod tests {
 
         let model = full_model(5, 2);
         let now = 0.0;
-        let head = *model.observers_worst_first(now).first().unwrap();
+        let head = *model.observers_worst_first(now, 1).first().unwrap();
         let wi = model.worst_index(now).unwrap();
         assert!(!observer_is_worse(
             &model.core,
@@ -409,6 +418,18 @@ mod tests {
             model.fading(),
             now,
         ));
+    }
+
+    #[test]
+    fn observers_worst_first_limit_matches_full_prefix() {
+        let model = full_model(5, 2);
+        let now = 0.0;
+        let full = model.observers_worst_first(now, model.len());
+        assert!(model.observers_worst_first(now, 0).is_empty());
+        for limit in 1..=full.len() {
+            let partial = model.observers_worst_first(now, limit);
+            assert_eq!(partial, full[..limit]);
+        }
     }
 
     #[test]

@@ -153,7 +153,7 @@ mod tests {
         let _h2 = model.insert_observer(vec![2.0], 5.0).unwrap();
         let _h3 = model.insert_observer(vec![3.0], 1.0).unwrap();
         assert!(!model.threshold_cache_is_some());
-        model.ensure_active_threshold();
+        model.fit();
         assert!(model.threshold_cache_is_some());
         let _ = model.is_active(h0.observer_index);
         assert!(model.threshold_cache_is_some());

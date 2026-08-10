@@ -2,25 +2,14 @@ use std::collections::HashMap;
 use std::sync::RwLock;
 
 use rand_chacha::ChaCha8Rng;
-use sdo::{observer_gt, DuplicateKey, ObserverHandle, ObserverIndex, SdoError, SdoModel};
+use sdo::{
+    observer_gt, ActiveCutoff, DuplicateKey, ObserverHandle, ObserverIndex, SdoError, SdoModel,
+};
 
 use crate::config::SdoStreamConfig;
 use crate::error::{Result, SdoStreamError};
 use crate::observer::{batch_age, faded_obs_count, StreamMeta};
 use crate::rank_cache::RankCache;
-
-/// Cached stream active/idle cutoff (faded counts at a common `ref_time`).
-#[derive(Clone, Copy, Debug)]
-enum StreamActiveCutoff {
-    /// `k_idle == 0`: every live observer is active.
-    AllActive,
-    /// First idle observer after sorting by faded count desc (tie-break index asc).
-    FirstIdle {
-        obs: ObserverIndex,
-        count_at_ref: f64,
-        ref_time: f64,
-    },
-}
 
 /// Dynamic streaming SDO model: [`SdoModel`] core plus fading and per-observer times.
 pub struct SdoStreamModel {
@@ -28,10 +17,6 @@ pub struct SdoStreamModel {
     pub(crate) stream_meta: HashMap<ObserverIndex, StreamMeta>,
     pub(crate) fading: f64,
     rank_cache: RwLock<RankCache>,
-    /// Faded active/idle cutoff; `None` means dirty.
-    active_cutoff: Option<StreamActiveCutoff>,
-    /// Last `now` passed to [`Self::ensure_active_threshold_at`] (fallback for uncached `is_active`).
-    active_as_of: f64,
 }
 
 impl SdoStreamModel {
@@ -42,8 +27,6 @@ impl SdoStreamModel {
             stream_meta: HashMap::new(),
             fading: config.fading(),
             rank_cache: RwLock::new(RankCache::new()),
-            active_cutoff: None,
-            active_as_of: config.initial.t0,
         }
     }
 
@@ -122,18 +105,14 @@ impl SdoStreamModel {
         self.core.entry_id(obs).is_some()
     }
 
-    fn invalidate_active_cutoff(&mut self) {
-        self.active_cutoff = None;
-    }
-
     fn faded_count_at(&self, obs: ObserverIndex, now: f64) -> f64 {
         let meta = self.stream_meta.get(&obs).expect("stream meta");
         faded_obs_count(&self.core, meta, obs, self.fading, now)
     }
 
-    fn compute_active_cutoff_at(&self, now: f64) -> StreamActiveCutoff {
+    fn compute_active_cutoff_at(&self, now: f64) -> ActiveCutoff {
         if self.k_idle() == 0 {
-            return StreamActiveCutoff::AllActive;
+            return ActiveCutoff::AllActive;
         }
         let mut indices: Vec<ObserverIndex> = self.stream_observer_indices().collect();
         indices.sort_by(|&a, &b| {
@@ -145,45 +124,48 @@ impl SdoStreamModel {
         });
         let pos = self.n_active_observers();
         match indices.get(pos).copied() {
-            Some(obs) => StreamActiveCutoff::FirstIdle {
+            Some(obs) => ActiveCutoff::FirstIdle {
                 obs,
-                count_at_ref: self.faded_count_at(obs, now),
-                ref_time: now,
+                count: self.faded_count_at(obs, now),
+                ref_time: Some(now),
             },
-            None => StreamActiveCutoff::AllActive,
+            None => ActiveCutoff::AllActive,
         }
     }
 
-    fn active_cutoff(&self) -> StreamActiveCutoff {
-        match self.active_cutoff {
-            Some(c) => c,
-            None => self.compute_active_cutoff_at(self.active_as_of),
-        }
-    }
-
-    /// Whether `obs` is SDO-active under the faded count cutoff.
+    /// Whether `obs` is SDO-active under the faded count cutoff stored on [`Self::core`].
+    ///
+    /// Requires a prior [`Self::fit`] after the last cutoff-invalidating core mutation.
     pub fn is_active(&self, obs: ObserverIndex) -> bool {
         if !self.has_observer(obs) {
             return false;
         }
-        match self.active_cutoff() {
-            StreamActiveCutoff::AllActive => true,
-            StreamActiveCutoff::FirstIdle {
+        match self
+            .core
+            .active_cutoff_cached()
+            .expect("call SdoStreamModel::fit(now) before is_active")
+        {
+            ActiveCutoff::AllActive => true,
+            ActiveCutoff::FirstIdle {
                 obs: threshold,
-                count_at_ref,
+                count: count_at_ref,
                 ref_time,
             } => {
-                let count = self.faded_count_at(obs, ref_time);
+                let t = ref_time.expect("stream FirstIdle cutoff must set ref_time");
+                let count = self.faded_count_at(obs, t);
                 observer_gt(count, obs, count_at_ref, threshold)
             }
         }
     }
 
-    /// Warm the faded active/idle cutoff cache (one sort at `now`). Call before parallel predict/query.
+    /// Warm the faded active/idle cutoff into the core cache (one sort at `now`).
+    ///
+    /// Recomputes only when dirty; a warm cache is left unchanged (faded ranking is time-invariant
+    /// under pure fading). Call before parallel predict/query.
     pub fn fit(&mut self, now: f64) {
-        self.active_as_of = now;
-        if self.active_cutoff.is_none() {
-            self.active_cutoff = Some(self.compute_active_cutoff_at(now));
+        if self.core.active_cutoff_cached().is_none() {
+            let cutoff = self.compute_active_cutoff_at(now);
+            self.core.set_active_cutoff(Some(cutoff));
         }
     }
 
@@ -217,8 +199,8 @@ impl SdoStreamModel {
             .worst_index(self, now)
     }
 
-    /// All live observers sorted worst-first at `now` (for batch replace queue).
-    pub fn observers_worst_first(&self, now: f64) -> Vec<ObserverIndex> {
+    /// Up to `limit` live observers, worst-first at `now` (batch replace queue).
+    pub fn observers_worst_first(&self, now: f64, limit: usize) -> Vec<ObserverIndex> {
         use crate::observer::observers_worst_first as sort_worst_first;
 
         sort_worst_first(
@@ -227,7 +209,107 @@ impl SdoStreamModel {
             self.fading,
             now,
             self.stream_observer_indices(),
+            limit,
         )
+    }
+
+    pub fn insert(
+        &mut self,
+        coords: Vec<f64>,
+        now: f64,
+    ) -> std::result::Result<ObserverHandle, DuplicateKey> {
+        let handle = self.core.insert_observer(coords, 1.0)?;
+        self.stream_meta.insert(
+            handle.observer_index,
+            StreamMeta {
+                obs_at: now,
+                age: 1.0,
+                age_at: now,
+            },
+        );
+        self.rank_cache.write().expect("rank cache lock").on_insert(
+            self,
+            handle.observer_index,
+            now,
+        );
+        Ok(handle)
+    }
+
+    pub fn replace(
+        &mut self,
+        worst: ObserverIndex,
+        coords: Vec<f64>,
+        now: f64,
+    ) -> std::result::Result<ObserverHandle, DuplicateKey> {
+        self.core.remove_observer(worst);
+        self.stream_meta.remove(&worst);
+        self.rank_cache
+            .write()
+            .expect("rank cache lock")
+            .on_remove(worst);
+        self.insert(coords, now)
+    }
+
+    /// Apply fit from repaired `nearest`; updates **obs_count** only (not `age`).
+    pub fn observe(
+        &mut self,
+        nearest: &[(ObserverIndex, f64)],
+        point: &[f64],
+        now: f64,
+        fit_only: bool,
+    ) {
+        let x = self.x();
+        let fresh;
+        let to_observe = if nearest.len() < x {
+            // TODO: Ranged knn possible as well to calculate only farther neighbors than whats known from nearest
+            fresh = if fit_only {
+                self.knn(point, x)
+            } else {
+                // Replace/prior rows may have dirty'd the cutoff; knn_active needs fit first.
+                self.fit(now);
+                self.knn_active(point, x)
+            };
+            fresh.as_slice()
+        } else {
+            nearest
+        };
+        let mut observed = Vec::new();
+        for &(obs, _) in to_observe.iter().take(x) {
+            if !self.has_observer(obs) {
+                continue;
+            }
+            let meta = self.stream_meta.get_mut(&obs).expect("stream meta");
+            let mut count = self.core.count(obs).unwrap_or(0.0);
+            count *= self.fading.powf(now - meta.obs_at);
+            count += 1.0;
+            self.core.set_count(obs, count);
+            meta.obs_at = now;
+            observed.push(obs);
+        }
+        if !observed.is_empty() {
+            self.core.invalidate_threshold_cache();
+        }
+        let mut cache = self.rank_cache.write().expect("rank cache lock");
+        for obs in observed {
+            cache.on_fit_observer(self, obs, now);
+        }
+    }
+
+    /// Update **age** for every observer in `stream_meta` (active and idle) at batch end.
+    pub fn age(&mut self, timestamps: &[f64]) {
+        if timestamps.is_empty() {
+            return;
+        }
+        let t_end = timestamps
+            .iter()
+            .copied()
+            .fold(f64::NEG_INFINITY, f64::max);
+        let contrib = batch_age(self.fading, timestamps, t_end);
+        let f = self.fading;
+        for meta in self.stream_meta.values_mut() {
+            meta.age = f.powf(t_end - meta.age_at) * meta.age + contrib;
+            meta.age_at = t_end;
+        }
     }
 
     #[cfg(test)]
@@ -254,105 +336,6 @@ impl SdoStreamModel {
             });
         }
         worst
-    }
-
-    pub fn insert(
-        &mut self,
-        coords: Vec<f64>,
-        now: f64,
-    ) -> std::result::Result<ObserverHandle, DuplicateKey> {
-        let handle = self.core.insert_observer(coords, 1.0)?;
-        self.stream_meta.insert(
-            handle.observer_index,
-            StreamMeta {
-                obs_at: now,
-                age: 1.0,
-                age_at: now,
-            },
-        );
-        self.invalidate_active_cutoff();
-        self.rank_cache.write().expect("rank cache lock").on_insert(
-            self,
-            handle.observer_index,
-            now,
-        );
-        Ok(handle)
-    }
-
-    pub fn replace(
-        &mut self,
-        worst: ObserverIndex,
-        coords: Vec<f64>,
-        now: f64,
-    ) -> std::result::Result<ObserverHandle, DuplicateKey> {
-        self.core.remove_observer(worst);
-        self.stream_meta.remove(&worst);
-        self.invalidate_active_cutoff();
-        self.rank_cache
-            .write()
-            .expect("rank cache lock")
-            .on_remove(worst);
-        self.insert(coords, now)
-    }
-
-    /// Apply fit from repaired `nearest`; updates **obs_count** only (not `age`).
-    pub fn update_observations(
-        &mut self,
-        nearest: &[(ObserverIndex, f64)],
-        point: &[f64],
-        now: f64,
-        fit_only: bool,
-    ) {
-        let x = self.x();
-        let fresh;
-        let fit_neighbors = if nearest.len() < x {
-            // TODO: Ranged knn possible as well to calculate only farther neighbors than whats known from nearest
-            fresh = if fit_only {
-                self.knn(point, x)
-            } else {
-                self.knn_active(point, x)
-            };
-            fresh.as_slice()
-        } else {
-            nearest
-        };
-        let mut fitted = Vec::new();
-        for &(obs, _) in fit_neighbors.iter().take(x) {
-            if !self.has_observer(obs) {
-                continue;
-            }
-            let meta = self.stream_meta.get_mut(&obs).expect("stream meta");
-            let mut count = self.core.count(obs).unwrap_or(0.0);
-            count *= self.fading.powf(now - meta.obs_at);
-            count += 1.0;
-            self.core.set_count(obs, count);
-            meta.obs_at = now;
-            fitted.push(obs);
-        }
-        if !fitted.is_empty() {
-            self.invalidate_active_cutoff();
-        }
-        let mut cache = self.rank_cache.write().expect("rank cache lock");
-        for obs in fitted {
-            cache.on_fit_observer(self, obs, now);
-        }
-    }
-
-    /// Update **age** for every observer in `stream_meta` (active and idle) at batch end.
-    pub fn update_age(&mut self, batch_times: &[f64]) {
-        if batch_times.is_empty() {
-            return;
-        }
-        let t_end = batch_times
-            .iter()
-            .copied()
-            .fold(f64::NEG_INFINITY, f64::max);
-        let contrib = batch_age(self.fading, batch_times, t_end);
-        let f = self.fading;
-        for meta in self.stream_meta.values_mut() {
-            meta.age = f.powf(t_end - meta.age_at) * meta.age + contrib;
-            meta.age_at = t_end;
-        }
     }
 }
 
@@ -385,7 +368,7 @@ mod tests {
 
         // B was fitted more recently: raw still 8, but at now=10 faded B >> faded A.
         model.stream_meta.get_mut(&b).unwrap().obs_at = 10.0;
-        model.invalidate_active_cutoff();
+        model.core.invalidate_threshold_cache();
 
         let now = 10.0;
         let faded_a = model.faded_count_at(a, now);

@@ -17,12 +17,20 @@ pub struct ObserverHandle {
 }
 
 /// Cached SDO active/idle cutoff (count-sorted rank).
+///
+/// Shared by batch [`SdoModel`] and streaming models: `ref_time` is `None` for static
+/// (raw counts) and `Some(t)` when counts were faded to a common stream time `t`.
 #[derive(Clone, Copy, Debug)]
-enum ActiveCutoff {
+pub enum ActiveCutoff {
     /// `k_idle == 0`: every live observer is active.
     AllActive,
     /// First idle observer after sorting by count desc (tie-break index asc).
-    FirstIdle { obs: ObserverIndex, count: f64 },
+    FirstIdle {
+        obs: ObserverIndex,
+        count: f64,
+        /// `None` = static (raw counts). `Some(t)` = stream faded-at-`t`.
+        ref_time: Option<f64>,
+    },
 }
 
 /// Trained batch SDO model: observer coords in the M-Tree key, counts in the tree value.
@@ -32,7 +40,7 @@ pub struct SdoModel {
     /// Live observers currently in the tree (length ≤ `k`); not SDO active vs idle.
     pub(crate) observers: Vec<ObserverIndex>,
     /// Cached active/idle cutoff; `None` means dirty (recompute on ensure / uncached path).
-    threshold_cache: Option<ActiveCutoff>,
+    active_cutoff: Option<ActiveCutoff>,
     pub k: usize,
     pub x: usize,
     pub rho: f64,
@@ -46,7 +54,7 @@ impl SdoModel {
             live: TreeIndex::new(),
             next_observer_index: 0,
             observers: Vec::new(),
-            threshold_cache: None,
+            active_cutoff: None,
             k: config.k,
             x: config.x,
             rho: config.rho,
@@ -126,11 +134,12 @@ impl SdoModel {
         k_neighbors: usize,
         is_active: impl Fn(ObserverIndex) -> bool,
     ) -> Vec<(ObserverIndex, f64)> {
-        self.live.knn_filtered(point, k_neighbors, |entry_id, _count| {
-            self.live
-                .observer_index(entry_id)
-                .is_some_and(|obs| is_active(obs))
-        })
+        self.live
+            .knn_filtered(point, k_neighbors, |entry_id, _count| {
+                self.live
+                    .observer_index(entry_id)
+                    .is_some_and(|obs| is_active(obs))
+            })
     }
 
     /// k-nearest **active** observers via filtered live-tree kNN.
@@ -200,8 +209,18 @@ impl SdoModel {
             .collect()
     }
 
-    fn invalidate_threshold_cache(&mut self) {
-        self.threshold_cache = None;
+    pub fn invalidate_threshold_cache(&mut self) {
+        self.active_cutoff = None;
+    }
+
+    /// Cached active/idle cutoff, if warmed by [`Self::fit`] or [`Self::set_active_cutoff`].
+    pub fn active_cutoff_cached(&self) -> Option<ActiveCutoff> {
+        self.active_cutoff
+    }
+
+    /// Install a precomputed cutoff (e.g. stream faded ranking). Clears with `None`.
+    pub fn set_active_cutoff(&mut self, cutoff: Option<ActiveCutoff>) {
+        self.active_cutoff = cutoff;
     }
 
     fn compute_active_cutoff(&self) -> ActiveCutoff {
@@ -214,20 +233,21 @@ impl SdoModel {
             Some(obs) => ActiveCutoff::FirstIdle {
                 obs,
                 count: self.count(obs).unwrap_or(0.0),
+                ref_time: None,
             },
             None => ActiveCutoff::AllActive,
         }
     }
 
     /// Compute and cache the active/idle cutoff (one sort). Call before parallel scoring.
-    pub fn ensure_active_threshold(&mut self) {
-        if self.threshold_cache.is_none() {
-            self.threshold_cache = Some(self.compute_active_cutoff());
+    pub fn fit(&mut self) {
+        if self.active_cutoff.is_none() {
+            self.active_cutoff = Some(self.compute_active_cutoff());
         }
     }
 
     fn active_cutoff(&self) -> ActiveCutoff {
-        match self.threshold_cache {
+        match self.active_cutoff {
             Some(c) => c,
             None => self.compute_active_cutoff(),
         }
@@ -249,11 +269,12 @@ impl SdoModel {
         match self.active_cutoff() {
             ActiveCutoff::AllActive => true,
             ActiveCutoff::FirstIdle {
-                obs: threshold,
-                count: tcount,
+                obs: threshold_obs,
+                count: threshold_count,
+                ref_time: _,
             } => {
                 let count = self.count(obs).unwrap_or(0.0);
-                observer_gt(count, obs, tcount, threshold)
+                observer_gt(count, obs, threshold_count, threshold_obs)
             }
         }
     }
@@ -268,6 +289,6 @@ impl SdoModel {
 
     #[cfg(test)]
     pub(crate) fn threshold_cache_is_some(&self) -> bool {
-        self.threshold_cache.is_some()
+        self.active_cutoff.is_some()
     }
 }
