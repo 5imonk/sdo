@@ -4,10 +4,10 @@ use rand_chacha::ChaCha8Rng;
 use crate::batch::StepOutcome;
 use crate::config::SdoStreamConfig;
 use crate::error::{Result, SdoStreamError};
-use crate::learn::{learn_chunk, learn_point};
+use crate::learn::{learn, learn_point};
 use crate::model::SdoStreamModel;
 use crate::pipeline::{process_point, PhaseTimings, StreamSession};
-use crate::search::{predict_score_chunk, score_point};
+use crate::search::{query_and_score, score_chunk};
 use crate::StreamBatchMode;
 
 /// Streaming SDO outlier detector (dSalmon `SDOstream`).
@@ -145,7 +145,7 @@ impl SdoStream {
                 }
                 outcomes
             }
-            StreamBatchMode::Parallel { chunk_size } => learn_chunk(
+            StreamBatchMode::Parallel { chunk_size } => learn(
                 &mut self.model,
                 &self.config,
                 data,
@@ -220,7 +220,7 @@ impl SdoStream {
                 }
                 outcomes
             }
-            StreamBatchMode::Parallel { chunk_size } => learn_chunk(
+            StreamBatchMode::Parallel { chunk_size } => learn(
                 &mut self.model,
                 &self.config,
                 data,
@@ -240,7 +240,7 @@ impl SdoStream {
     pub fn predict(&mut self, point: &[f64]) -> Result<f64> {
         self.validate_point(point)?;
         self.model.fit(self.session.last_batch_end_time);
-        Ok(score_point(&self.model, point))
+        Ok(query_and_score(&self.model, point))
     }
 
     /// Read-only outlier scores for a row-major batch (parallel over rows).
@@ -262,7 +262,7 @@ impl SdoStream {
                 cols: self.config.n_features(),
             });
         }
-        Ok(predict_score_chunk(
+        Ok(score_chunk(
             &mut self.model,
             data,
             n_rows,

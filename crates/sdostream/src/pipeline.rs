@@ -19,7 +19,7 @@ use sdo::ObserverIndex;
 use crate::config::SdoStreamConfig;
 use crate::model::SdoStreamModel;
 use crate::sampler::{batch_time, sample_mask};
-use crate::search::{query_row, score_point_cached, update_nearest};
+use crate::search::{query_point, repair, score};
 
 /// Wall-clock accumulators for parallel-learn phase attribution (profiling).
 #[derive(Debug, Default, Clone)]
@@ -86,7 +86,7 @@ impl StreamSession {
 /// New observers are not pushed back onto `worst_q`, so they cannot be re-replaced in this chunk.
 /// Returns `None` when no replaceable observer remains in the queue (at most `k` replacements
 /// per chunk; large `chunk_size` × `target_sampling_rate` can request more).
-pub(crate) fn sample_and_replace(
+pub(crate) fn replace(
     model: &mut SdoStreamModel,
     point: &[f64],
     now: f64,
@@ -104,7 +104,8 @@ pub(crate) fn sample_and_replace(
     Some(handle.observer_index)
 }
 
-fn phase_query(
+/// Query kNN for each point.
+fn query(
     model: &SdoStreamModel,
     points: &[&[f64]],
     fit_only: bool,
@@ -113,12 +114,13 @@ fn phase_query(
     timed(timings, TimingBucket::Query, || {
         points
             .par_iter()
-            .map(|&point| query_row(model, point, fit_only))
+            .map(|&point| query_point(model, point, fit_only))
             .collect()
     })
 }
 
-fn phase_sample_mask(
+/// Sample/replace mask: `true` if row should be sampled/replaced.
+fn mask(
     config: &SdoStreamConfig,
     timestamps: &[f64],
     last_batch_end_time: f64,
@@ -133,7 +135,8 @@ fn phase_sample_mask(
     })
 }
 
-fn phase_worst_queue(
+/// Up to `limit` live observers, worst-first (normalized by `obs_count/age`) at `now` (batch replace queue).
+fn queue(
     model: &SdoStreamModel,
     chunk_end_time: f64,
     limit: usize,
@@ -144,7 +147,8 @@ fn phase_worst_queue(
     })
 }
 
-fn phase_sample_replace(
+/// sample/replace each row with the next worst observer from `queue`.
+fn sample(
     model: &mut SdoStreamModel,
     points: &[&[f64]],
     timestamps: &[f64],
@@ -156,7 +160,7 @@ fn phase_sample_replace(
         if !sampled_flags[i] {
             continue;
         }
-        match sample_and_replace(model, point, now, worst_q) {
+        match replace(model, point, now, worst_q) {
             Some(obs) => sampled.push(obs),
             None => {
                 for flag in &mut sampled_flags[i..] {
@@ -169,7 +173,8 @@ fn phase_sample_replace(
     sampled
 }
 
-fn phase_repair_nearest(
+/// Repair each row's `nearest` (batch inserts, stale removal).
+fn update(
     nearest: &mut [Vec<(ObserverIndex, f64)>],
     model: &SdoStreamModel,
     points: &[&[f64]],
@@ -179,11 +184,12 @@ fn phase_repair_nearest(
         .par_iter_mut()
         .zip(points.par_iter())
         .for_each(|(nearest_row, &point)| {
-            update_nearest(nearest_row, model, point, sampled);
+            repair(nearest_row, model, point, sampled);
         });
 }
 
-fn phase_observe(
+/// Observe each row with the nearest neighbors.
+fn observe(
     model: &mut SdoStreamModel,
     nearest: &[Vec<(ObserverIndex, f64)>],
     points: &[&[f64]],
@@ -200,7 +206,8 @@ fn phase_observe(
     });
 }
 
-fn phase_predict(
+/// Predict each row's score.
+fn predict(
     model: &mut SdoStreamModel,
     points: &[&[f64]],
     nearest: &[Vec<(ObserverIndex, f64)>],
@@ -220,14 +227,12 @@ fn phase_predict(
         .par_iter()
         .zip(nearest.par_iter())
         .zip(sampled_flags.into_par_iter())
-        .map(|((&point, nearest_row), sampled)| {
-            (score_point_cached(model, point, nearest_row), sampled)
-        })
+        .map(|((&point, nearest_row), sampled)| (score(nearest_row, model, point), sampled))
         .collect()
 }
 
 /// One batch of rows: query → sample/replace → repair → fit → predict → age.
-pub(crate) fn process_chunk(
+pub(crate) fn process(
     model: &mut SdoStreamModel,
     config: &SdoStreamConfig,
     points: &[&[f64]],
@@ -245,9 +250,9 @@ pub(crate) fn process_chunk(
 
     // Warm faded active cutoff before parallel query (cache may be dirty after prior fit/replace).
     model.fit(last_batch_end_time);
-    let mut nearest = phase_query(model, points, fit_only, &mut timings);
+    let mut nearest = query(model, points, fit_only, &mut timings);
 
-    let mut sampled_flags = phase_sample_mask(
+    let mut sampled_flags = mask(
         config,
         timestamps,
         last_batch_end_time,
@@ -260,20 +265,20 @@ pub(crate) fn process_chunk(
     let sampled = if n_sample == 0 {
         Vec::new()
     } else {
-        let mut worst_q = phase_worst_queue(model, timestamps[n - 1], n_sample, &mut timings);
+        let mut worst_q = queue(model, timestamps[n - 1], n_sample, &mut timings);
         timed(&mut timings, TimingBucket::Rest, || {
-            phase_sample_replace(model, points, timestamps, &mut sampled_flags, &mut worst_q)
+            sample(model, points, timestamps, &mut sampled_flags, &mut worst_q)
         })
     };
 
     timed(&mut timings, TimingBucket::Rest, || {
-        phase_repair_nearest(&mut nearest, model, points, &sampled);
+        update(&mut nearest, model, points, &sampled);
     });
 
-    phase_observe(model, &nearest, points, timestamps, fit_only, &mut timings);
+    observe(model, &nearest, points, timestamps, fit_only, &mut timings);
 
     timed(&mut timings, TimingBucket::Rest, || {
-        let outcomes = phase_predict(
+        let outcomes = predict(
             model,
             points,
             &nearest,
@@ -296,7 +301,7 @@ pub(crate) fn process_point(
     rng: &mut ChaCha8Rng,
     session: StreamSession,
 ) -> (f64, bool) {
-    let mut outcomes = process_chunk(
+    let mut outcomes = process(
         model,
         config,
         &[point],
@@ -313,7 +318,7 @@ pub(crate) fn process_point(
 mod tests {
     use super::*;
     use crate::config::SdoStreamConfig;
-    use crate::search::{query_row, update_nearest};
+    use crate::search::{query_point, repair};
     use rand_chacha::rand_core::SeedableRng;
     use rand_chacha::ChaCha8Rng;
 
@@ -340,7 +345,7 @@ mod tests {
         let point = [0.0, 0.0];
         let mut nearest = vec![(obs0, 0.1)];
         model.replace(obs0, vec![5.0, 5.0], 1.0).unwrap();
-        update_nearest(&mut nearest, &model, &point, &[]);
+        repair(&mut nearest, &model, &point, &[]);
         assert!(nearest.iter().all(|&(o, _)| model.has_observer(o)));
         assert!(!nearest.iter().any(|&(o, _)| o == obs0));
     }
@@ -352,16 +357,16 @@ mod tests {
         let p0 = [0.0, 0.0];
         let p1 = [0.01, 0.01];
         model.fit(0.0);
-        let mut nearest0 = query_row(&model, &p0, false);
-        let mut nearest1 = query_row(&model, &p1, false);
+        let mut nearest0 = query_point(&model, &p0, false);
+        let mut nearest1 = query_point(&model, &p1, false);
 
         let worst = model.worst_index(1.0).unwrap();
         let handle = model.replace(worst, p0.to_vec(), 1.0).unwrap();
         let new_obs = handle.observer_index;
         let batch_new = [new_obs];
 
-        update_nearest(&mut nearest0, &model, &p0, &batch_new);
-        update_nearest(&mut nearest1, &model, &p1, &batch_new);
+        repair(&mut nearest0, &model, &p0, &batch_new);
+        repair(&mut nearest1, &model, &p1, &batch_new);
 
         assert!(
             nearest1.iter().any(|&(o, _)| o == new_obs),
@@ -380,8 +385,8 @@ mod tests {
         assert_eq!(worst_q.len(), original.len());
 
         let expected_first = *worst_q.front().unwrap();
-        let new0 = sample_and_replace(&mut model, &[0.0, 0.0], now, &mut worst_q).unwrap();
-        let new1 = sample_and_replace(&mut model, &[1.0, 1.0], now, &mut worst_q).unwrap();
+        let new0 = replace(&mut model, &[0.0, 0.0], now, &mut worst_q).unwrap();
+        let new1 = replace(&mut model, &[1.0, 1.0], now, &mut worst_q).unwrap();
 
         assert!(!original.contains(&new0));
         assert!(!original.contains(&new1));
@@ -397,9 +402,9 @@ mod tests {
         let mut model = full_model(2, 2);
         let now = 1.0;
         let mut worst_q: VecDeque<_> = model.observers_worst_first(now, model.len()).into();
-        assert!(sample_and_replace(&mut model, &[0.0, 0.0], now, &mut worst_q).is_some());
-        assert!(sample_and_replace(&mut model, &[1.0, 1.0], now, &mut worst_q).is_some());
-        assert!(sample_and_replace(&mut model, &[2.0, 2.0], now, &mut worst_q).is_none());
+        assert!(replace(&mut model, &[0.0, 0.0], now, &mut worst_q).is_some());
+        assert!(replace(&mut model, &[1.0, 1.0], now, &mut worst_q).is_some());
+        assert!(replace(&mut model, &[2.0, 2.0], now, &mut worst_q).is_none());
     }
 
     #[test]
@@ -435,7 +440,7 @@ mod tests {
     #[test]
     fn score_point_cached_falls_back_when_nearest_lacks_actives() {
         use crate::init::{InitialCounts, InitialModelSpec, InitialPoints};
-        use crate::search::score_point;
+        use crate::search::query_and_score;
 
         let initial = InitialModelSpec {
             points: InitialPoints::Given(vec![0.0, 1.0, 2.0, 3.0, 4.0]),
@@ -448,9 +453,9 @@ mod tests {
         model.fit(0.0);
 
         let point = [0.25];
-        let expected = score_point(&model, &point);
+        let expected = query_and_score(&model, &point);
         let garbage_nearest = vec![(999, 0.0), (998, 1.0)];
-        let via_cached = score_point_cached(&model, &point, &garbage_nearest);
+        let via_cached = score(&garbage_nearest, &model, &point);
         assert!(
             (expected - via_cached).abs() < 1e-12,
             "cached score must fall back to filtered knn: {expected} vs {via_cached}"
@@ -458,7 +463,7 @@ mod tests {
 
         let points: &[&[f64]] = &[&point];
         let timestamps = [1.0];
-        let outcomes = process_chunk(
+        let outcomes = process(
             &mut model,
             &config,
             points,

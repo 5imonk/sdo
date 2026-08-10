@@ -3,29 +3,16 @@ use rand_chacha::ChaCha8Rng;
 use crate::batch::StepOutcome;
 use crate::config::SdoStreamConfig;
 use crate::model::SdoStreamModel;
-use crate::pipeline::{process_chunk, process_point, PhaseTimings, StreamSession};
-
-pub(crate) fn learn_point(
-    model: &mut SdoStreamModel,
-    config: &SdoStreamConfig,
-    point: &[f64],
-    now: f64,
-    rng: &mut ChaCha8Rng,
-    session: &mut StreamSession,
-) -> StepOutcome {
-    let (score, sampled) = process_point(model, config, point, now, false, rng, *session);
-    session.advance_point(now);
-    StepOutcome { score, sampled }
-}
+use crate::pipeline::{process, process_point, PhaseTimings, StreamSession};
 
 /// Like [`learn_chunk`], optionally accumulating wall-clock phase timings.
-pub(crate) fn learn_chunk(
+pub(crate) fn learn(
     model: &mut SdoStreamModel,
     config: &SdoStreamConfig,
-    data: &[f64],
+    points: &[f64],
     n_rows: usize,
     n_cols: usize,
-    ts_data: &[f64],
+    timestamps: &[f64],
     chunk_size: usize,
     rng: &mut ChaCha8Rng,
     session: &mut StreamSession,
@@ -47,20 +34,20 @@ pub(crate) fn learn_chunk(
             break;
         }
 
-        let points: Vec<&[f64]> = indices
+        let rows: Vec<&[f64]> = indices
             .iter()
             .map(|&i| {
                 let start = i * n_cols;
-                &data[start..start + n_cols]
+                &points[start..start + n_cols]
             })
             .collect();
-        let timestamps: Vec<f64> = indices.iter().map(|&i| ts_data[i]).collect();
+        let ts: Vec<f64> = indices.iter().map(|&i| timestamps[i]).collect();
 
-        let batch = process_chunk(
+        let batch = process(
             model,
             config,
-            &points,
-            &timestamps,
+            &rows,
+            &ts,
             false,
             rng,
             session.last_batch_end_time,
@@ -75,12 +62,26 @@ pub(crate) fn learn_chunk(
         }
 
         if let Some(&last_i) = indices.last() {
-            session.advance(ts_data[last_i], indices.len());
+            session.advance(timestamps[last_i], indices.len());
         }
 
         row = chunk_end;
     }
     out
+}
+
+///
+pub(crate) fn learn_point(
+    model: &mut SdoStreamModel,
+    config: &SdoStreamConfig,
+    point: &[f64],
+    now: f64,
+    rng: &mut ChaCha8Rng,
+    session: &mut StreamSession,
+) -> StepOutcome {
+    let (score, sampled) = process_point(model, config, point, now, false, rng, *session);
+    session.advance_point(now);
+    StepOutcome { score, sampled }
 }
 
 #[cfg(test)]
