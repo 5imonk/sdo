@@ -2,12 +2,25 @@ use std::collections::HashMap;
 use std::sync::RwLock;
 
 use rand_chacha::ChaCha8Rng;
-use sdo::{DuplicateKey, ObserverHandle, ObserverIndex, SdoError, SdoModel};
+use sdo::{observer_gt, DuplicateKey, ObserverHandle, ObserverIndex, SdoError, SdoModel};
 
 use crate::config::SdoStreamConfig;
 use crate::error::{Result, SdoStreamError};
-use crate::observer::{batch_age, StreamMeta};
+use crate::observer::{batch_age, faded_obs_count, StreamMeta};
 use crate::rank_cache::RankCache;
+
+/// Cached stream active/idle cutoff (faded counts at a common `ref_time`).
+#[derive(Clone, Copy, Debug)]
+enum StreamActiveCutoff {
+    /// `k_idle == 0`: every live observer is active.
+    AllActive,
+    /// First idle observer after sorting by faded count desc (tie-break index asc).
+    FirstIdle {
+        obs: ObserverIndex,
+        count_at_ref: f64,
+        ref_time: f64,
+    },
+}
 
 /// Dynamic streaming SDO model: [`SdoModel`] core plus fading and per-observer times.
 pub struct SdoStreamModel {
@@ -15,6 +28,10 @@ pub struct SdoStreamModel {
     pub(crate) stream_meta: HashMap<ObserverIndex, StreamMeta>,
     pub(crate) fading: f64,
     rank_cache: RwLock<RankCache>,
+    /// Faded active/idle cutoff; `None` means dirty.
+    active_cutoff: Option<StreamActiveCutoff>,
+    /// Last `now` passed to [`Self::ensure_active_threshold_at`] (fallback for uncached `is_active`).
+    active_as_of: f64,
 }
 
 impl SdoStreamModel {
@@ -25,6 +42,8 @@ impl SdoStreamModel {
             stream_meta: HashMap::new(),
             fading: config.fading(),
             rank_cache: RwLock::new(RankCache::new()),
+            active_cutoff: None,
+            active_as_of: config.initial.t0,
         }
     }
 
@@ -103,13 +122,69 @@ impl SdoStreamModel {
         self.core.entry_id(obs).is_some()
     }
 
-    pub fn is_active(&self, obs: ObserverIndex) -> bool {
-        self.core.is_active(obs)
+    fn invalidate_active_cutoff(&mut self) {
+        self.active_cutoff = None;
     }
 
-    /// Warm the SDO active/idle cutoff cache (one sort). Call before parallel predict.
-    pub fn ensure_active_threshold(&mut self) {
-        self.core.ensure_active_threshold();
+    fn faded_count_at(&self, obs: ObserverIndex, now: f64) -> f64 {
+        let meta = self.stream_meta.get(&obs).expect("stream meta");
+        faded_obs_count(&self.core, meta, obs, self.fading, now)
+    }
+
+    fn compute_active_cutoff_at(&self, now: f64) -> StreamActiveCutoff {
+        if self.k_idle() == 0 {
+            return StreamActiveCutoff::AllActive;
+        }
+        let mut indices: Vec<ObserverIndex> = self.stream_observer_indices().collect();
+        indices.sort_by(|&a, &b| {
+            let ca = self.faded_count_at(a, now);
+            let cb = self.faded_count_at(b, now);
+            cb.partial_cmp(&ca)
+                .unwrap_or(std::cmp::Ordering::Equal)
+                .then_with(|| a.cmp(&b))
+        });
+        let pos = self.n_active_observers();
+        match indices.get(pos).copied() {
+            Some(obs) => StreamActiveCutoff::FirstIdle {
+                obs,
+                count_at_ref: self.faded_count_at(obs, now),
+                ref_time: now,
+            },
+            None => StreamActiveCutoff::AllActive,
+        }
+    }
+
+    fn active_cutoff(&self) -> StreamActiveCutoff {
+        match self.active_cutoff {
+            Some(c) => c,
+            None => self.compute_active_cutoff_at(self.active_as_of),
+        }
+    }
+
+    /// Whether `obs` is SDO-active under the faded count cutoff.
+    pub fn is_active(&self, obs: ObserverIndex) -> bool {
+        if !self.has_observer(obs) {
+            return false;
+        }
+        match self.active_cutoff() {
+            StreamActiveCutoff::AllActive => true,
+            StreamActiveCutoff::FirstIdle {
+                obs: threshold,
+                count_at_ref,
+                ref_time,
+            } => {
+                let count = self.faded_count_at(obs, ref_time);
+                observer_gt(count, obs, count_at_ref, threshold)
+            }
+        }
+    }
+
+    /// Warm the faded active/idle cutoff cache (one sort at `now`). Call before parallel predict/query.
+    pub fn ensure_active_threshold_at(&mut self, now: f64) {
+        self.active_as_of = now;
+        if self.active_cutoff.is_none() {
+            self.active_cutoff = Some(self.compute_active_cutoff_at(now));
+        }
     }
 
     pub fn knn(&self, point: &[f64], k_neighbors: usize) -> Vec<(ObserverIndex, f64)> {
@@ -117,7 +192,8 @@ impl SdoStreamModel {
     }
 
     pub fn knn_active(&self, point: &[f64], k_neighbors: usize) -> Vec<(ObserverIndex, f64)> {
-        self.core.knn_active(point, k_neighbors)
+        self.core
+            .knn_filtered(point, k_neighbors, |obs| self.is_active(obs))
     }
 
     /// All observer slots with stream metadata (active and idle).
@@ -194,6 +270,7 @@ impl SdoStreamModel {
                 age_at: now,
             },
         );
+        self.invalidate_active_cutoff();
         self.rank_cache.write().expect("rank cache lock").on_insert(
             self,
             handle.observer_index,
@@ -210,6 +287,7 @@ impl SdoStreamModel {
     ) -> std::result::Result<ObserverHandle, DuplicateKey> {
         self.core.remove_observer(worst);
         self.stream_meta.remove(&worst);
+        self.invalidate_active_cutoff();
         self.rank_cache
             .write()
             .expect("rank cache lock")
@@ -238,7 +316,7 @@ impl SdoStreamModel {
         } else {
             nearest
         };
-        let mut cache = self.rank_cache.write().expect("rank cache lock");
+        let mut fitted = Vec::new();
         for &(obs, _) in fit_neighbors.iter().take(x) {
             if !self.has_observer(obs) {
                 continue;
@@ -249,11 +327,13 @@ impl SdoStreamModel {
             count += 1.0;
             self.core.set_count(obs, count);
             meta.obs_at = now;
+            fitted.push(obs);
         }
-        for &(obs, _) in fit_neighbors.iter().take(x) {
-            if !self.has_observer(obs) {
-                continue;
-            }
+        if !fitted.is_empty() {
+            self.invalidate_active_cutoff();
+        }
+        let mut cache = self.rank_cache.write().expect("rank cache lock");
+        for obs in fitted {
             cache.on_fit_observer(self, obs, now);
         }
     }
@@ -273,5 +353,60 @@ impl SdoStreamModel {
             meta.age = f.powf(t_end - meta.age_at) * meta.age + contrib;
             meta.age_at = t_end;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::init::{InitialCounts, InitialModelSpec, InitialPoints};
+    use rand_chacha::rand_core::SeedableRng;
+    use rand_chacha::ChaCha8Rng;
+
+    #[test]
+    fn active_cutoff_uses_faded_counts_not_raw() {
+        // k=2, ρ=0.5 → exactly one active. Raw order A>B, faded-at-10 order B>A.
+        let initial = InitialModelSpec {
+            points: InitialPoints::Given(vec![0.0, 1.0]),
+            t0: 0.0,
+            counts: InitialCounts::Given(vec![10.0, 8.0]),
+        };
+        // T such that f = exp(-1/T) = 0.5 → T = 1/ln(2)
+        let t = 1.0 / std::f64::consts::LN_2;
+        let config = SdoStreamConfig::new(2, 1, 0.5, 0, t, 1).with_initial(initial);
+        let mut rng = ChaCha8Rng::seed_from_u64(0);
+        let mut model = SdoStreamModel::from_initial(&config, &mut rng).unwrap();
+
+        let mut obs: Vec<_> = model.stream_observer_indices().collect();
+        obs.sort();
+        let (a, b) = (obs[0], obs[1]);
+        assert!((model.core.count(a).unwrap() - 10.0).abs() < 1e-12);
+        assert!((model.core.count(b).unwrap() - 8.0).abs() < 1e-12);
+
+        // B was fitted more recently: raw still 8, but at now=10 faded B >> faded A.
+        model.stream_meta.get_mut(&b).unwrap().obs_at = 10.0;
+        model.invalidate_active_cutoff();
+
+        let now = 10.0;
+        let faded_a = model.faded_count_at(a, now);
+        let faded_b = model.faded_count_at(b, now);
+        assert!(
+            faded_b > faded_a,
+            "precondition: faded B ({faded_b}) > faded A ({faded_a})"
+        );
+        assert!(
+            model.core.count(a).unwrap() > model.core.count(b).unwrap(),
+            "precondition: raw A > raw B"
+        );
+
+        model.ensure_active_threshold_at(now);
+        assert!(
+            model.is_active(b),
+            "higher faded count must be active"
+        );
+        assert!(
+            !model.is_active(a),
+            "lower faded count must be idle despite higher raw count"
+        );
     }
 }

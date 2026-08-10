@@ -206,6 +206,7 @@ mod tests {
         };
         let config = SdoStreamConfig::new(4, 2, 0.5, 42, fading_t(), 2).with_initial(spec);
         let mut model = SdoStreamModel::from_initial(&config, &mut rng).unwrap();
+        model.ensure_active_threshold_at(0.0);
         let idle = model
             .core
             .observers_sorted()
@@ -234,6 +235,7 @@ mod tests {
         };
         let config = SdoStreamConfig::new(4, 2, 0.5, 7, fading_t(), 2).with_initial(spec);
         let mut model = SdoStreamModel::from_initial(&config, &mut rng).unwrap();
+        model.ensure_active_threshold_at(0.0);
         // Init sets age == obs_count (ratio 1). Boost actives so idle have worse obs/age.
         let actives: Vec<_> = model
             .stream_observer_indices()
@@ -243,6 +245,7 @@ mod tests {
             let coords = model.core.coords(obs).unwrap();
             model.update_observations(&[(obs, 0.0)], &coords, 0.0, false);
         }
+        model.ensure_active_threshold_at(0.0);
         let idle: Vec<_> = model
             .stream_observer_indices()
             .filter(|&obs| !model.is_active(obs))

@@ -197,8 +197,9 @@ pub fn predict_score_chunk(
     data: &[f64],
     n_rows: usize,
     n_cols: usize,
+    now: f64,
 ) -> Vec<f64> {
-    model.ensure_active_threshold();
+    model.ensure_active_threshold_at(now);
     let model = &*model;
     (0..n_rows)
         .into_par_iter()
@@ -264,7 +265,7 @@ mod tests {
 
         assert!(model.k_idle() >= 1);
         assert!(model.n_active_observers() < model.k());
-        model.ensure_active_threshold();
+        model.ensure_active_threshold_at(0.0);
 
         for point in [[0.25], [1.5], [3.5], [-1.0]] {
             let scored = score_point(&model, &point);

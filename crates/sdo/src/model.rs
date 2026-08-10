@@ -119,16 +119,26 @@ impl SdoModel {
         self.live.knn(point, k_neighbors)
     }
 
+    /// k-NN that keeps searching until `k_neighbors` hits pass `is_active`.
+    pub fn knn_filtered(
+        &self,
+        point: &[f64],
+        k_neighbors: usize,
+        is_active: impl Fn(ObserverIndex) -> bool,
+    ) -> Vec<(ObserverIndex, f64)> {
+        self.live.knn_filtered(point, k_neighbors, |entry_id, _count| {
+            self.live
+                .observer_index(entry_id)
+                .is_some_and(|obs| is_active(obs))
+        })
+    }
+
     /// k-nearest **active** observers via filtered live-tree kNN.
     ///
     /// Call [`Self::ensure_active_threshold`] first when scoring in parallel so the cutoff is
     /// cached.
     pub fn knn_active(&self, point: &[f64], k_neighbors: usize) -> Vec<(ObserverIndex, f64)> {
-        self.live.knn_filtered(point, k_neighbors, |entry_id, _count| {
-            self.live
-                .observer_index(entry_id)
-                .is_some_and(|obs| self.is_active(obs))
-        })
+        self.knn_filtered(point, k_neighbors, |obs| self.is_active(obs))
     }
 
     pub fn n_observers(&self) -> usize {

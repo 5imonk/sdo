@@ -4,7 +4,7 @@ use rand_chacha::ChaCha8Rng;
 use crate::batch::StepOutcome;
 use crate::config::SdoStreamConfig;
 use crate::error::{Result, SdoStreamError};
-use crate::learn::{learn_chunk, learn_chunk_timed, learn_point};
+use crate::learn::{learn_chunk, learn_point};
 use crate::model::SdoStreamModel;
 use crate::pipeline::{process_point, PhaseTimings, StreamSession};
 use crate::search::{predict_score_chunk, score_point};
@@ -155,6 +155,7 @@ impl SdoStream {
                 chunk_size,
                 &mut self.rng,
                 &mut self.session,
+                None,
             ),
         };
         Ok(outcomes)
@@ -219,7 +220,7 @@ impl SdoStream {
                 }
                 outcomes
             }
-            StreamBatchMode::Parallel { chunk_size } => learn_chunk_timed(
+            StreamBatchMode::Parallel { chunk_size } => learn_chunk(
                 &mut self.model,
                 &self.config,
                 data,
@@ -238,7 +239,8 @@ impl SdoStream {
     /// Read-only outlier score for a single point (no model update).
     pub fn predict(&mut self, point: &[f64]) -> Result<f64> {
         self.validate_point(point)?;
-        self.model.ensure_active_threshold();
+        self.model
+            .ensure_active_threshold_at(self.session.last_batch_end_time);
         Ok(score_point(&self.model, point))
     }
 
@@ -261,6 +263,12 @@ impl SdoStream {
                 cols: self.config.n_features(),
             });
         }
-        Ok(predict_score_chunk(&mut self.model, data, n_rows, n_cols))
+        Ok(predict_score_chunk(
+            &mut self.model,
+            data,
+            n_rows,
+            n_cols,
+            self.session.last_batch_end_time,
+        ))
     }
 }

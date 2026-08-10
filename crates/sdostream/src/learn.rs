@@ -1,11 +1,9 @@
-use std::time::Instant;
-
 use rand_chacha::ChaCha8Rng;
 
 use crate::batch::StepOutcome;
 use crate::config::SdoStreamConfig;
 use crate::model::SdoStreamModel;
-use crate::pipeline::{process_chunk, process_point, query_chunk, PhaseTimings, StreamSession};
+use crate::pipeline::{process_chunk, process_point, PhaseTimings, StreamSession};
 
 pub(crate) fn learn_point(
     model: &mut SdoStreamModel,
@@ -20,24 +18,8 @@ pub(crate) fn learn_point(
     StepOutcome { score, sampled }
 }
 
-pub(crate) fn learn_chunk(
-    model: &mut SdoStreamModel,
-    config: &SdoStreamConfig,
-    data: &[f64],
-    n_rows: usize,
-    n_cols: usize,
-    ts_data: &[f64],
-    chunk_size: usize,
-    rng: &mut ChaCha8Rng,
-    session: &mut StreamSession,
-) -> Vec<StepOutcome> {
-    learn_chunk_timed(
-        model, config, data, n_rows, n_cols, ts_data, chunk_size, rng, session, None,
-    )
-}
-
 /// Like [`learn_chunk`], optionally accumulating wall-clock phase timings.
-pub(crate) fn learn_chunk_timed(
+pub(crate) fn learn_chunk(
     model: &mut SdoStreamModel,
     config: &SdoStreamConfig,
     data: &[f64],
@@ -65,13 +47,6 @@ pub(crate) fn learn_chunk_timed(
             break;
         }
 
-        let t_query = timings.is_some().then(Instant::now);
-        let queries = query_chunk(model, data, n_cols, &indices, false);
-        if let (Some(t), Some(t0)) = (timings.as_deref_mut(), t_query) {
-            t.query += t0.elapsed();
-        }
-
-        let t_rest = timings.is_some().then(Instant::now);
         let points: Vec<&[f64]> = indices
             .iter()
             .map(|&i| {
@@ -80,16 +55,12 @@ pub(crate) fn learn_chunk_timed(
             })
             .collect();
         let timestamps: Vec<f64> = indices.iter().map(|&i| ts_data[i]).collect();
-        if let (Some(t), Some(t0)) = (timings.as_deref_mut(), t_rest) {
-            t.rest += t0.elapsed();
-        }
 
         let batch = process_chunk(
             model,
             config,
             &points,
             &timestamps,
-            Some(queries),
             false,
             rng,
             session.last_batch_end_time,
@@ -188,7 +159,7 @@ mod phase_profile {
         let repeats = 3usize;
         let mut report = String::from(
             "# learn_parallel phase profile\n\
-             # Method: Instant wall-clock around query_chunk / observers_worst_first / update_observations\n\
+             # Method: Instant wall-clock around process_chunk phases (query / sort / fit / rest)\n\
              # (cargo flamegraph blocked: kernel.perf_event_paranoid=4, no passwordless sudo)\n\n",
         );
 

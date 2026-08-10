@@ -4,7 +4,7 @@
 //! - Phase 2: worst-first queue at chunk end time; sample/replace; collect `batch_new` (not re-queued).
 //! - Phase 3: repair each row's `nearest` (batch inserts, stale removal).
 //! - Phase 4: `update_observations` uses `nearest_x`; requeries if `nearest` is short.
-//! - Phase 5: after fit, `ensure_active_threshold`; score from repaired `nearest` when it has
+//! - Phase 5: after fit, `ensure_active_threshold_at`; score from repaired `nearest` when it has
 //!   `m` actives, otherwise filtered live kNN (`knn_active(m)`).
 //! - Phase 6: `update_age` updates theoretical `age` for all observers.
 
@@ -15,7 +15,6 @@ use rand_chacha::ChaCha8Rng;
 use rayon::prelude::*;
 use sdo::ObserverIndex;
 
-use crate::batch::RowQuery;
 use crate::config::SdoStreamConfig;
 use crate::model::SdoStreamModel;
 use crate::sampler::{batch_time, sample_mask};
@@ -81,31 +80,6 @@ impl StreamSession {
     }
 }
 
-/// Phase 1: kNN query (read-only model).
-pub(crate) fn query_point(model: &SdoStreamModel, point: &[f64], fit_only: bool) -> RowQuery {
-    RowQuery {
-        nearest: query_row(model, point, fit_only),
-    }
-}
-
-/// Phase 1 for a chunk (parallel, model snapshot).
-pub(crate) fn query_chunk(
-    model: &SdoStreamModel,
-    data: &[f64],
-    n_cols: usize,
-    row_indices: &[usize],
-    fit_only: bool,
-) -> Vec<RowQuery> {
-    row_indices
-        .par_iter()
-        .map(|&i| {
-            let start = i * n_cols;
-            let row = &data[start..start + n_cols];
-            query_point(model, row, fit_only)
-        })
-        .collect()
-}
-
 /// Phase 2: replace next queued worst observer with `point` (caller already decided to sample).
 ///
 /// New observers are not pushed back onto `worst_q`, so they cannot be re-replaced in this chunk.
@@ -132,23 +106,15 @@ pub(crate) fn sample_and_replace(
 fn phase_query(
     model: &SdoStreamModel,
     points: &[&[f64]],
-    precomputed_queries: Option<Vec<RowQuery>>,
     timings: &mut Option<&mut PhaseTimings>,
     fit_only: bool,
 ) -> Vec<Vec<(ObserverIndex, f64)>> {
-    let n = points.len();
-    match precomputed_queries {
-        Some(queries) => {
-            assert_eq!(queries.len(), n);
-            queries.into_iter().map(|q| q.nearest).collect()
-        }
-        None => timed(timings, TimingBucket::Query, || {
-            points
-                .par_iter()
-                .map(|&point| query_row(model, point, fit_only))
-                .collect()
-        }),
-    }
+    timed(timings, TimingBucket::Query, || {
+        points
+            .par_iter()
+            .map(|&point| query_row(model, point, fit_only))
+            .collect()
+    })
 }
 
 fn phase_sample_mask(
@@ -156,12 +122,13 @@ fn phase_sample_mask(
     config: &SdoStreamConfig,
     timestamps: &[f64],
     last_batch_end_time: f64,
+    weights: Option<&[f64]>,
     rng: &mut ChaCha8Rng,
     timings: &mut Option<&mut PhaseTimings>,
 ) -> Vec<bool> {
     timed(timings, TimingBucket::Rest, || {
         let dt = batch_time(last_batch_end_time, timestamps[n - 1]);
-        sample_mask(n, config.target_sampling_rate, dt, None, rng)
+        sample_mask(n, config.target_sampling_rate, dt, weights, rng)
     })
 }
 
@@ -214,7 +181,7 @@ fn phase_repair_nearest(
         });
 }
 
-fn phase_fit(
+fn phase_observe(
     model: &mut SdoStreamModel,
     nearest: &[Vec<(ObserverIndex, f64)>],
     points: &[&[f64]],
@@ -237,6 +204,7 @@ fn phase_predict(
     nearest: &[Vec<(ObserverIndex, f64)>],
     sampled_flags: Vec<bool>,
     fit_only: bool,
+    chunk_end_time: f64,
 ) -> Vec<(f64, bool)> {
     if fit_only {
         return sampled_flags
@@ -245,7 +213,7 @@ fn phase_predict(
             .collect();
     }
 
-    model.ensure_active_threshold();
+    model.ensure_active_threshold_at(chunk_end_time);
     points
         .par_iter()
         .zip(nearest.par_iter())
@@ -262,7 +230,6 @@ pub(crate) fn process_chunk(
     config: &SdoStreamConfig,
     points: &[&[f64]],
     timestamps: &[f64],
-    precomputed_queries: Option<Vec<RowQuery>>,
     fit_only: bool,
     rng: &mut ChaCha8Rng,
     last_batch_end_time: f64,
@@ -274,13 +241,19 @@ pub(crate) fn process_chunk(
         return Vec::new();
     }
 
-    let mut nearest = phase_query(model, points, precomputed_queries, &mut timings, fit_only);
+    // Warm faded active cutoff before parallel query (cache may be dirty after prior fit/replace).
+    if !fit_only {
+        model.ensure_active_threshold_at(last_batch_end_time);
+    }
+
+    let mut nearest = phase_query(model, points, &mut timings, fit_only);
 
     let mut sampled_flags = phase_sample_mask(
         n,
         config,
         timestamps,
         last_batch_end_time,
+        None,
         rng,
         &mut timings,
     );
@@ -293,10 +266,17 @@ pub(crate) fn process_chunk(
         phase_repair_nearest(&mut nearest, model, points, &sampled);
     });
 
-    phase_fit(model, &nearest, points, timestamps, fit_only, &mut timings);
+    phase_observe(model, &nearest, points, timestamps, fit_only, &mut timings);
 
     timed(&mut timings, TimingBucket::Rest, || {
-        let outcomes = phase_predict(model, points, &nearest, sampled_flags, fit_only);
+        let outcomes = phase_predict(
+            model,
+            points,
+            &nearest,
+            sampled_flags,
+            fit_only,
+            timestamps[n - 1],
+        );
         model.update_age(timestamps);
         outcomes
     })
@@ -317,7 +297,6 @@ pub(crate) fn process_point(
         config,
         &[point],
         &[now],
-        None,
         fit_only,
         rng,
         session.last_batch_end_time,
@@ -449,7 +428,7 @@ mod tests {
         let config = SdoStreamConfig::new(5, 3, 0.4, 0, 10.0, 1).with_initial(initial);
         let mut rng = ChaCha8Rng::seed_from_u64(0);
         let mut model = SdoStreamModel::from_initial(&config, &mut rng).unwrap();
-        model.ensure_active_threshold();
+        model.ensure_active_threshold_at(0.0);
 
         let point = [0.25];
         let expected = score_point(&model, &point);
@@ -467,7 +446,6 @@ mod tests {
             &config,
             points,
             &timestamps,
-            None,
             false,
             &mut rng,
             0.0,
