@@ -35,7 +35,7 @@ pub fn score_samples(
         });
     }
 
-    model.ensure_active_threshold();
+    model.fit();
     let model = &*model;
 
     let scores: Vec<f64> = (0..n_rows)

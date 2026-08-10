@@ -25,8 +25,7 @@ pub use init::{InitialCounts, InitialModelSpec, InitialPoints};
 pub use model::SdoStreamModel;
 pub use pipeline::PhaseTimings;
 pub use sdo::{
-    observer_ge, observer_gt, ActiveTreeStrategy, EntryId, ObserverHandle, ObserverIndex,
-    SdoConfig, SdoError,
+    observer_ge, observer_gt, EntryId, ObserverHandle, ObserverIndex, SdoConfig, SdoError,
 };
-pub use search::{active_fraction, candidate_k, candidate_k_from, median_active_count};
+pub use search::{active_fraction, median_active_count, oversampling_x};
 pub use stream::SdoStream;

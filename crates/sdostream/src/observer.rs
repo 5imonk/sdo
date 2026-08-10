@@ -53,24 +53,40 @@ pub fn observer_is_worse(
     obs_a * age_b < obs_b * age_a
 }
 
-/// Live observers sorted worst-first by faded `obs/age` at `now` (batch replace queue).
+/// Up to `limit` live observers, worst-first by faded `obs/age` at `now` (batch replace queue).
+///
+/// `limit == 0` yields an empty vec. When `limit` is smaller than the observer count, only the
+/// `limit` worst are selected (partial partition + sort of that prefix).
 pub fn observers_worst_first(
     core: &SdoModel,
     stream_meta: &HashMap<ObserverIndex, StreamMeta>,
     fading: f64,
     now: f64,
     indices: impl IntoIterator<Item = ObserverIndex>,
+    limit: usize,
 ) -> Vec<ObserverIndex> {
+    if limit == 0 {
+        return Vec::new();
+    }
     let mut indices: Vec<ObserverIndex> = indices.into_iter().collect();
-    indices.sort_by(|&a, &b| {
-        if observer_is_worse(core, stream_meta, a, b, fading, now) {
+    if indices.is_empty() {
+        return indices;
+    }
+    let cmp = |a: &ObserverIndex, b: &ObserverIndex| {
+        if observer_is_worse(core, stream_meta, *a, *b, fading, now) {
             std::cmp::Ordering::Less
-        } else if observer_is_worse(core, stream_meta, b, a, fading, now) {
+        } else if observer_is_worse(core, stream_meta, *b, *a, fading, now) {
             std::cmp::Ordering::Greater
         } else {
-            a.cmp(&b)
+            a.cmp(b)
         }
-    });
+    };
+    let m = limit.min(indices.len());
+    if m < indices.len() {
+        indices.select_nth_unstable_by(m - 1, cmp);
+        indices.truncate(m);
+    }
+    indices.sort_by(cmp);
     indices
 }
 

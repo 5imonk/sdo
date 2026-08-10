@@ -1,4 +1,4 @@
-use sdo::{SdoConfig, ActiveTreeStrategy};
+use sdo::SdoConfig;
 
 use crate::error::{Result, SdoStreamError};
 use crate::init::InitialModelSpec;
@@ -56,24 +56,6 @@ impl SdoStreamConfig {
     pub fn with_initial(mut self, initial: InitialModelSpec) -> Self {
         self.initial = initial;
         self
-    }
-
-    pub fn with_maintain_active_tree(mut self, maintain: bool) -> Self {
-        self.base = self.base.with_maintain_active_tree(maintain);
-        self
-    }
-
-    pub fn with_tree_kind(mut self, kind: ActiveTreeStrategy) -> Self {
-        self.base.tree_kind = kind;
-        self
-    }
-
-    pub fn maintain_active_tree(&self) -> bool {
-        self.base.maintain_active_tree()
-    }
-
-    pub fn tree_kind(&self) -> ActiveTreeStrategy {
-        self.base.tree_kind()
     }
 
     pub fn k(&self) -> usize {

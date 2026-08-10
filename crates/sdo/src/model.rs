@@ -5,7 +5,7 @@ use mtree::{DuplicateKey, EntryId, Point};
 
 use crate::config::SdoConfig;
 use crate::observer::observer_gt;
-use crate::tree_index::{ActiveTreeStrategy, TreeIndex};
+use crate::tree_index::TreeIndex;
 
 pub use crate::tree_index::ObserverIndex;
 
@@ -17,25 +17,30 @@ pub struct ObserverHandle {
 }
 
 /// Cached SDO active/idle cutoff (count-sorted rank).
+///
+/// Shared by batch [`SdoModel`] and streaming models: `ref_time` is `None` for static
+/// (raw counts) and `Some(t)` when counts were faded to a common stream time `t`.
 #[derive(Clone, Copy, Debug)]
-enum ActiveCutoff {
+pub enum ActiveCutoff {
     /// `k_idle == 0`: every live observer is active.
     AllActive,
     /// First idle observer after sorting by count desc (tie-break index asc).
-    FirstIdle { obs: ObserverIndex, count: f64 },
+    FirstIdle {
+        obs: ObserverIndex,
+        count: f64,
+        /// `None` = static (raw counts). `Some(t)` = stream faded-at-`t`.
+        ref_time: Option<f64>,
+    },
 }
 
 /// Trained batch SDO model: observer coords in the M-Tree key, counts in the tree value.
 pub struct SdoModel {
     pub(crate) live: TreeIndex,
-    /// When set, a second M-Tree of active observers is maintained (lazy sync on ensure).
-    active: Option<TreeIndex>,
-    tree_kind: ActiveTreeStrategy,
     pub(crate) next_observer_index: ObserverIndex,
     /// Live observers currently in the tree (length ≤ `k`); not SDO active vs idle.
     pub(crate) observers: Vec<ObserverIndex>,
     /// Cached active/idle cutoff; `None` means dirty (recompute on ensure / uncached path).
-    threshold_cache: Option<ActiveCutoff>,
+    active_cutoff: Option<ActiveCutoff>,
     pub k: usize,
     pub x: usize,
     pub rho: f64,
@@ -46,15 +51,10 @@ impl SdoModel {
     /// New model from config.
     pub fn new(config: &SdoConfig) -> Self {
         Self {
-            live: TreeIndex::new(false),
-            active: config
-                .tree_kind
-                .maintains_active_tree()
-                .then(|| TreeIndex::new(true)),
-            tree_kind: config.tree_kind,
+            live: TreeIndex::new(),
             next_observer_index: 0,
             observers: Vec::new(),
-            threshold_cache: None,
+            active_cutoff: None,
             k: config.k,
             x: config.x,
             rho: config.rho,
@@ -62,36 +62,8 @@ impl SdoModel {
         }
     }
 
-    fn tree_index(&self, kind: ActiveTreeStrategy) -> Option<&TreeIndex> {
-        match kind {
-            ActiveTreeStrategy::Live => Some(&self.live),
-            ActiveTreeStrategy::Active | ActiveTreeStrategy::ActiveFullRebuild => {
-                self.active.as_ref()
-            }
-        }
-    }
-
-    fn tree_index_mut(&mut self, kind: ActiveTreeStrategy) -> Option<&mut TreeIndex> {
-        match kind {
-            ActiveTreeStrategy::Live => Some(&mut self.live),
-            ActiveTreeStrategy::Active | ActiveTreeStrategy::ActiveFullRebuild => {
-                self.active.as_mut()
-            }
-        }
-    }
-
     pub fn n_features(&self) -> usize {
         self.n_features
-    }
-
-    /// Live-only vs active M-Tree maintenance mode.
-    pub fn tree_kind(&self) -> ActiveTreeStrategy {
-        self.tree_kind
-    }
-
-    /// Whether this model maintains a second M-Tree of active observers.
-    pub fn maintain_active_tree(&self) -> bool {
-        self.tree_kind.maintains_active_tree()
     }
 
     pub fn entry_id(&self, obs: ObserverIndex) -> Option<EntryId> {
@@ -128,7 +100,6 @@ impl SdoModel {
         let entry_id = self.live.insert(obs, coords, count)?;
         self.observers.push(obs);
         self.invalidate_threshold_cache();
-        self.mark_active_tree_dirty();
         Ok(ObserverHandle {
             observer_index: obs,
             entry_id,
@@ -136,17 +107,11 @@ impl SdoModel {
     }
 
     pub fn remove_observer(&mut self, obs: ObserverIndex) -> bool {
-        let in_active = self
-            .tree_index(ActiveTreeStrategy::Active)
-            .is_some_and(|a| a.contains(obs));
         if !self.live.remove(obs) {
             return false;
         }
         self.observers.retain(|&x| x != obs);
         self.invalidate_threshold_cache();
-        if in_active {
-            self.mark_active_tree_dirty();
-        }
         true
     }
 
@@ -157,50 +122,32 @@ impl SdoModel {
         self.live.iter_nodes()
     }
 
-    /// k-nearest observers on the given tree: `(ObserverIndex, distance)`.
-    fn knn_on(
-        &self,
-        kind: ActiveTreeStrategy,
-        point: &[f64],
-        k_neighbors: usize,
-    ) -> Vec<(ObserverIndex, f64)> {
-        self.tree_index(kind)
-            .map(|idx| idx.knn(point, k_neighbors))
-            .unwrap_or_default()
-    }
-
     /// k-nearest live observers: `(ObserverIndex, distance)`.
     pub fn knn(&self, point: &[f64], k_neighbors: usize) -> Vec<(ObserverIndex, f64)> {
-        self.knn_on(ActiveTreeStrategy::Live, point, k_neighbors)
+        self.live.knn(point, k_neighbors)
     }
 
-    /// k-nearest **active** observers via the active M-Tree (after [`Self::ensure_active_threshold`]).
+    /// k-NN that keeps searching until `k_neighbors` hits pass `is_active`.
+    pub fn knn_filtered(
+        &self,
+        point: &[f64],
+        k_neighbors: usize,
+        is_active: impl Fn(ObserverIndex) -> bool,
+    ) -> Vec<(ObserverIndex, f64)> {
+        self.live
+            .knn_filtered(point, k_neighbors, |entry_id, _count| {
+                self.live
+                    .observer_index(entry_id)
+                    .is_some_and(|obs| is_active(obs))
+            })
+    }
+
+    /// k-nearest **active** observers via filtered live-tree kNN.
     ///
-    /// If the active tree is not maintained, falls back to live [`Self::knn`] filtered by
-    /// [`Self::is_active`].
+    /// Call [`Self::ensure_active_threshold`] first when scoring in parallel so the cutoff is
+    /// cached.
     pub fn knn_active(&self, point: &[f64], k_neighbors: usize) -> Vec<(ObserverIndex, f64)> {
-        let Some(active) = self.tree_index(ActiveTreeStrategy::Active) else {
-            log::warn!(
-                "knn_active without maintain_active_tree: falling back to full live kNN + is_active filter"
-            );
-            return self
-                .knn_on(ActiveTreeStrategy::Live, point, self.live.size())
-                .into_iter()
-                .filter(|&(obs, _)| self.is_active(obs))
-                .take(k_neighbors)
-                .collect();
-        };
-        debug_assert!(
-            !active.dirty,
-            "knn_active called while active tree is dirty; call ensure_active_threshold first"
-        );
-        active.knn(point, k_neighbors)
-    }
-
-    /// Number of observers currently in the active M-Tree (`None` if not maintained).
-    pub fn n_active_tree_observers(&self) -> Option<usize> {
-        self.tree_index(ActiveTreeStrategy::Active)
-            .map(|a| a.size())
+        self.knn_filtered(point, k_neighbors, |obs| self.is_active(obs))
     }
 
     pub fn n_observers(&self) -> usize {
@@ -262,14 +209,18 @@ impl SdoModel {
             .collect()
     }
 
-    fn invalidate_threshold_cache(&mut self) {
-        self.threshold_cache = None;
+    pub fn invalidate_threshold_cache(&mut self) {
+        self.active_cutoff = None;
     }
 
-    fn mark_active_tree_dirty(&mut self) {
-        if let Some(active) = self.tree_index_mut(ActiveTreeStrategy::Active) {
-            active.dirty = true;
-        }
+    /// Cached active/idle cutoff, if warmed by [`Self::fit`] or [`Self::set_active_cutoff`].
+    pub fn active_cutoff_cached(&self) -> Option<ActiveCutoff> {
+        self.active_cutoff
+    }
+
+    /// Install a precomputed cutoff (e.g. stream faded ranking). Clears with `None`.
+    pub fn set_active_cutoff(&mut self, cutoff: Option<ActiveCutoff>) {
+        self.active_cutoff = cutoff;
     }
 
     fn compute_active_cutoff(&self) -> ActiveCutoff {
@@ -282,158 +233,21 @@ impl SdoModel {
             Some(obs) => ActiveCutoff::FirstIdle {
                 obs,
                 count: self.count(obs).unwrap_or(0.0),
+                ref_time: None,
             },
             None => ActiveCutoff::AllActive,
         }
     }
 
-    fn desired_active_observers(&self) -> Vec<ObserverIndex> {
-        let mut desired: Vec<ObserverIndex> = self
-            .observers
-            .iter()
-            .copied()
-            .filter(|&obs| self.is_active(obs))
-            .collect();
-        desired.sort_unstable();
-        desired
-    }
-
-    fn active_tree_members(&self) -> Vec<ObserverIndex> {
-        let Some(active) = self.tree_index(ActiveTreeStrategy::Active) else {
-            return Vec::new();
-        };
-        let mut members: Vec<ObserverIndex> = active.entry_by_observer.keys().copied().collect();
-        members.sort_unstable();
-        members
-    }
-
-    fn active_membership_mismatch(&self) -> bool {
-        self.desired_active_observers() != self.active_tree_members()
-    }
-
-    fn rebuild_active_tree(&mut self) {
-        if self.tree_index(ActiveTreeStrategy::Active).is_none() {
-            return;
-        }
-
-        let actives: Vec<(ObserverIndex, Vec<f64>, f64)> = self
-            .observers
-            .iter()
-            .copied()
-            .filter(|&obs| self.is_active(obs))
-            .filter_map(|obs| {
-                let coords = self.live.coords(obs)?;
-                let count = self.live.count(obs)?;
-                Some((obs, coords, count))
-            })
-            .collect();
-
-        let active = self
-            .tree_index_mut(ActiveTreeStrategy::Active)
-            .expect("active tree present");
-        active.clear();
-        for (obs, coords, count) in actives {
-            let _ = active.insert(obs, coords, count);
-        }
-        active.dirty = false;
-    }
-
-    fn sync_active_tree_replace(&mut self) {
-        if self.tree_index(ActiveTreeStrategy::Active).is_none() {
-            return;
-        }
-
-        let desired = self.desired_active_observers();
-        let current = self.active_tree_members();
-
-        let mut to_remove = Vec::new();
-        let mut to_add = Vec::new();
-        let mut i = 0;
-        let mut j = 0;
-        while i < desired.len() || j < current.len() {
-            match (desired.get(i).copied(), current.get(j).copied()) {
-                (Some(d), Some(c)) if d == c => {
-                    i += 1;
-                    j += 1;
-                }
-                (Some(d), Some(c)) if d < c => {
-                    to_add.push(d);
-                    i += 1;
-                }
-                (Some(_), Some(c)) => {
-                    to_remove.push(c);
-                    j += 1;
-                }
-                (Some(d), None) => {
-                    to_add.push(d);
-                    i += 1;
-                }
-                (None, Some(c)) => {
-                    to_remove.push(c);
-                    j += 1;
-                }
-                (None, None) => break,
-            }
-        }
-
-        let inserts: Vec<(ObserverIndex, Vec<f64>, f64)> = to_add
-            .into_iter()
-            .filter_map(|obs| {
-                let coords = self.live.coords(obs)?;
-                let count = self.live.count(obs)?;
-                Some((obs, coords, count))
-            })
-            .collect();
-
-        let active = self
-            .tree_index_mut(ActiveTreeStrategy::Active)
-            .expect("active tree present");
-        for obs in to_remove {
-            let _ = active.remove(obs);
-        }
-        for (obs, coords, count) in inserts {
-            let _ = active.insert(obs, coords, count);
-        }
-        active.dirty = false;
-    }
-
-    fn sync_active_tree(&mut self) {
-        match self.tree_kind {
-            ActiveTreeStrategy::Live => {}
-            ActiveTreeStrategy::Active => self.sync_active_tree_replace(),
-            ActiveTreeStrategy::ActiveFullRebuild => self.rebuild_active_tree(),
-        }
-    }
-
     /// Compute and cache the active/idle cutoff (one sort). Call before parallel scoring.
-    ///
-    /// When an active tree is maintained, marks it dirty if membership drifted after count
-    /// updates, then syncs via [`Self::tree_kind`] if dirty.
-    pub fn ensure_active_threshold(&mut self) {
-        if self.threshold_cache.is_none() {
-            self.threshold_cache = Some(self.compute_active_cutoff());
-        }
-        if self.tree_index(ActiveTreeStrategy::Active).is_none() {
-            return;
-        }
-        let dirty = self
-            .tree_index(ActiveTreeStrategy::Active)
-            .map(|a| a.dirty)
-            .unwrap_or(false);
-        if !dirty && self.active_membership_mismatch() {
-            self.mark_active_tree_dirty();
-        }
-        let needs_sync = self
-            .tree_index(ActiveTreeStrategy::Active)
-            .map(|a| a.dirty)
-            .unwrap_or(false);
-        if needs_sync {
-            self.sync_active_tree();
+    pub fn fit(&mut self) {
+        if self.active_cutoff.is_none() {
+            self.active_cutoff = Some(self.compute_active_cutoff());
         }
     }
 
     fn active_cutoff(&self) -> ActiveCutoff {
-        match self.threshold_cache {
+        match self.active_cutoff {
             Some(c) => c,
             None => self.compute_active_cutoff(),
         }
@@ -455,11 +269,12 @@ impl SdoModel {
         match self.active_cutoff() {
             ActiveCutoff::AllActive => true,
             ActiveCutoff::FirstIdle {
-                obs: threshold,
-                count: tcount,
+                obs: threshold_obs,
+                count: threshold_count,
+                ref_time: _,
             } => {
                 let count = self.count(obs).unwrap_or(0.0);
-                observer_gt(count, obs, tcount, threshold)
+                observer_gt(count, obs, threshold_count, threshold_obs)
             }
         }
     }
@@ -470,32 +285,10 @@ impl SdoModel {
         for node in self.live.tree.iter() {
             assert!(self.live.observer_by_entry.contains_key(&node.id));
         }
-        if let Some(active) = self.tree_index(ActiveTreeStrategy::Active) {
-            if !active.dirty {
-                assert_eq!(active.tree.size(), active.entry_by_observer.len());
-                assert_eq!(active.tree.size(), active.observer_by_entry.len());
-                for (&obs, &entry) in &active.entry_by_observer {
-                    assert_eq!(active.observer_by_entry.get(&entry), Some(&obs));
-                    assert!(self.is_active(obs));
-                }
-                assert!(!self.active_membership_mismatch());
-            }
-        }
     }
 
     #[cfg(test)]
     pub(crate) fn threshold_cache_is_some(&self) -> bool {
-        self.threshold_cache.is_some()
-    }
-
-    #[cfg(test)]
-    pub(crate) fn active_tree_is_dirty(&self) -> Option<bool> {
-        self.tree_index(ActiveTreeStrategy::Active).map(|a| a.dirty)
-    }
-
-    #[cfg(test)]
-    pub(crate) fn active_tree_contains(&self, obs: ObserverIndex) -> Option<bool> {
-        self.tree_index(ActiveTreeStrategy::Active)
-            .map(|a| a.contains(obs))
+        self.active_cutoff.is_some()
     }
 }

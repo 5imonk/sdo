@@ -3,60 +3,25 @@ use std::sync::Arc;
 
 use mtree::distance::EuclideanDistance;
 use mtree::node::ObjectNode;
-use mtree::{DuplicateKey, EntryId, MTree, Point};
+use mtree::{DuplicateKey, EntryId, KnnConfig, MTree, Point};
 
 /// Stabile Observer-Identität (monoton vergeben, nie wiederverwendet).
 pub type ObserverIndex = usize;
 
-/// Which observer tree(s) [`crate::model::SdoModel`] maintains, and how to sync the active one.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
-pub enum ActiveTreeStrategy {
-    /// Only the live observer M-Tree.
-    #[default]
-    Live,
-    /// Maintain an active M-Tree; sync via insert/remove deltas.
-    Active,
-    /// Maintain an active M-Tree; sync via clear + full re-insert.
-    ActiveFullRebuild,
-}
-
-impl ActiveTreeStrategy {
-    /// Whether a second M-Tree of SDO-active observers is maintained.
-    pub fn maintains_active_tree(self) -> bool {
-        match self {
-            Self::Live => false,
-            Self::Active | Self::ActiveFullRebuild => true,
-        }
-    }
-}
-
-/// M-Tree plus ObserverIndex ↔ EntryId maps (shared by live and active indexes).
+/// M-Tree plus ObserverIndex ↔ EntryId maps.
 pub(crate) struct TreeIndex {
     pub(crate) tree: MTree<Point, f64>,
     pub(crate) entry_by_observer: HashMap<ObserverIndex, EntryId>,
     pub(crate) observer_by_entry: HashMap<EntryId, ObserverIndex>,
-    /// Only meaningful for the active tree; live stays `false`.
-    pub(crate) dirty: bool,
 }
 
 impl TreeIndex {
-    pub(crate) fn new(dirty: bool) -> Self {
+    pub(crate) fn new() -> Self {
         Self {
             tree: MTree::with_distance(EuclideanDistance),
             entry_by_observer: HashMap::new(),
             observer_by_entry: HashMap::new(),
-            dirty,
         }
-    }
-
-    pub(crate) fn clear(&mut self) {
-        self.tree.clear();
-        self.entry_by_observer.clear();
-        self.observer_by_entry.clear();
-    }
-
-    pub(crate) fn size(&self) -> usize {
-        self.tree.size()
     }
 
     pub(crate) fn contains(&self, obs: ObserverIndex) -> bool {
@@ -125,7 +90,33 @@ impl TreeIndex {
         let needle = Point(point.to_vec());
         let k_neighbors = k_neighbors.min(self.tree.size());
         self.tree
-            .knn_search(&needle, k_neighbors)
+            .knn_search(&needle, k_neighbors, ())
+            .into_iter()
+            .filter_map(|(node, d)| {
+                let obs = self.observer_by_entry.get(&node.id).copied()?;
+                Some((obs, d))
+            })
+            .collect()
+    }
+
+    /// k-NN that continues until `k_neighbors` hits pass `is_active`.
+    pub(crate) fn knn_filtered(
+        &self,
+        point: &[f64],
+        k_neighbors: usize,
+        is_active: impl Fn(EntryId, &f64) -> bool,
+    ) -> Vec<(ObserverIndex, f64)> {
+        if self.tree.size() == 0 || k_neighbors == 0 {
+            return Vec::new();
+        }
+        let needle = Point(point.to_vec());
+        let k_neighbors = k_neighbors.min(self.tree.size());
+        self.tree
+            .knn_search(
+                &needle,
+                k_neighbors,
+                KnnConfig::new().with_active(is_active),
+            )
             .into_iter()
             .filter_map(|(node, d)| {
                 let obs = self.observer_by_entry.get(&node.id).copied()?;
