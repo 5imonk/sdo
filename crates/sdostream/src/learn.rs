@@ -1,12 +1,11 @@
-use std::time::Instant;
-
 use rand_chacha::ChaCha8Rng;
 
 use crate::batch::StepOutcome;
 use crate::config::SdoStreamConfig;
 use crate::model::SdoStreamModel;
-use crate::pipeline::{process_chunk, process_point, query_chunk, PhaseTimings, StreamSession};
+use crate::pipeline::{process, process_point, PhaseTimings, StreamSession};
 
+/// Learn one point (fit + predict), advancing the session.
 pub fn learn_point(
     model: &mut SdoStreamModel,
     config: &SdoStreamConfig,
@@ -20,30 +19,31 @@ pub fn learn_point(
     StepOutcome { score, sampled }
 }
 
+/// Learn a row-major batch in chunks of `chunk_size`.
 pub fn learn_chunk(
     model: &mut SdoStreamModel,
     config: &SdoStreamConfig,
-    data: &[f64],
+    points: &[f64],
     n_rows: usize,
     n_cols: usize,
-    ts_data: &[f64],
+    timestamps: &[f64],
     chunk_size: usize,
     rng: &mut ChaCha8Rng,
     session: &mut StreamSession,
 ) -> Vec<StepOutcome> {
-    learn_chunk_timed(
-        model, config, data, n_rows, n_cols, ts_data, chunk_size, rng, session, None,
+    learn(
+        model, config, points, n_rows, n_cols, timestamps, chunk_size, rng, session, None,
     )
 }
 
 /// Like [`learn_chunk`], optionally accumulating wall-clock phase timings.
-pub(crate) fn learn_chunk_timed(
+pub(crate) fn learn(
     model: &mut SdoStreamModel,
     config: &SdoStreamConfig,
-    data: &[f64],
+    points: &[f64],
     n_rows: usize,
     n_cols: usize,
-    ts_data: &[f64],
+    timestamps: &[f64],
     chunk_size: usize,
     rng: &mut ChaCha8Rng,
     session: &mut StreamSession,
@@ -65,31 +65,20 @@ pub(crate) fn learn_chunk_timed(
             break;
         }
 
-        let t_query = timings.is_some().then(Instant::now);
-        let queries = query_chunk(model, config, data, n_cols, &indices);
-        if let (Some(t), Some(t0)) = (timings.as_deref_mut(), t_query) {
-            t.query += t0.elapsed();
-        }
-
-        let t_rest = timings.is_some().then(Instant::now);
-        let points: Vec<&[f64]> = indices
+        let rows: Vec<&[f64]> = indices
             .iter()
             .map(|&i| {
                 let start = i * n_cols;
-                &data[start..start + n_cols]
+                &points[start..start + n_cols]
             })
             .collect();
-        let timestamps: Vec<f64> = indices.iter().map(|&i| ts_data[i]).collect();
-        if let (Some(t), Some(t0)) = (timings.as_deref_mut(), t_rest) {
-            t.rest += t0.elapsed();
-        }
+        let ts: Vec<f64> = indices.iter().map(|&i| timestamps[i]).collect();
 
-        let batch = process_chunk(
+        let batch = process(
             model,
             config,
-            &points,
-            &timestamps,
-            Some(queries),
+            &rows,
+            &ts,
             false,
             rng,
             session.last_batch_end_time,
@@ -104,7 +93,7 @@ pub(crate) fn learn_chunk_timed(
         }
 
         if let Some(&last_i) = indices.last() {
-            session.advance(ts_data[last_i], indices.len());
+            session.advance(timestamps[last_i], indices.len());
         }
 
         row = chunk_end;
@@ -178,6 +167,7 @@ mod phase_profile {
                 parts[0].0
             }
         )
+        .to_string()
     }
 
     /// Profiles Query vs Fit vs Sort for learn_parallel (same params as Criterion bench).
@@ -188,7 +178,7 @@ mod phase_profile {
         let repeats = 3usize;
         let mut report = String::from(
             "# learn_parallel phase profile\n\
-             # Method: Instant wall-clock around query_chunk / observers_worst_first / update_observations\n\
+             # Method: Instant wall-clock around process phases (query / sort / fit / rest)\n\
              # (cargo flamegraph blocked: kernel.perf_event_paranoid=4, no passwordless sudo)\n\n",
         );
 

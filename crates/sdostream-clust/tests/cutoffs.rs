@@ -1,7 +1,5 @@
 use approx::assert_abs_diff_eq;
-use sdostream::{
-    ActiveTreeStrategy, InitialCounts, InitialModelSpec, InitialPoints, ObserverIndex,
-};
+use sdostream::{InitialCounts, InitialModelSpec, InitialPoints, ObserverIndex};
 
 use sdostream_clust::{SdoStreamClust, SdoStreamClustConfig};
 
@@ -14,14 +12,13 @@ fn fixed_initial() -> InitialModelSpec {
     }
 }
 
-fn config_with(kind: ActiveTreeStrategy) -> SdoStreamClustConfig {
-    SdoStreamClustConfig::new(5, 3, 0.4, 0, 10.0, 1, 2, 0.6)
-        .with_initial(fixed_initial())
-        .with_tree_kind(kind)
+fn config() -> SdoStreamClustConfig {
+    SdoStreamClustConfig::new(5, 3, 0.4, 0, 10.0, 1, 2, 0.6).with_initial(fixed_initial())
 }
 
 fn active_sorted(clust: &mut SdoStreamClust) -> Vec<ObserverIndex> {
-    clust.model_mut().stream_mut().ensure_active_threshold();
+    let t0 = clust.config().stream().initial.t0;
+    clust.model_mut().stream_mut().fit(t0);
     let mut actives = clust.model().stream().active_observer_indices();
     actives.sort_unstable();
     actives
@@ -37,7 +34,7 @@ fn rejects_invalid_chi_zeta() {
 
 #[test]
 fn final_cutoff_matches_zeta_mix() {
-    let mut clust = SdoStreamClust::new(config_with(ActiveTreeStrategy::Active)).unwrap();
+    let mut clust = SdoStreamClust::new(config()).unwrap();
     let actives = active_sorted(&mut clust);
     assert!(!actives.is_empty());
     let obs = actives[0];
@@ -50,7 +47,7 @@ fn final_cutoff_matches_zeta_mix() {
 
 #[test]
 fn global_is_median_of_active_locals() {
-    let mut clust = SdoStreamClust::new(config_with(ActiveTreeStrategy::Live)).unwrap();
+    let mut clust = SdoStreamClust::new(config()).unwrap();
     let actives = active_sorted(&mut clust);
     let mut locals: Vec<f64> = actives
         .iter()
@@ -68,8 +65,9 @@ fn global_is_median_of_active_locals() {
 
 #[test]
 fn idle_observer_has_no_local_cutoff() {
-    let mut clust = SdoStreamClust::new(config_with(ActiveTreeStrategy::Active)).unwrap();
-    clust.model_mut().stream_mut().ensure_active_threshold();
+    let mut clust = SdoStreamClust::new(config()).unwrap();
+    let t0 = clust.config().stream().initial.t0;
+    clust.model_mut().stream_mut().fit(t0);
     let idle = clust
         .model()
         .stream()
@@ -83,7 +81,7 @@ fn idle_observer_has_no_local_cutoff() {
 
 #[test]
 fn local_cutoff_is_lazy_cached() {
-    let mut clust = SdoStreamClust::new(config_with(ActiveTreeStrategy::Active)).unwrap();
+    let mut clust = SdoStreamClust::new(config()).unwrap();
     let actives = active_sorted(&mut clust);
     let obs = actives[0];
     let epoch0 = clust.model().stream().active_epoch();
@@ -96,7 +94,7 @@ fn local_cutoff_is_lazy_cached() {
 
 #[test]
 fn set_count_dirties_cutoffs_via_epoch() {
-    let mut clust = SdoStreamClust::new(config_with(ActiveTreeStrategy::Active)).unwrap();
+    let mut clust = SdoStreamClust::new(config()).unwrap();
     let actives = active_sorted(&mut clust);
     let obs = actives[0];
     let before = clust.local_cutoff(obs).unwrap();
@@ -121,49 +119,7 @@ fn set_count_dirties_cutoffs_via_epoch() {
 }
 
 #[test]
-fn cutoff_parity_across_tree_strategies() {
-    let kinds = [
-        ActiveTreeStrategy::Live,
-        ActiveTreeStrategy::Active,
-        ActiveTreeStrategy::ActiveFullRebuild,
-    ];
-    let mut globals = Vec::new();
-    let mut locals_per_kind = Vec::new();
-
-    for &kind in &kinds {
-        let mut clust = SdoStreamClust::new(config_with(kind)).unwrap();
-        let actives = active_sorted(&mut clust);
-        let locals: Vec<(ObserverIndex, f64)> = actives
-            .iter()
-            .map(|&obs| (obs, clust.local_cutoff(obs).unwrap()))
-            .collect();
-        let global = clust.global_cutoff();
-        globals.push(global);
-        locals_per_kind.push(locals);
-    }
-
-    for i in 1..kinds.len() {
-        assert_abs_diff_eq!(globals[0], globals[i], epsilon = 1e-12);
-        assert_eq!(locals_per_kind[0].len(), locals_per_kind[i].len());
-        for ((o0, l0), (o1, l1)) in locals_per_kind[0]
-            .iter()
-            .zip(locals_per_kind[i].iter())
-        {
-            assert_eq!(o0, o1);
-            assert_abs_diff_eq!(l0, l1, epsilon = 1e-12);
-        }
-    }
-}
-
-#[test]
-fn all_three_strategies_construct() {
-    for kind in [
-        ActiveTreeStrategy::Live,
-        ActiveTreeStrategy::Active,
-        ActiveTreeStrategy::ActiveFullRebuild,
-    ] {
-        let clust = SdoStreamClust::new(config_with(kind)).unwrap();
-        assert_eq!(clust.config().tree_kind(), kind);
-        assert_eq!(clust.observer_count(), 5);
-    }
+fn constructs_with_fixed_initial() {
+    let clust = SdoStreamClust::new(config()).unwrap();
+    assert_eq!(clust.observer_count(), 5);
 }

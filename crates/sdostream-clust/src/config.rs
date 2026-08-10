@@ -1,4 +1,4 @@
-use sdostream::{ActiveTreeStrategy, SdoStreamConfig};
+use sdostream::SdoStreamConfig;
 
 use crate::error::{Result, SdoStreamClustError};
 
@@ -40,11 +40,6 @@ impl SdoStreamClustConfig {
         self
     }
 
-    pub fn with_tree_kind(mut self, kind: ActiveTreeStrategy) -> Self {
-        self.stream = self.stream.with_tree_kind(kind);
-        self
-    }
-
     pub fn with_batch_mode(mut self, mode: sdostream::StreamBatchMode) -> Self {
         self.stream = self.stream.with_batch_mode(mode);
         self
@@ -60,11 +55,6 @@ impl SdoStreamClustConfig {
         self
     }
 
-    pub fn with_maintain_active_tree(mut self, maintain: bool) -> Self {
-        self.stream = self.stream.with_maintain_active_tree(maintain);
-        self
-    }
-
     pub fn chi(&self) -> usize {
         self.chi
     }
@@ -75,10 +65,6 @@ impl SdoStreamClustConfig {
 
     pub fn stream(&self) -> &SdoStreamConfig {
         &self.stream
-    }
-
-    pub fn tree_kind(&self) -> ActiveTreeStrategy {
-        self.stream.tree_kind()
     }
 
     pub fn validate(&self) -> Result<()> {

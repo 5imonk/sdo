@@ -14,7 +14,7 @@ mod stream;
 pub use config::SdoStreamClustConfig;
 pub use error::{Result, SdoStreamClustError};
 pub use model::SdoStreamClustModel;
-pub use sdo::{ActiveTreeStrategy, ObserverIndex};
+pub use sdo::ObserverIndex;
 pub use sdostream::{
     InitialCounts, InitialModelSpec, InitialPoints, SdoStreamConfig, StepOutcome, StreamBatchMode,
 };

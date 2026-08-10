@@ -2,7 +2,7 @@ use criterion::{black_box, BenchmarkId, Criterion, Throughput};
 use rand::Rng;
 use rand_chacha::rand_core::SeedableRng;
 use rand_chacha::ChaCha8Rng;
-use sdostream::{ActiveTreeStrategy, SdoStream, SdoStreamConfig, StreamBatchMode};
+use sdostream::{SdoStream, SdoStreamConfig, StreamBatchMode};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -77,16 +77,11 @@ fn bench_chunk_size_sweep(c: &mut Criterion) {
     group.finish();
 }
 
-/// Cross `ActiveTreeStrategy` × `k` × `dim` × `chunk_size` for parallel-learn throughput.
-fn bench_chunk_tree_sweep(c: &mut Criterion) {
+/// Cross `k` × `dim` × `chunk_size` for parallel-learn throughput.
+fn bench_chunk_size_matrix(c: &mut Criterion) {
     let n = 10_000usize;
     let dims = [8usize, 128];
     let ks = [50usize, 200, 500];
-    let strategies = [
-        ("live", ActiveTreeStrategy::Live),
-        ("active", ActiveTreeStrategy::Active),
-        ("active_full_rebuild", ActiveTreeStrategy::ActiveFullRebuild),
-    ];
     let chunk_sizes = [1usize, 8, 32, 128, 512, 2048, 8192];
 
     let mut group = c.benchmark_group("learn_chunk_tree");
@@ -100,23 +95,20 @@ fn bench_chunk_tree_sweep(c: &mut Criterion) {
         let data: Vec<f64> = (0..n * dim).map(|_| rng.gen::<f64>()).collect();
 
         for &k in &ks {
-            for &(label, tree_kind) in &strategies {
-                for &chunk_size in &chunk_sizes {
-                    let id = format!("{label}_k{k}_d{dim}");
-                    group.bench_with_input(
-                        BenchmarkId::new(id, chunk_size),
-                        &chunk_size,
-                        |b, &chunk_size| {
-                            let config = SdoStreamConfig::new(k, 5, 0.1, 42, 10_000.0, dim)
-                                .with_batch_mode(StreamBatchMode::Parallel { chunk_size })
-                                .with_tree_kind(tree_kind);
-                            b.iter(|| {
-                                let mut stream = SdoStream::new(config.clone()).unwrap();
-                                black_box(stream.learn(&data, n, None).unwrap());
-                            });
-                        },
-                    );
-                }
+            for &chunk_size in &chunk_sizes {
+                let id = format!("k{k}_d{dim}");
+                group.bench_with_input(
+                    BenchmarkId::new(id, chunk_size),
+                    &chunk_size,
+                    |b, &chunk_size| {
+                        let config = SdoStreamConfig::new(k, 5, 0.1, 42, 10_000.0, dim)
+                            .with_batch_mode(StreamBatchMode::Parallel { chunk_size });
+                        b.iter(|| {
+                            let mut stream = SdoStream::new(config.clone()).unwrap();
+                            black_box(stream.learn(&data, n, None).unwrap());
+                        });
+                    },
+                );
             }
         }
     }
@@ -125,7 +117,7 @@ fn bench_chunk_tree_sweep(c: &mut Criterion) {
 
 fn benches(c: &mut Criterion) {
     bench_chunk_size_sweep(c);
-    bench_chunk_tree_sweep(c);
+    bench_chunk_size_matrix(c);
     bench_fit_predict(c);
     bench_learn_mode(c, "learn_incremental", StreamBatchMode::Incremental);
     bench_learn_mode(

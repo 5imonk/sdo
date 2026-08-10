@@ -31,8 +31,9 @@ impl CutoffCache {
         model: &mut SdoStreamModel,
         obs: ObserverIndex,
         chi: usize,
+        now: f64,
     ) -> Option<f64> {
-        model.ensure_active_threshold();
+        model.fit(now);
         self.ensure_epoch(model);
         if !model.is_active(obs) {
             return None;
@@ -48,8 +49,13 @@ impl CutoffCache {
     }
 
     /// Median of local cutoffs over all currently active observers.
-    pub(crate) fn global_cutoff(&mut self, model: &mut SdoStreamModel, chi: usize) -> f64 {
-        model.ensure_active_threshold();
+    pub(crate) fn global_cutoff(
+        &mut self,
+        model: &mut SdoStreamModel,
+        chi: usize,
+        now: f64,
+    ) -> f64 {
+        model.fit(now);
         self.ensure_epoch(model);
         if let Some(g) = self.global {
             return g;
@@ -78,9 +84,10 @@ impl CutoffCache {
         obs: ObserverIndex,
         chi: usize,
         zeta: f64,
+        now: f64,
     ) -> Option<f64> {
-        let local = self.local_cutoff(model, obs, chi)?;
-        let global = self.global_cutoff(model, chi);
+        let local = self.local_cutoff(model, obs, chi, now)?;
+        let global = self.global_cutoff(model, chi, now);
         Some(zeta * local + (1.0 - zeta) * global)
     }
 }

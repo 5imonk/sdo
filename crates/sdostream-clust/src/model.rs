@@ -42,18 +42,19 @@ impl SdoStreamClustModel {
     }
 
     /// Local cutoff for an active observer (`None` if idle / missing).
-    pub fn local_cutoff(&mut self, obs: ObserverIndex) -> Option<f64> {
-        self.cutoffs.local_cutoff(&mut self.stream, obs, self.chi)
+    pub fn local_cutoff(&mut self, obs: ObserverIndex, now: f64) -> Option<f64> {
+        self.cutoffs
+            .local_cutoff(&mut self.stream, obs, self.chi, now)
     }
 
     /// Global cutoff: median of local cutoffs of all active observers.
-    pub fn global_cutoff(&mut self) -> f64 {
-        self.cutoffs.global_cutoff(&mut self.stream, self.chi)
+    pub fn global_cutoff(&mut self, now: f64) -> f64 {
+        self.cutoffs.global_cutoff(&mut self.stream, self.chi, now)
     }
 
     /// Weighted cutoff: `ζ · local + (1 − ζ) · global`.
-    pub fn final_cutoff(&mut self, obs: ObserverIndex) -> Option<f64> {
+    pub fn final_cutoff(&mut self, obs: ObserverIndex, now: f64) -> Option<f64> {
         self.cutoffs
-            .final_cutoff(&mut self.stream, obs, self.chi, self.zeta)
+            .final_cutoff(&mut self.stream, obs, self.chi, self.zeta, now)
     }
 }

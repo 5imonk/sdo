@@ -26,11 +26,9 @@ pub use learn::{learn_chunk, learn_point};
 pub use model::SdoStreamModel;
 pub use pipeline::{process_point, PhaseTimings, StreamSession};
 pub use sdo::{
-    observer_ge, observer_gt, ActiveTreeStrategy, EntryId, ObserverHandle, ObserverIndex,
-    SdoConfig, SdoError,
+    observer_ge, observer_gt, EntryId, ObserverHandle, ObserverIndex, SdoConfig, SdoError,
 };
 pub use search::{
-    active_fraction, candidate_k, candidate_k_from, median_active_count, predict_score_chunk,
-    score_point,
+    active_fraction, median_active_count, oversampling_x, query_and_score, score_chunk,
 };
 pub use stream::SdoStream;

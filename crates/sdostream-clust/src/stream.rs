@@ -1,7 +1,7 @@
 use rand_chacha::rand_core::SeedableRng;
 use rand_chacha::ChaCha8Rng;
 use sdostream::{
-    learn_chunk, learn_point, predict_score_chunk, process_point, score_point, ObserverIndex,
+    learn_chunk, learn_point, process_point, query_and_score, score_chunk, ObserverIndex,
     StepOutcome, StreamBatchMode, StreamSession,
 };
 
@@ -169,12 +169,8 @@ impl SdoStreamClust {
 
     pub fn predict(&mut self, point: &[f64]) -> Result<f64> {
         self.validate_point(point)?;
-        self.model.stream.ensure_active_threshold();
-        Ok(score_point(
-            &self.model.stream,
-            &self.config.stream,
-            point,
-        ))
+        self.model.stream.fit(self.session.last_batch_end_time);
+        Ok(query_and_score(&self.model.stream, point))
     }
 
     pub fn score(&mut self, data: &[f64], n_rows: usize) -> Result<Vec<f64>> {
@@ -200,24 +196,26 @@ impl SdoStreamClust {
                 },
             ));
         }
-        Ok(predict_score_chunk(
+        Ok(score_chunk(
             &mut self.model.stream,
-            &self.config.stream,
             data,
             n_rows,
             n_cols,
+            self.session.last_batch_end_time,
         ))
     }
 
     pub fn local_cutoff(&mut self, obs: ObserverIndex) -> Option<f64> {
-        self.model.local_cutoff(obs)
+        self.model
+            .local_cutoff(obs, self.session.last_batch_end_time)
     }
 
     pub fn global_cutoff(&mut self) -> f64 {
-        self.model.global_cutoff()
+        self.model.global_cutoff(self.session.last_batch_end_time)
     }
 
     pub fn final_cutoff(&mut self, obs: ObserverIndex) -> Option<f64> {
-        self.model.final_cutoff(obs)
+        self.model
+            .final_cutoff(obs, self.session.last_batch_end_time)
     }
 }
