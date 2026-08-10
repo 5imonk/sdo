@@ -180,7 +180,7 @@ impl SdoStreamModel {
     }
 
     /// Warm the faded active/idle cutoff cache (one sort at `now`). Call before parallel predict/query.
-    pub fn ensure_active_threshold_at(&mut self, now: f64) {
+    pub fn fit(&mut self, now: f64) {
         self.active_as_of = now;
         if self.active_cutoff.is_none() {
             self.active_cutoff = Some(self.compute_active_cutoff_at(now));
@@ -399,11 +399,8 @@ mod tests {
             "precondition: raw A > raw B"
         );
 
-        model.ensure_active_threshold_at(now);
-        assert!(
-            model.is_active(b),
-            "higher faded count must be active"
-        );
+        model.fit(now);
+        assert!(model.is_active(b), "higher faded count must be active");
         assert!(
             !model.is_active(a),
             "lower faded count must be idle despite higher raw count"

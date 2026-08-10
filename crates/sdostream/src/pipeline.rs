@@ -213,7 +213,7 @@ fn phase_predict(
             .collect();
     }
 
-    model.ensure_active_threshold_at(chunk_end_time);
+    model.fit(chunk_end_time);
     points
         .par_iter()
         .zip(nearest.par_iter())
@@ -242,7 +242,7 @@ pub(crate) fn process_chunk(
     }
 
     // Warm faded active cutoff before parallel query (cache may be dirty after prior fit/replace).
-    model.ensure_active_threshold_at(last_batch_end_time);
+    model.fit(last_batch_end_time);
     let mut nearest = phase_query(model, points, fit_only, &mut timings);
 
     let mut sampled_flags = phase_sample_mask(
@@ -424,7 +424,7 @@ mod tests {
         let config = SdoStreamConfig::new(5, 3, 0.4, 0, 10.0, 1).with_initial(initial);
         let mut rng = ChaCha8Rng::seed_from_u64(0);
         let mut model = SdoStreamModel::from_initial(&config, &mut rng).unwrap();
-        model.ensure_active_threshold_at(0.0);
+        model.fit(0.0);
 
         let point = [0.25];
         let expected = score_point(&model, &point);

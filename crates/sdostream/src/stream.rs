@@ -239,8 +239,7 @@ impl SdoStream {
     /// Read-only outlier score for a single point (no model update).
     pub fn predict(&mut self, point: &[f64]) -> Result<f64> {
         self.validate_point(point)?;
-        self.model
-            .ensure_active_threshold_at(self.session.last_batch_end_time);
+        self.model.fit(self.session.last_batch_end_time);
         Ok(score_point(&self.model, point))
     }
 
