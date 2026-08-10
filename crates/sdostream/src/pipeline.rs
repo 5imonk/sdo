@@ -106,8 +106,8 @@ pub(crate) fn sample_and_replace(
 fn phase_query(
     model: &SdoStreamModel,
     points: &[&[f64]],
-    timings: &mut Option<&mut PhaseTimings>,
     fit_only: bool,
+    timings: &mut Option<&mut PhaseTimings>,
 ) -> Vec<Vec<(ObserverIndex, f64)>> {
     timed(timings, TimingBucket::Query, || {
         points
@@ -118,7 +118,6 @@ fn phase_query(
 }
 
 fn phase_sample_mask(
-    n: usize,
     config: &SdoStreamConfig,
     timestamps: &[f64],
     last_batch_end_time: f64,
@@ -126,6 +125,7 @@ fn phase_sample_mask(
     rng: &mut ChaCha8Rng,
     timings: &mut Option<&mut PhaseTimings>,
 ) -> Vec<bool> {
+    let n = timestamps.len();
     timed(timings, TimingBucket::Rest, || {
         let dt = batch_time(last_batch_end_time, timestamps[n - 1]);
         sample_mask(n, config.target_sampling_rate, dt, weights, rng)
@@ -242,14 +242,10 @@ pub(crate) fn process_chunk(
     }
 
     // Warm faded active cutoff before parallel query (cache may be dirty after prior fit/replace).
-    if !fit_only {
-        model.ensure_active_threshold_at(last_batch_end_time);
-    }
-
-    let mut nearest = phase_query(model, points, &mut timings, fit_only);
+    model.ensure_active_threshold_at(last_batch_end_time);
+    let mut nearest = phase_query(model, points, fit_only, &mut timings);
 
     let mut sampled_flags = phase_sample_mask(
-        n,
         config,
         timestamps,
         last_batch_end_time,
