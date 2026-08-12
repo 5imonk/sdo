@@ -18,7 +18,7 @@ fn config() -> SdoStreamClustConfig {
 
 fn active_sorted(clust: &mut SdoStreamClust) -> Vec<ObserverIndex> {
     let t0 = clust.config().stream().initial.t0;
-    clust.model_mut().stream_mut().fit(t0);
+    clust.model_mut().fit(t0);
     let mut actives = clust.model().stream().active_observer_indices();
     actives.sort_unstable();
     actives
@@ -67,7 +67,7 @@ fn global_is_median_of_active_locals() {
 fn idle_observer_has_no_local_cutoff() {
     let mut clust = SdoStreamClust::new(config()).unwrap();
     let t0 = clust.config().stream().initial.t0;
-    clust.model_mut().stream_mut().fit(t0);
+    clust.model_mut().fit(t0);
     let idle = clust
         .model()
         .stream()
@@ -77,10 +77,11 @@ fn idle_observer_has_no_local_cutoff() {
         .expect("idle observer");
     assert!(clust.local_cutoff(idle).is_none());
     assert!(clust.final_cutoff(idle).is_none());
+    assert!(clust.cluster_of(idle).is_none());
 }
 
 #[test]
-fn local_cutoff_is_lazy_cached() {
+fn local_cutoff_is_stable_after_fit() {
     let mut clust = SdoStreamClust::new(config()).unwrap();
     let actives = active_sorted(&mut clust);
     let obs = actives[0];
@@ -116,6 +117,18 @@ fn set_count_dirties_cutoffs_via_epoch() {
     let after = clust.local_cutoff(obs);
     assert!(after.is_some() || !clust.model().stream().is_active(obs));
     let _ = before;
+}
+
+#[test]
+fn fit_assigns_clusters_to_actives() {
+    let mut clust = SdoStreamClust::new(config()).unwrap();
+    let actives = active_sorted(&mut clust);
+    assert!(!clust.clusters().is_empty());
+    for &obs in &actives {
+        assert!(clust.cluster_of(obs).is_some());
+    }
+    let covered: usize = clust.clusters().iter().map(|c| c.len()).sum();
+    assert_eq!(covered, actives.len());
 }
 
 #[test]

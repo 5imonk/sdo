@@ -223,4 +223,14 @@ impl SdoStreamClust {
         self.model
             .final_cutoff(obs, self.session.last_batch_end_time)
     }
+
+    /// Observer connected components from the last cluster refresh.
+    pub fn clusters(&self) -> &[Vec<ObserverIndex>] {
+        self.model.clusters()
+    }
+
+    /// Cluster id of an observer after the last refresh, if assigned.
+    pub fn cluster_of(&self, obs: ObserverIndex) -> Option<i64> {
+        self.model.cluster_of(obs)
+    }
 }

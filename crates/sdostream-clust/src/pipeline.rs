@@ -1,7 +1,6 @@
 //! Batch pipeline wrapper around [`sdostream::process`]: same stream phases, plus cluster label.
 
 use rand_chacha::ChaCha8Rng;
-use sdo::ObserverIndex;
 
 use crate::batch::UNASSIGNED_LABEL;
 use crate::config::SdoStreamClustConfig;
@@ -9,22 +8,12 @@ use crate::model::SdoStreamClustModel;
 
 pub use sdostream::{PhaseTimings, StreamSession};
 
-/// Stub cluster assignment. Always [`UNASSIGNED_LABEL`] until graph/DFS clustering is added.
+/// Stub cluster assignment. Always [`UNASSIGNED_LABEL`] until point→cluster wiring is added.
 pub fn assign_cluster_label(_model: &SdoStreamClustModel, _point: &[f64], _now: f64) -> i64 {
     UNASSIGNED_LABEL
 }
 
-/// Query kNN for each point (same as [`sdostream::query`]).
-fn query(
-    model: &mut SdoStreamClustModel,
-    points: &[&[f64]],
-    fit_only: bool,
-    timings: &mut Option<&mut PhaseTimings>,
-) -> Vec<Vec<(ObserverIndex, f64)>> {
-    sdostream::query(&model.stream, points, fit_only, timings)
-}
-
-/// One batch of rows: SDOstream pipeline, then stub cluster labels.
+/// One batch of rows: SDOstream pipeline, refresh observer clusters, then stub labels.
 pub fn process(
     model: &mut SdoStreamClustModel,
     config: &SdoStreamClustConfig,
@@ -33,17 +22,13 @@ pub fn process(
     fit_only: bool,
     rng: &mut ChaCha8Rng,
     last_batch_end_time: f64,
-    mut timings: Option<&mut PhaseTimings>,
+    timings: Option<&mut PhaseTimings>,
 ) -> Vec<(f64, bool, i64)> {
     assert_eq!(points.len(), timestamps.len());
     let n = points.len();
     if n == 0 {
         return Vec::new();
     }
-
-    // Warm faded active cutoff before parallel query (cache may be dirty after prior fit/replace).
-    model.fit(last_batch_end_time);
-    let mut nearest = query(model, points, fit_only, &mut timings);
 
     let outcomes = sdostream::process(
         &mut model.stream,
@@ -55,6 +40,13 @@ pub fn process(
         last_batch_end_time,
         timings,
     );
+
+    let batch_end = timestamps
+        .iter()
+        .copied()
+        .fold(f64::NEG_INFINITY, f64::max);
+    model.fit(batch_end);
+
     outcomes
         .into_iter()
         .zip(points.iter().zip(timestamps.iter()))

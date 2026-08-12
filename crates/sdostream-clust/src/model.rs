@@ -5,7 +5,7 @@ use crate::config::SdoStreamClustConfig;
 use crate::cutoff::CutoffCache;
 use crate::error::Result;
 
-/// Clustering stream model: [`SdoStreamModel`] plus lazy distance cutoffs.
+/// Clustering stream model: [`SdoStreamModel`] plus distance cutoffs and observer clusters.
 pub struct SdoStreamClustModel {
     pub(crate) stream: SdoStreamModel,
     cutoffs: CutoffCache,
@@ -41,24 +41,38 @@ impl SdoStreamClustModel {
         self.zeta
     }
 
+    /// Warm active cutoff, then refresh nearest/locals and DFS observer clusters.
     pub fn fit(&mut self, last_batch_end_time: f64) {
         self.stream.fit(last_batch_end_time);
+        self.cutoffs
+            .refresh_clusters(&mut self.stream, self.chi, self.zeta, last_batch_end_time);
     }
 
     /// Local cutoff for an active observer (`None` if idle / missing).
     pub fn local_cutoff(&mut self, obs: ObserverIndex, now: f64) -> Option<f64> {
         self.cutoffs
-            .local_cutoff(&mut self.stream, obs, self.chi, now)
+            .local_cutoff(&mut self.stream, obs, self.chi, self.zeta, now)
     }
 
-    /// Global cutoff: median of local cutoffs of all active observers.
+    /// Lagged global cutoff (median of locals from the last cluster refresh).
     pub fn global_cutoff(&mut self, now: f64) -> f64 {
-        self.cutoffs.global_cutoff(&mut self.stream, self.chi, now)
+        self.cutoffs
+            .global_cutoff(&mut self.stream, self.chi, self.zeta, now)
     }
 
     /// Weighted cutoff: `ζ · local + (1 − ζ) · global`.
     pub fn final_cutoff(&mut self, obs: ObserverIndex, now: f64) -> Option<f64> {
         self.cutoffs
             .final_cutoff(&mut self.stream, obs, self.chi, self.zeta, now)
+    }
+
+    /// Connected components among active observers from the last [`Self::fit`].
+    pub fn clusters(&self) -> &[Vec<ObserverIndex>] {
+        self.cutoffs.clusters()
+    }
+
+    /// Cluster id of an active observer after the last [`Self::fit`], if assigned.
+    pub fn cluster_of(&self, obs: ObserverIndex) -> Option<i64> {
+        self.cutoffs.cluster_of(obs)
     }
 }

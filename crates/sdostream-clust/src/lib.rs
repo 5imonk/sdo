@@ -1,10 +1,9 @@
 //! SDOstream-clust — streaming clustering helpers on Sparse Data Observers.
 //!
-//! This crate currently provides **lazy distance cutoffs** (`chi` / `zeta`) used later for
-//! observer-graph edges, plus a stream pipeline that returns stub cluster labels.
-//! Full graph/DFS clustering is out of scope here.
+//! Distance cutoffs (`chi` / `zeta`), chi-nearest among active observers, and DFS connected
+//! components over the observer graph. Point→cluster labels in the stream pipeline are still stub.
 //!
-//! Reference: dSalmon `SDOcluststream.h` (`updateH_single` / `updateH_all` / `hasEdge`).
+//! Reference: dSalmon `SDOcluststream.h` (`updateH_single` / `updateH_all` / `hasEdge` / `DFS`).
 
 mod batch;
 mod config;
