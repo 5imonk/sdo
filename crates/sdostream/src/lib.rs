@@ -24,6 +24,7 @@ pub use error::{Result, SdoStreamError};
 pub use init::{InitialCounts, InitialModelSpec, InitialPoints};
 pub use learn::{learn, learn_point};
 pub use model::SdoStreamModel;
+pub use observer::batch_age;
 pub use pipeline::{process, process_point, query, PhaseTimings, StreamSession};
 pub use sdo::{
     observer_ge, observer_gt, EntryId, ObserverHandle, ObserverIndex, SdoConfig, SdoError,

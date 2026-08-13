@@ -18,7 +18,7 @@ fn config() -> SdoStreamClustConfig {
 
 fn active_sorted(clust: &mut SdoStreamClust) -> Vec<ObserverIndex> {
     let t0 = clust.config().stream().initial.t0;
-    clust.model_mut().fit(t0);
+    clust.model_mut().fit(t0, &[]);
     let mut actives = clust.model().stream().active_observer_indices();
     actives.sort_unstable();
     actives
@@ -67,7 +67,7 @@ fn global_is_median_of_active_locals() {
 fn idle_observer_has_no_local_cutoff() {
     let mut clust = SdoStreamClust::new(config()).unwrap();
     let t0 = clust.config().stream().initial.t0;
-    clust.model_mut().fit(t0);
+    clust.model_mut().fit(t0, &[]);
     let idle = clust
         .model()
         .stream()
@@ -120,12 +120,14 @@ fn set_count_dirties_cutoffs_via_epoch() {
 }
 
 #[test]
-fn fit_assigns_clusters_to_actives() {
+fn fit_assigns_semantic_labels_to_actives() {
     let mut clust = SdoStreamClust::new(config()).unwrap();
     let actives = active_sorted(&mut clust);
     assert!(!clust.clusters().is_empty());
+    assert_eq!(clust.clusters().len(), clust.cluster_labels().len());
     for &obs in &actives {
-        assert!(clust.cluster_of(obs).is_some());
+        let label = clust.cluster_of(obs).expect("active labeled");
+        assert!(label >= 1);
     }
     let covered: usize = clust.clusters().iter().map(|c| c.len()).sum();
     assert_eq!(covered, actives.len());

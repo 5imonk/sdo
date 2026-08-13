@@ -10,7 +10,7 @@ struct ObserverCutoff {
     nearest: Vec<(ObserverIndex, f64)>,
 }
 
-/// Per-observer nearest/local cutoffs, lagged global median, and DFS clusters.
+/// Per-observer nearest/local cutoffs, lagged global median, and DFS components.
 #[derive(Debug, Clone)]
 pub(crate) struct CutoffCache {
     per_obs: HashMap<ObserverIndex, ObserverCutoff>,
@@ -18,7 +18,6 @@ pub(crate) struct CutoffCache {
     global: f64,
     global_ready: bool,
     seen_epoch: u64,
-    cluster_of: HashMap<ObserverIndex, i64>,
     clusters: Vec<Vec<ObserverIndex>>,
 }
 
@@ -29,7 +28,6 @@ impl Default for CutoffCache {
             global: 0.0,
             global_ready: false,
             seen_epoch: 0,
-            cluster_of: HashMap::new(),
             clusters: Vec::new(),
         }
     }
@@ -45,7 +43,6 @@ impl CutoffCache {
         let epoch = model.active_epoch();
         if epoch != self.seen_epoch {
             self.per_obs.clear();
-            self.cluster_of.clear();
             self.clusters.clear();
             self.seen_epoch = epoch;
         }
@@ -76,7 +73,6 @@ impl CutoffCache {
         model.fit(now);
         let epoch = model.active_epoch();
         self.per_obs.clear();
-        self.cluster_of.clear();
         self.clusters.clear();
         self.seen_epoch = epoch;
 
@@ -99,7 +95,6 @@ impl CutoffCache {
         let global_for_dfs = self.global;
 
         let mut processed = HashSet::new();
-        let mut next_id: i64 = 0;
         for &obs in &actives {
             if processed.contains(&obs) {
                 continue;
@@ -113,11 +108,7 @@ impl CutoffCache {
                 &mut component,
                 &mut processed,
             );
-            for &member in &component {
-                self.cluster_of.insert(member, next_id);
-            }
             self.clusters.push(component);
-            next_id += 1;
         }
 
         // Lag for the next refresh.
@@ -168,10 +159,6 @@ impl CutoffCache {
 
     pub(crate) fn clusters(&self) -> &[Vec<ObserverIndex>] {
         &self.clusters
-    }
-
-    pub(crate) fn cluster_of(&self, obs: ObserverIndex) -> Option<i64> {
-        self.cluster_of.get(&obs).copied()
     }
 
     /// Global value that will be used on the next DFS (after last refresh).
@@ -349,7 +336,16 @@ mod tests {
                     .unwrap_or(false)
             })
             .expect("observer at 1");
-        assert_ne!(cache.cluster_of(at0), cache.cluster_of(at1));
+        assert_ne!(
+            cache
+                .clusters()
+                .iter()
+                .position(|c| c.contains(&at0)),
+            cache
+                .clusters()
+                .iter()
+                .position(|c| c.contains(&at1))
+        );
         assert_eq!(cache.clusters().len(), 2);
     }
 

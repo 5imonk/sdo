@@ -45,7 +45,7 @@ pub fn process(
         .iter()
         .copied()
         .fold(f64::NEG_INFINITY, f64::max);
-    model.fit(batch_end);
+    model.fit(batch_end, timestamps);
 
     outcomes
         .into_iter()

@@ -229,7 +229,12 @@ impl SdoStreamClust {
         self.model.clusters()
     }
 
-    /// Cluster id of an observer after the last refresh, if assigned.
+    /// Semantic labels parallel to [`Self::clusters`].
+    pub fn cluster_labels(&self) -> &[i64] {
+        self.model.cluster_labels()
+    }
+
+    /// Semantic cluster label of an observer after the last refresh, if assigned.
     pub fn cluster_of(&self, obs: ObserverIndex) -> Option<i64> {
         self.model.cluster_of(obs)
     }
