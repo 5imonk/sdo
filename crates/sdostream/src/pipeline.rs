@@ -86,7 +86,8 @@ impl StreamSession {
 /// New observers are not pushed back onto `worst_q`, so they cannot be re-replaced in this chunk.
 /// Returns `None` when no replaceable observer remains in the queue (at most `k` replacements
 /// per chunk; large `chunk_size` × `target_sampling_rate` can request more).
-pub(crate) fn replace(
+#[doc(hidden)]
+pub fn replace(
     model: &mut SdoStreamModel,
     point: &[f64],
     now: f64,
@@ -121,7 +122,8 @@ pub fn query(
 }
 
 /// Sample/replace mask: `true` if row should be sampled/replaced.
-fn mask(
+#[doc(hidden)]
+pub fn mask(
     config: &SdoStreamConfig,
     timestamps: &[f64],
     last_batch_end_time: f64,
@@ -137,7 +139,8 @@ fn mask(
 }
 
 /// Up to `limit` live observers, worst-first (normalized by `obs_count/age`) at `now` (batch replace queue).
-fn queue(
+#[doc(hidden)]
+pub fn queue(
     model: &SdoStreamModel,
     chunk_end_time: f64,
     limit: usize,
@@ -149,7 +152,8 @@ fn queue(
 }
 
 /// sample/replace each row with the next worst observer from `queue`.
-fn sample(
+#[doc(hidden)]
+pub fn sample(
     model: &mut SdoStreamModel,
     points: &[&[f64]],
     timestamps: &[f64],
@@ -175,7 +179,8 @@ fn sample(
 }
 
 /// Repair each row's `nearest` (batch inserts, stale removal).
-fn update(
+#[doc(hidden)]
+pub fn update(
     nearest: &mut [Vec<(ObserverIndex, f64)>],
     model: &SdoStreamModel,
     points: &[&[f64]],
@@ -190,7 +195,8 @@ fn update(
 }
 
 /// Observe each row with the nearest neighbors.
-fn observe(
+#[doc(hidden)]
+pub fn observe(
     model: &mut SdoStreamModel,
     nearest: &[Vec<(ObserverIndex, f64)>],
     points: &[&[f64]],
@@ -208,7 +214,8 @@ fn observe(
 }
 
 /// Predict each row's score.
-fn predict(
+#[doc(hidden)]
+pub fn predict(
     model: &mut SdoStreamModel,
     points: &[&[f64]],
     nearest: &[Vec<(ObserverIndex, f64)>],
@@ -230,6 +237,20 @@ fn predict(
         .zip(sampled_flags.into_par_iter())
         .map(|((&point, nearest_row), sampled)| (score(nearest_row, model, point), sampled))
         .collect()
+}
+
+/// Run wall-clock timing into a [`PhaseTimings`] bucket (for external orchestrators).
+#[doc(hidden)]
+pub fn with_timing<T>(
+    timings: &mut Option<&mut PhaseTimings>,
+    rest: bool,
+    f: impl FnOnce() -> T,
+) -> T {
+    if rest {
+        timed(timings, TimingBucket::Rest, f)
+    } else {
+        f()
+    }
 }
 
 /// One batch of rows: query → sample/replace → repair → fit → predict → age.

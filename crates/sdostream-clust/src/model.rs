@@ -99,6 +99,44 @@ impl SdoStreamClustModel {
     pub fn cluster_of(&self, obs: ObserverIndex) -> Option<i64> {
         self.labels.cluster_of(obs)
     }
+
+    /// Label a point from repaired `nearest` (up to `x` actives); fallback kNN if short.
+    pub fn label_from_nearest(
+        &self,
+        point: &[f64],
+        nearest: &[(ObserverIndex, f64)],
+        skip: Option<ObserverIndex>,
+    ) -> i64 {
+        let x = self.stream.x();
+        let mut usable = 0usize;
+        for &(obs, _) in nearest {
+            if skip == Some(obs) {
+                continue;
+            }
+            if self.stream.is_active(obs) {
+                usable += 1;
+                if usable >= x {
+                    break;
+                }
+            }
+        }
+        if usable >= x {
+            self.labels.label_from_nearest(
+                nearest,
+                |obs| self.stream.is_active(obs),
+                x,
+                skip,
+            )
+        } else {
+            let fallback = self.stream.knn_active(point, x);
+            self.labels.label_from_nearest(
+                &fallback,
+                |obs| self.stream.is_active(obs),
+                x,
+                skip,
+            )
+        }
+    }
 }
 
 #[cfg(test)]

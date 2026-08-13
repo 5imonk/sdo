@@ -68,6 +68,66 @@ impl ClusterLabelState {
         &self.cluster_labels
     }
 
+    /// Normalized L_ω contributions for one observer (empty if no mass).
+    pub(crate) fn normalized_distribution(&self, obs: ObserverIndex) -> Vec<(i64, f64)> {
+        let Some(hist) = self.history.get(&obs) else {
+            return Vec::new();
+        };
+        let total: f64 = hist.observations.values().sum();
+        if total <= 0.0 {
+            return Vec::new();
+        }
+        hist.observations
+            .iter()
+            .map(|(&c, &w)| (c, w / total))
+            .collect()
+    }
+
+    /// Point label from up to `x` active neighbors in `nearest` (order preserved).
+    ///
+    /// `skip` excludes a sampled self-observer for that row.
+    pub(crate) fn label_from_nearest(
+        &self,
+        nearest: &[(ObserverIndex, f64)],
+        is_active: impl Fn(ObserverIndex) -> bool,
+        x: usize,
+        skip: Option<ObserverIndex>,
+    ) -> i64 {
+        use crate::batch::UNASSIGNED_LABEL;
+
+        let mut scores: HashMap<i64, f64> = HashMap::new();
+        let mut used = 0usize;
+        for &(obs, _) in nearest {
+            if skip == Some(obs) {
+                continue;
+            }
+            if !is_active(obs) {
+                continue;
+            }
+            for (c, w) in self.normalized_distribution(obs) {
+                *scores.entry(c).or_insert(0.0) += w;
+            }
+            used += 1;
+            if used >= x {
+                break;
+            }
+        }
+
+        let mut best_label = UNASSIGNED_LABEL;
+        let mut best_score = f64::NEG_INFINITY;
+        for (&label, &score) in &scores {
+            if score > best_score || (score == best_score && label < best_label) {
+                best_score = score;
+                best_label = label;
+            }
+        }
+        if best_score <= 0.0 {
+            UNASSIGNED_LABEL
+        } else {
+            best_label
+        }
+    }
+
     /// Drop history for observers that are no longer in the stream.
     pub(crate) fn prune(&mut self, live: &HashSet<ObserverIndex>) {
         self.history.retain(|obs, _| live.contains(obs));

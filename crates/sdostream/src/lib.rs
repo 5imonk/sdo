@@ -25,11 +25,14 @@ pub use init::{InitialCounts, InitialModelSpec, InitialPoints};
 pub use learn::{learn, learn_point};
 pub use model::SdoStreamModel;
 pub use observer::batch_age;
-pub use pipeline::{process, process_point, query, PhaseTimings, StreamSession};
+pub use pipeline::{
+    mask, observe, predict, process, process_point, query, queue, sample, update, with_timing,
+    PhaseTimings, StreamSession,
+};
 pub use sdo::{
     observer_ge, observer_gt, EntryId, ObserverHandle, ObserverIndex, SdoConfig, SdoError,
 };
 pub use search::{
-    active_fraction, median_active_count, oversampling_x, query_and_score, score_chunk,
+    active_fraction, median_active_count, oversampling_x, query_and_score, score, score_chunk,
 };
 pub use stream::SdoStream;

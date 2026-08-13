@@ -1,6 +1,7 @@
-//! Batch pipeline wrapper around [`sdostream::process`]: same stream phases, plus cluster label.
+//! Batch pipeline mirroring [`sdostream::process`], plus cluster fit and point labels.
 
 use rand_chacha::ChaCha8Rng;
+use sdo::ObserverIndex;
 
 use crate::batch::UNASSIGNED_LABEL;
 use crate::config::SdoStreamClustConfig;
@@ -8,12 +9,56 @@ use crate::model::SdoStreamClustModel;
 
 pub use sdostream::{PhaseTimings, StreamSession};
 
-/// Stub cluster assignment. Always [`UNASSIGNED_LABEL`] until point→cluster wiring is added.
-pub fn assign_cluster_label(_model: &SdoStreamClustModel, _point: &[f64], _now: f64) -> i64 {
-    UNASSIGNED_LABEL
+/// Map successfully sampled observer indices back onto rows (order of `sampled_flags`).
+fn row_sampled_observers(
+    sampled_flags: &[bool],
+    sampled: &[ObserverIndex],
+) -> Vec<Option<ObserverIndex>> {
+    let mut out = vec![None; sampled_flags.len()];
+    let mut j = 0usize;
+    for (i, &flag) in sampled_flags.iter().enumerate() {
+        if flag {
+            out[i] = sampled.get(j).copied();
+            j += 1;
+        }
+    }
+    out
 }
 
-/// One batch of rows: SDOstream pipeline, refresh observer clusters, then stub labels.
+/// Score and cluster label per row from repaired `nearest` (active cutoff already warm).
+fn predict(
+    model: &SdoStreamClustModel,
+    points: &[&[f64]],
+    nearest: &[Vec<(ObserverIndex, f64)>],
+    sampled_flags: &[bool],
+    skip_obs: &[Option<ObserverIndex>],
+    fit_only: bool,
+) -> Vec<(f64, bool, i64)> {
+    debug_assert_eq!(points.len(), nearest.len());
+    debug_assert_eq!(points.len(), sampled_flags.len());
+    debug_assert_eq!(points.len(), skip_obs.len());
+
+    if fit_only {
+        return sampled_flags
+            .iter()
+            .map(|&sampled| (0.0, sampled, UNASSIGNED_LABEL))
+            .collect();
+    }
+
+    points
+        .iter()
+        .zip(nearest.iter())
+        .zip(sampled_flags.iter())
+        .zip(skip_obs.iter())
+        .map(|(((&point, nearest_row), &sampled), &skip)| {
+            let score = sdostream::score(nearest_row, &model.stream, point);
+            let label = model.label_from_nearest(point, nearest_row, skip);
+            (score, sampled, label)
+        })
+        .collect()
+}
+
+/// One batch: query → sample → repair → observe → cluster fit → predict → age.
 pub fn process(
     model: &mut SdoStreamClustModel,
     config: &SdoStreamClustConfig,
@@ -22,7 +67,7 @@ pub fn process(
     fit_only: bool,
     rng: &mut ChaCha8Rng,
     last_batch_end_time: f64,
-    timings: Option<&mut PhaseTimings>,
+    mut timings: Option<&mut PhaseTimings>,
 ) -> Vec<(f64, bool, i64)> {
     assert_eq!(points.len(), timestamps.len());
     let n = points.len();
@@ -30,31 +75,65 @@ pub fn process(
         return Vec::new();
     }
 
-    let outcomes = sdostream::process(
-        &mut model.stream,
+    // Warm faded active cutoff before parallel query.
+    model.stream.fit(last_batch_end_time);
+    let mut nearest = sdostream::query(&model.stream, points, fit_only, &mut timings);
+
+    let mut sampled_flags = sdostream::mask(
         &config.stream,
+        timestamps,
+        last_batch_end_time,
+        None,
+        rng,
+        &mut timings,
+    );
+    let n_sample = sampled_flags.iter().filter(|&&b| b).count();
+
+    let sampled = if n_sample == 0 {
+        Vec::new()
+    } else {
+        let mut worst_q = sdostream::queue(&model.stream, timestamps[n - 1], n_sample, &mut timings);
+        sdostream::with_timing(&mut timings, true, || {
+            sdostream::sample(
+                &mut model.stream,
+                points,
+                timestamps,
+                &mut sampled_flags,
+                &mut worst_q,
+            )
+        })
+    };
+
+    sdostream::with_timing(&mut timings, true, || {
+        sdostream::update(&mut nearest, &model.stream, points, &sampled);
+    });
+
+    sdostream::observe(
+        &mut model.stream,
+        &nearest,
         points,
         timestamps,
         fit_only,
-        rng,
-        last_batch_end_time,
-        timings,
+        &mut timings,
     );
 
-    let batch_end = timestamps
-        .iter()
-        .copied()
-        .fold(f64::NEG_INFINITY, f64::max);
+    let batch_end = timestamps[n - 1];
     model.fit(batch_end, timestamps);
 
-    outcomes
-        .into_iter()
-        .zip(points.iter().zip(timestamps.iter()))
-        .map(|((score, sampled), (&point, &now))| {
-            let label = assign_cluster_label(model, point, now);
-            (score, sampled, label)
-        })
-        .collect()
+    let row_new = row_sampled_observers(&sampled_flags, &sampled);
+
+    sdostream::with_timing(&mut timings, true, || {
+        let outcomes = predict(
+            model,
+            points,
+            &nearest,
+            &sampled_flags,
+            &row_new,
+            fit_only,
+        );
+        model.stream.age(timestamps);
+        outcomes
+    })
 }
 
 /// Single row via [`process`] (incremental).
