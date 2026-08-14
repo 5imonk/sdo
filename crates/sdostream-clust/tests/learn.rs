@@ -1,0 +1,125 @@
+use rand_chacha::rand_core::SeedableRng;
+use rand_chacha::ChaCha8Rng;
+use sdostream::{InitialCounts, InitialModelSpec, InitialPoints, StreamBatchMode};
+
+use sdostream_clust::{
+    process_point, SdoStreamClust, SdoStreamClustConfig, StreamSession, UNASSIGNED_LABEL,
+};
+
+fn fixed_initial() -> InitialModelSpec {
+    InitialModelSpec {
+        points: InitialPoints::Given(vec![0.0, 1.0, 2.0, 3.0, 4.0]),
+        t0: 0.0,
+        counts: InitialCounts::Given(vec![10.0, 9.0, 8.0, 1.0, 0.5]),
+    }
+}
+
+fn config() -> SdoStreamClustConfig {
+    SdoStreamClustConfig::new(5, 3, 0.4, 0, 10.0, 1, 2, 0.6).with_initial(fixed_initial())
+}
+
+fn two_blob_config() -> SdoStreamClustConfig {
+    let initial = InitialModelSpec {
+        points: InitialPoints::Given(vec![0.0, 0.1, 0.2, 10.0, 10.1, 10.2]),
+        t0: 0.0,
+        counts: InitialCounts::Given(vec![6.0, 5.0, 4.0, 3.0, 2.0, 1.0]),
+    };
+    SdoStreamClustConfig::new(6, 3, 0.0, 0, 10.0, 1, 2, 0.0).with_initial(initial)
+}
+
+#[test]
+fn fit_predict_returns_semantic_label() {
+    let mut clust = SdoStreamClust::new(config()).unwrap();
+    let out = clust.fit_predict(&[0.5], 1.0).unwrap();
+    assert!(out.score.is_finite());
+    assert!(out.label >= 1, "expected semantic label, got {}", out.label);
+}
+
+#[test]
+fn fit_only_returns_unassigned_label() {
+    let mut clust = SdoStreamClust::new(config()).unwrap();
+    let cfg = clust.config().clone();
+    let mut rng = ChaCha8Rng::seed_from_u64(0);
+    let session = StreamSession {
+        last_index: 0,
+        last_batch_end_time: 0.0,
+    };
+    let (score, _sampled, label) = process_point(
+        clust.model_mut(),
+        &cfg,
+        &[0.5],
+        1.0,
+        true,
+        &mut rng,
+        session,
+    );
+    assert_eq!(label, UNASSIGNED_LABEL);
+    assert_eq!(score, 0.0);
+}
+
+#[test]
+fn learn_returns_semantic_labels() {
+    let mut clust = SdoStreamClust::new(config()).unwrap();
+    let data = vec![0.1, 0.2, 0.3, 0.4];
+    let outs = clust.learn(&data, 4, None).unwrap();
+    assert_eq!(outs.len(), 4);
+    for out in outs {
+        assert!(out.score.is_finite());
+        assert!(out.label >= 1, "expected semantic label, got {}", out.label);
+    }
+}
+
+#[test]
+fn learn_parallel_returns_semantic_labels() {
+    let cfg = config().with_batch_mode(StreamBatchMode::Parallel { chunk_size: 2 });
+    let mut clust = SdoStreamClust::new(cfg).unwrap();
+    let data = vec![0.1, 0.2, 0.3, 0.4];
+    let outs = clust.learn(&data, 4, None).unwrap();
+    assert_eq!(outs.len(), 4);
+    for out in outs {
+        assert!(out.score.is_finite());
+        assert!(out.label >= 1);
+    }
+}
+
+#[test]
+fn point_near_blob_gets_blob_label() {
+    let mut clust = SdoStreamClust::new(two_blob_config()).unwrap();
+    clust.model_mut().fit(0.0, &[]);
+    let near_label = clust
+        .model()
+        .stream()
+        .observer_indices()
+        .into_iter()
+        .find(|&o| {
+            clust
+                .model()
+                .stream()
+                .coords(o)
+                .map(|c| c[0].abs() < 1e-9)
+                .unwrap_or(false)
+        })
+        .and_then(|o| clust.cluster_of(o))
+        .expect("near observer label");
+    let far_label = clust
+        .model()
+        .stream()
+        .observer_indices()
+        .into_iter()
+        .find(|&o| {
+            clust
+                .model()
+                .stream()
+                .coords(o)
+                .map(|c| (c[0] - 10.0).abs() < 1e-9)
+                .unwrap_or(false)
+        })
+        .and_then(|o| clust.cluster_of(o))
+        .expect("far observer label");
+    assert_ne!(near_label, far_label);
+
+    let near_pt = clust.fit_predict(&[0.05], 1.0).unwrap();
+    let far_pt = clust.fit_predict(&[10.05], 2.0).unwrap();
+    assert_eq!(near_pt.label, near_label);
+    assert_eq!(far_pt.label, far_label);
+}

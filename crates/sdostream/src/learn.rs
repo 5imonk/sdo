@@ -5,8 +5,22 @@ use crate::config::SdoStreamConfig;
 use crate::model::SdoStreamModel;
 use crate::pipeline::{process, process_point, PhaseTimings, StreamSession};
 
+/// Learn one point (fit + predict), advancing the session.
+pub fn learn_point(
+    model: &mut SdoStreamModel,
+    config: &SdoStreamConfig,
+    point: &[f64],
+    now: f64,
+    rng: &mut ChaCha8Rng,
+    session: &mut StreamSession,
+) -> StepOutcome {
+    let (score, sampled) = process_point(model, config, point, now, false, rng, *session);
+    session.advance_point(now);
+    StepOutcome { score, sampled }
+}
+
 /// Like [`learn_chunk`], optionally accumulating wall-clock phase timings.
-pub(crate) fn learn(
+pub fn learn(
     model: &mut SdoStreamModel,
     config: &SdoStreamConfig,
     points: &[f64],
@@ -68,20 +82,6 @@ pub(crate) fn learn(
         row = chunk_end;
     }
     out
-}
-
-///
-pub(crate) fn learn_point(
-    model: &mut SdoStreamModel,
-    config: &SdoStreamConfig,
-    point: &[f64],
-    now: f64,
-    rng: &mut ChaCha8Rng,
-    session: &mut StreamSession,
-) -> StepOutcome {
-    let (score, sampled) = process_point(model, config, point, now, false, rng, *session);
-    session.advance_point(now);
-    StepOutcome { score, sampled }
 }
 
 #[cfg(test)]
@@ -149,7 +149,8 @@ mod phase_profile {
                 parts.sort_by(|a, b| b.1.cmp(&a.1));
                 parts[0].0
             }
-        ).to_string()
+        )
+        .to_string()
     }
 
     /// Profiles Query vs Fit vs Sort for learn_parallel (same params as Criterion bench).
@@ -160,7 +161,7 @@ mod phase_profile {
         let repeats = 3usize;
         let mut report = String::from(
             "# learn_parallel phase profile\n\
-             # Method: Instant wall-clock around process_chunk phases (query / sort / fit / rest)\n\
+             # Method: Instant wall-clock around process phases (query / sort / fit / rest)\n\
              # (cargo flamegraph blocked: kernel.perf_event_paranoid=4, no passwordless sudo)\n\n",
         );
 

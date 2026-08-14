@@ -158,6 +158,31 @@ impl SdoStreamModel {
         }
     }
 
+    pub fn active_epoch(&self) -> u64 {
+        self.core.active_epoch()
+    }
+
+    pub fn coords(&self, obs: ObserverIndex) -> Option<Vec<f64>> {
+        self.core.coords(obs)
+    }
+
+    pub fn set_count(&mut self, obs: ObserverIndex, count: f64) -> bool {
+        self.core.set_count(obs, count)
+    }
+
+    /// Live observer indices (active and idle), unsorted.
+    pub fn observer_indices(&self) -> Vec<ObserverIndex> {
+        self.stream_meta.keys().copied().collect()
+    }
+
+    /// Currently SDO-active observer indices (requires a warm cutoff via [`Self::fit`]).
+    pub fn active_observer_indices(&self) -> Vec<ObserverIndex> {
+        self.observer_indices()
+            .into_iter()
+            .filter(|&obs| self.is_active(obs))
+            .collect()
+    }
+
     /// Warm the faded active/idle cutoff into the core cache (one sort at `now`).
     ///
     /// Recomputes only when dirty; a warm cache is left unchanged (faded ranking is time-invariant
@@ -176,6 +201,17 @@ impl SdoStreamModel {
     pub fn knn_active(&self, point: &[f64], k_neighbors: usize) -> Vec<(ObserverIndex, f64)> {
         self.core
             .knn_filtered(point, k_neighbors, |obs| self.is_active(obs))
+    }
+
+    /// k-nearest **active** observers from a stored observer (after [`Self::fit`]).
+    pub fn knn_active_from_observer(
+        &self,
+        obs: ObserverIndex,
+        k_neighbors: usize,
+        include_self: bool,
+    ) -> Option<Vec<(ObserverIndex, f64)>> {
+        self.core
+            .knn_filtered_from_observer(obs, k_neighbors, include_self, |idx| self.is_active(idx))
     }
 
     /// All observer slots with stream metadata (active and idle).
@@ -300,10 +336,7 @@ impl SdoStreamModel {
         if timestamps.is_empty() {
             return;
         }
-        let t_end = timestamps
-            .iter()
-            .copied()
-            .fold(f64::NEG_INFINITY, f64::max);
+        let t_end = timestamps.iter().copied().fold(f64::NEG_INFINITY, f64::max);
         let contrib = batch_age(self.fading, timestamps, t_end);
         let f = self.fading;
         for meta in self.stream_meta.values_mut() {

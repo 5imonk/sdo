@@ -39,8 +39,10 @@ pub struct SdoModel {
     pub(crate) next_observer_index: ObserverIndex,
     /// Live observers currently in the tree (length ≤ `k`); not SDO active vs idle.
     pub(crate) observers: Vec<ObserverIndex>,
-    /// Cached active/idle cutoff; `None` means dirty (recompute on ensure / uncached path).
+    /// Cached active/idle cutoff; `None` means dirty (recompute on fit / uncached path).
     active_cutoff: Option<ActiveCutoff>,
+    /// Bumped when the active set may change (cutoff cache invalidate).
+    active_epoch: u64,
     pub k: usize,
     pub x: usize,
     pub rho: f64,
@@ -55,11 +57,17 @@ impl SdoModel {
             next_observer_index: 0,
             observers: Vec::new(),
             active_cutoff: None,
+            active_epoch: 0,
             k: config.k,
             x: config.x,
             rho: config.rho,
             n_features: config.n_features,
         }
+    }
+
+    /// Monotonic counter: rises when the SDO-active set may have changed.
+    pub fn active_epoch(&self) -> u64 {
+        self.active_epoch
     }
 
     pub fn n_features(&self) -> usize {
@@ -144,10 +152,47 @@ impl SdoModel {
 
     /// k-nearest **active** observers via filtered live-tree kNN.
     ///
-    /// Call [`Self::ensure_active_threshold`] first when scoring in parallel so the cutoff is
-    /// cached.
+    /// Call [`Self::fit`] first when scoring in parallel so the cutoff is cached.
     pub fn knn_active(&self, point: &[f64], k_neighbors: usize) -> Vec<(ObserverIndex, f64)> {
         self.knn_filtered(point, k_neighbors, |obs| self.is_active(obs))
+    }
+
+    /// k-NN from a stored observer. `None` if `obs` is not in the tree.
+    pub fn knn_from_observer(
+        &self,
+        obs: ObserverIndex,
+        k_neighbors: usize,
+        include_self: bool,
+    ) -> Option<Vec<(ObserverIndex, f64)>> {
+        self.live.knn_from_entry(obs, k_neighbors, include_self)
+    }
+
+    /// k-NN from a stored observer, keeping hits that pass `is_active`.
+    pub fn knn_filtered_from_observer(
+        &self,
+        obs: ObserverIndex,
+        k_neighbors: usize,
+        include_self: bool,
+        is_active: impl Fn(ObserverIndex) -> bool,
+    ) -> Option<Vec<(ObserverIndex, f64)>> {
+        self.live
+            .knn_filtered_from_entry(obs, k_neighbors, include_self, |entry_id, _count| {
+                self.live
+                    .observer_index(entry_id)
+                    .is_some_and(&is_active)
+            })
+    }
+
+    /// k-nearest **active** observers from a stored observer.
+    ///
+    /// Call [`Self::fit`] first when scoring in parallel so the cutoff is cached.
+    pub fn knn_active_from_observer(
+        &self,
+        obs: ObserverIndex,
+        k_neighbors: usize,
+        include_self: bool,
+    ) -> Option<Vec<(ObserverIndex, f64)>> {
+        self.knn_filtered_from_observer(obs, k_neighbors, include_self, |idx| self.is_active(idx))
     }
 
     pub fn n_observers(&self) -> usize {
@@ -211,6 +256,7 @@ impl SdoModel {
 
     pub fn invalidate_threshold_cache(&mut self) {
         self.active_cutoff = None;
+        self.active_epoch = self.active_epoch.wrapping_add(1);
     }
 
     /// Cached active/idle cutoff, if warmed by [`Self::fit`] or [`Self::set_active_cutoff`].

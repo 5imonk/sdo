@@ -1,0 +1,16 @@
+[package]
+name = "sdostream-clust"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "SDOstream-clust — streaming clustering cutoffs on Sparse Data Observers"
+
+[dependencies]
+sdo = { path = "../sdo" }
+sdostream = { path = "../sdostream" }
+rand_chacha = "0.3"
+thiserror = "2"
+log = "0.4"
+
+[dev-dependencies]
+approx = "0.5"

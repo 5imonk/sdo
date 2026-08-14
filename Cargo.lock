@@ -326,7 +326,7 @@ dependencies = [
 [[package]]
 name = "mtree"
 version = "0.1.0"
-source = "git+https://github.com/5imonk/mtree?branch=main#942d52fc19663a484c919bce61b0d21fc34eaccc"
+source = "git+https://github.com/5imonk/mtree?branch=main#2583c96a67d2c973dc80f29273fa4e35b22a221a"
 dependencies = [
  "num-traits",
  "rayon",
@@ -684,6 +684,18 @@ dependencies = [
  "rayon",
  "sdo",
  "serde_json",
+ "thiserror",
+]
+
+[[package]]
+name = "sdostream-clust"
+version = "0.1.0"
+dependencies = [
+ "approx",
+ "log",
+ "rand_chacha",
+ "sdo",
+ "sdostream",
  "thiserror",
 ]
 

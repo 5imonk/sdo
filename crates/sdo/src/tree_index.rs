@@ -124,4 +124,54 @@ impl TreeIndex {
             })
             .collect()
     }
+
+    fn map_knn_hits(
+        &self,
+        hits: Vec<(Arc<ObjectNode<Point, f64>>, f64)>,
+    ) -> Vec<(ObserverIndex, f64)> {
+        hits.into_iter()
+            .filter_map(|(node, d)| {
+                let obs = self.observer_by_entry.get(&node.id).copied()?;
+                Some((obs, d))
+            })
+            .collect()
+    }
+
+    /// k-NN from a stored observer. `None` if `obs` is not in the tree.
+    pub(crate) fn knn_from_entry(
+        &self,
+        obs: ObserverIndex,
+        k_neighbors: usize,
+        include_self: bool,
+    ) -> Option<Vec<(ObserverIndex, f64)>> {
+        let entry = self.entry_id(obs)?;
+        if k_neighbors == 0 {
+            return Some(Vec::new());
+        }
+        let hits = self
+            .tree
+            .knn_from_entry(entry, k_neighbors, include_self, ())?;
+        Some(self.map_knn_hits(hits))
+    }
+
+    /// Filtered k-NN from a stored observer. `None` if `obs` is not in the tree.
+    pub(crate) fn knn_filtered_from_entry(
+        &self,
+        obs: ObserverIndex,
+        k_neighbors: usize,
+        include_self: bool,
+        is_active: impl Fn(EntryId, &f64) -> bool,
+    ) -> Option<Vec<(ObserverIndex, f64)>> {
+        let entry = self.entry_id(obs)?;
+        if k_neighbors == 0 {
+            return Some(Vec::new());
+        }
+        let hits = self.tree.knn_from_entry(
+            entry,
+            k_neighbors,
+            include_self,
+            KnnConfig::new().with_active(is_active),
+        )?;
+        Some(self.map_knn_hits(hits))
+    }
 }

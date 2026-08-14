@@ -88,6 +88,25 @@ mod tests {
     }
 
     #[test]
+    fn knn_active_from_observer_matches_point_knn_without_self() {
+        let model = model_with_idle();
+        let m = median_active_count(model.x);
+        let obs = model.observer_indices()[0];
+        let coords = model.coords(obs).unwrap();
+        let from_entry = model
+            .knn_active_from_observer(obs, m, false)
+            .expect("observer in tree");
+        let from_point: Vec<_> = model
+            .knn_active(&coords, m + 1)
+            .into_iter()
+            .filter(|&(idx, _)| idx != obs)
+            .take(m)
+            .collect();
+        assert_eq!(from_entry, from_point);
+        assert!(!from_entry.iter().any(|&(idx, _)| idx == obs));
+    }
+
+    #[test]
     fn score_row_matches_manual_active_median() {
         let model = model_with_idle();
         for row in [[0.25], [1.5], [3.5], [-1.0]] {

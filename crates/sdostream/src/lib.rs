@@ -9,10 +9,10 @@ mod batch;
 mod config;
 mod error;
 mod init;
-mod learn;
+pub mod learn;
 mod model;
 mod observer;
-mod pipeline;
+pub mod pipeline;
 mod rank_cache;
 mod sampler;
 mod search;
@@ -22,10 +22,17 @@ pub use batch::{RowFit, RowOutcome, RowQuery, StepOutcome};
 pub use config::{SdoStreamConfig, StreamBatchMode};
 pub use error::{Result, SdoStreamError};
 pub use init::{InitialCounts, InitialModelSpec, InitialPoints};
+pub use learn::{learn, learn_point};
 pub use model::SdoStreamModel;
-pub use pipeline::PhaseTimings;
+pub use observer::batch_age;
+pub use pipeline::{
+    mask, observe, predict, process, process_point, query, queue, sample, update, with_timing,
+    PhaseTimings, StreamSession,
+};
 pub use sdo::{
     observer_ge, observer_gt, EntryId, ObserverHandle, ObserverIndex, SdoConfig, SdoError,
 };
-pub use search::{active_fraction, median_active_count, oversampling_x};
+pub use search::{
+    active_fraction, median_active_count, oversampling_x, query_and_score, score, score_chunk,
+};
 pub use stream::SdoStream;
