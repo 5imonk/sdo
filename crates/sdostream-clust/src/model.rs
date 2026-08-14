@@ -121,20 +121,12 @@ impl SdoStreamClustModel {
             }
         }
         if usable >= x {
-            self.labels.label_from_nearest(
-                nearest,
-                |obs| self.stream.is_active(obs),
-                x,
-                skip,
-            )
+            self.labels
+                .label_from_nearest(nearest, |obs| self.stream.is_active(obs), x, skip)
         } else {
             let fallback = self.stream.knn_active(point, x);
-            self.labels.label_from_nearest(
-                &fallback,
-                |obs| self.stream.is_active(obs),
-                x,
-                skip,
-            )
+            self.labels
+                .label_from_nearest(&fallback, |obs| self.stream.is_active(obs), x, skip)
         }
     }
 }
@@ -177,13 +169,7 @@ mod tests {
             .stream
             .observer_indices()
             .into_iter()
-            .filter(|&o| {
-                model
-                    .stream
-                    .coords(o)
-                    .map(|c| c[0] < 1.0)
-                    .unwrap_or(false)
-            })
+            .filter(|&o| model.stream.coords(o).map(|c| c[0] < 1.0).unwrap_or(false))
             .collect();
         assert_eq!(near.len(), 3);
         for &o in &near {

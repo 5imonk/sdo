@@ -48,13 +48,7 @@ impl CutoffCache {
         }
     }
 
-    fn ensure_refreshed(
-        &mut self,
-        model: &mut SdoStreamModel,
-        chi: usize,
-        zeta: f64,
-        now: f64,
-    ) {
+    fn ensure_refreshed(&mut self, model: &mut SdoStreamModel, chi: usize, zeta: f64, now: f64) {
         model.fit(now);
         self.ensure_epoch(model);
         if self.per_obs.is_empty() && model.n_active_observers() > 0 {
@@ -84,10 +78,7 @@ impl CutoffCache {
             self.per_obs.insert(obs, ObserverCutoff { local, nearest });
         }
 
-        let mut locals: Vec<f64> = actives
-            .iter()
-            .map(|&o| self.per_obs[&o].local)
-            .collect();
+        let mut locals: Vec<f64> = actives.iter().map(|&o| self.per_obs[&o].local).collect();
         if !self.global_ready {
             self.global = median_f64(&mut locals);
             self.global_ready = true;
@@ -211,15 +202,9 @@ fn nearest_and_local(
     obs: ObserverIndex,
     chi: usize,
 ) -> (Vec<(ObserverIndex, f64)>, f64) {
-    let Some(coords) = model.coords(obs) else {
-        return (Vec::new(), 0.0);
-    };
-    let neighbors = model.knn_active(&coords, chi + 1);
-    let nearest: Vec<(ObserverIndex, f64)> = neighbors
-        .into_iter()
-        .filter(|&(idx, _)| idx != obs)
-        .take(chi)
-        .collect();
+    let nearest = model
+        .knn_active_from_observer(obs, chi, false)
+        .unwrap_or_default();
     let local = if nearest.is_empty() {
         0.0
     } else if nearest.len() >= chi {
@@ -319,12 +304,7 @@ mod tests {
         let at0 = stream
             .observer_indices()
             .into_iter()
-            .find(|&o| {
-                stream
-                    .coords(o)
-                    .map(|c| c[0].abs() < 1e-9)
-                    .unwrap_or(false)
-            })
+            .find(|&o| stream.coords(o).map(|c| c[0].abs() < 1e-9).unwrap_or(false))
             .expect("observer at 0");
         let at1 = stream
             .observer_indices()
@@ -337,14 +317,8 @@ mod tests {
             })
             .expect("observer at 1");
         assert_ne!(
-            cache
-                .clusters()
-                .iter()
-                .position(|c| c.contains(&at0)),
-            cache
-                .clusters()
-                .iter()
-                .position(|c| c.contains(&at1))
+            cache.clusters().iter().position(|c| c.contains(&at0)),
+            cache.clusters().iter().position(|c| c.contains(&at1))
         );
         assert_eq!(cache.clusters().len(), 2);
     }

@@ -157,6 +157,44 @@ impl SdoModel {
         self.knn_filtered(point, k_neighbors, |obs| self.is_active(obs))
     }
 
+    /// k-NN from a stored observer. `None` if `obs` is not in the tree.
+    pub fn knn_from_observer(
+        &self,
+        obs: ObserverIndex,
+        k_neighbors: usize,
+        include_self: bool,
+    ) -> Option<Vec<(ObserverIndex, f64)>> {
+        self.live.knn_from_entry(obs, k_neighbors, include_self)
+    }
+
+    /// k-NN from a stored observer, keeping hits that pass `is_active`.
+    pub fn knn_filtered_from_observer(
+        &self,
+        obs: ObserverIndex,
+        k_neighbors: usize,
+        include_self: bool,
+        is_active: impl Fn(ObserverIndex) -> bool,
+    ) -> Option<Vec<(ObserverIndex, f64)>> {
+        self.live
+            .knn_filtered_from_entry(obs, k_neighbors, include_self, |entry_id, _count| {
+                self.live
+                    .observer_index(entry_id)
+                    .is_some_and(&is_active)
+            })
+    }
+
+    /// k-nearest **active** observers from a stored observer.
+    ///
+    /// Call [`Self::fit`] first when scoring in parallel so the cutoff is cached.
+    pub fn knn_active_from_observer(
+        &self,
+        obs: ObserverIndex,
+        k_neighbors: usize,
+        include_self: bool,
+    ) -> Option<Vec<(ObserverIndex, f64)>> {
+        self.knn_filtered_from_observer(obs, k_neighbors, include_self, |idx| self.is_active(idx))
+    }
+
     pub fn n_observers(&self) -> usize {
         self.observers.len()
     }

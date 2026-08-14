@@ -92,7 +92,8 @@ pub fn process(
     let sampled = if n_sample == 0 {
         Vec::new()
     } else {
-        let mut worst_q = sdostream::queue(&model.stream, timestamps[n - 1], n_sample, &mut timings);
+        let mut worst_q =
+            sdostream::queue(&model.stream, timestamps[n - 1], n_sample, &mut timings);
         sdostream::with_timing(&mut timings, true, || {
             sdostream::sample(
                 &mut model.stream,
@@ -123,14 +124,7 @@ pub fn process(
     let row_new = row_sampled_observers(&sampled_flags, &sampled);
 
     sdostream::with_timing(&mut timings, true, || {
-        let outcomes = predict(
-            model,
-            points,
-            &nearest,
-            &sampled_flags,
-            &row_new,
-            fit_only,
-        );
+        let outcomes = predict(model, points, &nearest, &sampled_flags, &row_new, fit_only);
         model.stream.age(timestamps);
         outcomes
     })

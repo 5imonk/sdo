@@ -214,18 +214,14 @@ impl ClusterLabelState {
         self.cluster_labels = cluster_labels;
     }
 
-    fn observe(
-        &mut self,
-        obs: ObserverIndex,
-        label: i64,
-        fading: f64,
-        batch_age: f64,
-        now: f64,
-    ) {
-        let hist = self.history.entry(obs).or_insert_with(|| ObserverClusterHist {
-            observations: HashMap::new(),
-            touched_at: now,
-        });
+    fn observe(&mut self, obs: ObserverIndex, label: i64, fading: f64, batch_age: f64, now: f64) {
+        let hist = self
+            .history
+            .entry(obs)
+            .or_insert_with(|| ObserverClusterHist {
+                observations: HashMap::new(),
+                touched_at: now,
+            });
         let dt = now - hist.touched_at;
         if dt != 0.0 && fading != 1.0 {
             let factor = fading.powf(dt);
@@ -244,10 +240,13 @@ impl ClusterLabelState {
 
     #[cfg(test)]
     pub(crate) fn seed_history(&mut self, obs: ObserverIndex, label: i64, weight: f64, at: f64) {
-        let hist = self.history.entry(obs).or_insert_with(|| ObserverClusterHist {
-            observations: HashMap::new(),
-            touched_at: at,
-        });
+        let hist = self
+            .history
+            .entry(obs)
+            .or_insert_with(|| ObserverClusterHist {
+                observations: HashMap::new(),
+                touched_at: at,
+            });
         hist.observations.insert(label, weight);
         hist.touched_at = at;
     }

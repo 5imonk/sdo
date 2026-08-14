@@ -203,6 +203,17 @@ impl SdoStreamModel {
             .knn_filtered(point, k_neighbors, |obs| self.is_active(obs))
     }
 
+    /// k-nearest **active** observers from a stored observer (after [`Self::fit`]).
+    pub fn knn_active_from_observer(
+        &self,
+        obs: ObserverIndex,
+        k_neighbors: usize,
+        include_self: bool,
+    ) -> Option<Vec<(ObserverIndex, f64)>> {
+        self.core
+            .knn_filtered_from_observer(obs, k_neighbors, include_self, |idx| self.is_active(idx))
+    }
+
     /// All observer slots with stream metadata (active and idle).
     pub(crate) fn stream_observer_indices(&self) -> impl Iterator<Item = ObserverIndex> + '_ {
         self.stream_meta.keys().copied()
@@ -325,10 +336,7 @@ impl SdoStreamModel {
         if timestamps.is_empty() {
             return;
         }
-        let t_end = timestamps
-            .iter()
-            .copied()
-            .fold(f64::NEG_INFINITY, f64::max);
+        let t_end = timestamps.iter().copied().fold(f64::NEG_INFINITY, f64::max);
         let contrib = batch_age(self.fading, timestamps, t_end);
         let f = self.fading;
         for meta in self.stream_meta.values_mut() {

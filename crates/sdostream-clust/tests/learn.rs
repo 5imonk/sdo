@@ -44,8 +44,15 @@ fn fit_only_returns_unassigned_label() {
         last_index: 0,
         last_batch_end_time: 0.0,
     };
-    let (score, _sampled, label) =
-        process_point(clust.model_mut(), &cfg, &[0.5], 1.0, true, &mut rng, session);
+    let (score, _sampled, label) = process_point(
+        clust.model_mut(),
+        &cfg,
+        &[0.5],
+        1.0,
+        true,
+        &mut rng,
+        session,
+    );
     assert_eq!(label, UNASSIGNED_LABEL);
     assert_eq!(score, 0.0);
 }

@@ -165,7 +165,8 @@ fn write_learn_chunk_tree_results() -> std::io::Result<()> {
         ));
     }
 
-    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("benches/learn_chunk_tree_results.tsv");
+    let path =
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("benches/learn_chunk_tree_results.tsv");
     fs::write(&path, out)?;
     println!("wrote {} ({} rows)", path.display(), rows.len());
     Ok(())
@@ -205,12 +206,12 @@ fn parse_result_row(
     estimates_path: &Path,
     benchmark_path: &Path,
 ) -> Option<(String, String, f64, f64, f64)> {
-    let estimates: serde_json::Value = serde_json::from_str(&fs::read_to_string(estimates_path).ok()?).ok()?;
-    let benchmark: serde_json::Value = serde_json::from_str(&fs::read_to_string(benchmark_path).ok()?).ok()?;
+    let estimates: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(estimates_path).ok()?).ok()?;
+    let benchmark: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(benchmark_path).ok()?).ok()?;
 
-    let mean_ns = estimates
-        .pointer("/mean/point_estimate")?
-        .as_f64()?;
+    let mean_ns = estimates.pointer("/mean/point_estimate")?.as_f64()?;
     let function_id = benchmark.get("function_id")?.as_str()?.to_string();
     let chunk = benchmark
         .get("value_str")
