@@ -103,11 +103,6 @@ impl CutoffCache {
             .filter(|&obs| model.is_active(obs))
             .collect();
 
-        self.per_obs.retain(|obs, _| live_now.contains(obs));
-        for cutoff in self.per_obs.values_mut() {
-            cutoff.nearest.retain(|(obs, _)| live_now.contains(obs));
-        }
-
         let to_insert: Vec<ObserverIndex> = live_now
             .iter()
             .copied()
@@ -117,20 +112,28 @@ impl CutoffCache {
             })
             .collect();
 
-        let existing: Vec<ObserverIndex> = self.per_obs.keys().copied().collect();
+        let existing: Vec<ObserverIndex> = self
+            .per_obs
+            .keys()
+            .copied()
+            .filter(|obs| live_now.contains(obs))
+            .collect();
         for obs in existing {
             let cutoff = self.per_obs.get_mut(&obs).expect("existing cutoff");
-            insert_candidates(&mut cutoff.nearest, model, obs, &to_insert, chi);
+            insert_candidates(&mut cutoff.nearest, model, obs, &to_insert);
+        }
+
+        self.per_obs.retain(|obs, _| live_now.contains(obs));
+        for cutoff in self.per_obs.values_mut() {
+            cutoff.nearest.retain(|(obs, _)| live_now.contains(obs));
         }
 
         for &obs in &live_now {
             if self.per_obs.contains_key(&obs) {
                 continue;
             }
-            let mut nearest = model
-                .knn_active_from_observer(obs, chi, false)
-                .unwrap_or_default();
-            insert_candidates(&mut nearest, model, obs, &to_insert, chi);
+            let mut nearest = mixed_until_chi(model, obs, chi);
+            insert_candidates(&mut nearest, model, obs, &to_insert);
             self.per_obs.insert(
                 obs,
                 ObserverCutoff {
@@ -144,7 +147,7 @@ impl CutoffCache {
             let n = count_actives(&cutoff.nearest, model);
             let others = actives_now.len() - usize::from(actives_now.contains(&obs));
             if n < chi && others > n {
-                merge_active_knn(&mut cutoff.nearest, model, obs, chi);
+                merge_until_chi(&mut cutoff.nearest, model, obs, chi);
             }
             cutoff.local = local_from_nearest(&cutoff.nearest, model, chi);
         }
@@ -293,36 +296,19 @@ fn local_from_nearest(nearest: &[(ObserverIndex, f64)], model: &SdoStreamModel, 
     }
 }
 
-/// χ-th active neighbor, or +∞ if the list has fewer than χ actives.
-fn chi_th_threshold(
-    nearest: &[(ObserverIndex, f64)],
-    model: &SdoStreamModel,
-    chi: usize,
-) -> (ObserverIndex, f64) {
-    let mut seen = 0usize;
-    for &(obs, d) in nearest {
-        if !model.is_active(obs) {
-            continue;
-        }
-        seen += 1;
-        if seen >= chi {
-            return (obs, d);
-        }
-    }
-    (ObserverIndex::MAX, f64::INFINITY)
-}
-
 fn insert_candidates(
     nearest: &mut Vec<(ObserverIndex, f64)>,
     model: &SdoStreamModel,
     obs: ObserverIndex,
     candidates: &[ObserverIndex],
-    chi: usize,
 ) {
     let Some(coords) = model.coords(obs) else {
         return;
     };
-    let thresh = chi_th_threshold(nearest, model, chi);
+    let thresh = nearest
+        .last()
+        .copied()
+        .unwrap_or((ObserverIndex::MAX, f64::INFINITY));
     let mut added = false;
     for &cand in candidates {
         if cand == obs || !model.has_observer(cand) {
@@ -343,15 +329,23 @@ fn insert_candidates(
     }
 }
 
-fn merge_active_knn(
+fn mixed_until_chi(
+    model: &SdoStreamModel,
+    obs: ObserverIndex,
+    chi: usize,
+) -> Vec<(ObserverIndex, f64)> {
+    model
+        .knn_until_active_from_observer(obs, chi, false, true)
+        .unwrap_or_default()
+}
+
+fn merge_until_chi(
     nearest: &mut Vec<(ObserverIndex, f64)>,
     model: &SdoStreamModel,
     obs: ObserverIndex,
     chi: usize,
 ) {
-    let hits = model
-        .knn_active_from_observer(obs, chi, false)
-        .unwrap_or_default();
+    let hits = mixed_until_chi(model, obs, chi);
     let mut added = false;
     for hit in hits {
         if nearest.iter().any(|&(o, _)| o == hit.0) {
@@ -513,7 +507,7 @@ mod tests {
         assert!(!stream.is_active(at05));
         assert!(stream.is_active(at0) && stream.is_active(at1) && stream.is_active(at2));
 
-        // First refresh treats all live as new → close idle at 0.5 is inserted.
+        // Mixed kNN until χ actives includes the close idle at 0.5.
         let nearest = cache.nearest_of(at0);
         assert!(
             nearest.iter().any(|&(o, _)| o == at05),
@@ -567,11 +561,11 @@ mod tests {
         let nearest = cache.nearest_of(at0);
         assert!(
             !nearest.iter().any(|&(o, _)| o == far),
-            "d=100 > chi-th active distance: {nearest:?}"
+            "d=100 > frozen last: {nearest:?}"
         );
         assert!(
             nearest.iter().any(|&(o, _)| o == close),
-            "d=0.25 < chi-th active distance: {nearest:?}"
+            "d=0.25 < frozen last: {nearest:?}"
         );
     }
 
@@ -590,7 +584,45 @@ mod tests {
     }
 
     #[test]
-    fn active_to_idle_fallback_restores_chi_actives() {
+    fn insert_before_remove_keeps_candidate_inside_old_last() {
+        let (mut stream, mut cache, chi, zeta) = idle_between_model();
+        cache.refresh_clusters(&mut stream, chi, zeta, 0.0);
+
+        let at0 = at_x(&stream, 0.0);
+        let at2 = at_x(&stream, 2.0);
+        let last_d = cache.nearest_of(at0).last().expect("nearest").1;
+        assert!((last_d - 2.0).abs() < 1e-12);
+
+        let new = stream.replace(at2, vec![1.8], 0.0).unwrap().observer_index;
+        cache.refresh_clusters(&mut stream, chi, zeta, 0.0);
+
+        let nearest = cache.nearest_of(at0);
+        assert!(
+            nearest.iter().any(|&(o, _)| o == new),
+            "1.8 < old last 2.0 must insert before dropping at2: {nearest:?}"
+        );
+        assert!(!nearest.iter().any(|&(o, _)| o == at2));
+    }
+
+    #[test]
+    fn idle_stays_in_nearest_after_repair() {
+        let (mut stream, mut cache, chi, zeta) = idle_between_model();
+        cache.refresh_clusters(&mut stream, chi, zeta, 0.0);
+        let at0 = at_x(&stream, 0.0);
+        let at05 = at_x(&stream, 0.5);
+        assert!(cache.nearest_of(at0).iter().any(|&(o, _)| o == at05));
+
+        assert!(stream.set_count(at_x(&stream, 2.0), 8.0));
+        cache.refresh_clusters(&mut stream, chi, zeta, 0.0);
+        assert!(
+            cache.nearest_of(at0).iter().any(|&(o, _)| o == at05),
+            "idle must not be dropped: {:?}",
+            cache.nearest_of(at0)
+        );
+    }
+
+    #[test]
+    fn fallback_merges_idle_inside_chi_radius() {
         let (mut stream, mut cache, chi, zeta) = idle_between_model();
         cache.refresh_clusters(&mut stream, chi, zeta, 0.0);
 
@@ -604,12 +636,18 @@ mod tests {
         assert!(!stream.is_active(at1));
         assert!(stream.is_active(at0) && stream.is_active(at2));
 
+        let at05 = at_x(&stream, 0.5);
         let n = cache
             .nearest_of(at0)
             .iter()
             .filter(|&&(o, _)| stream.is_active(o))
             .count();
         assert!(n >= 1);
+        assert!(
+            cache.nearest_of(at0).iter().any(|&(o, _)| o == at05),
+            "include_inactive fallback must keep/merge idle in chi radius: {:?}",
+            cache.nearest_of(at0)
+        );
         let local = cache.per_obs[&at0].local;
         let fresh = stream.knn_active_from_observer(at0, chi, false).unwrap();
         let expected = if fresh.len() >= chi {

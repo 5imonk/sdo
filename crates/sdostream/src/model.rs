@@ -210,8 +210,24 @@ impl SdoStreamModel {
         k_neighbors: usize,
         include_self: bool,
     ) -> Option<Vec<(ObserverIndex, f64)>> {
-        self.core
-            .knn_filtered_from_observer(obs, k_neighbors, include_self, |idx| self.is_active(idx))
+        self.knn_until_active_from_observer(obs, k_neighbors, include_self, false)
+    }
+
+    /// k-NN until `k_neighbors` actives; optionally include idle inside that radius.
+    pub fn knn_until_active_from_observer(
+        &self,
+        obs: ObserverIndex,
+        k_neighbors: usize,
+        include_self: bool,
+        include_inactive: bool,
+    ) -> Option<Vec<(ObserverIndex, f64)>> {
+        self.core.knn_filtered_from_observer(
+            obs,
+            k_neighbors,
+            include_self,
+            include_inactive,
+            |idx| self.is_active(idx),
+        )
     }
 
     /// All observer slots with stream metadata (active and idle).
