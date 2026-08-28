@@ -369,19 +369,13 @@ fn repair_nearest_chi_obs(
         return;
     }
     let need = chi - n;
-    // Inclusive annulus dist ≥ last; empty list searches from 0.
-    let min_radius = nearest.last().map(|&(_, d)| d).unwrap_or(0.0);
-    // Last neighbor is the only possible re-hit (no coincident observers).
-    let k = need + usize::from(!nearest.is_empty());
+    // Exclusive annulus min < dist; empty list uses unrestricted k-NN (incl. dist = 0).
+    let min_radius = nearest.last().map(|&(_, d)| d);
     let hits = model
-        .knn_until_active_from_observer_min(obs, k, false, true, Some(min_radius))
+        .knn_until_active_from_observer_min(obs, need, false, true, min_radius)
         .unwrap_or_default();
-    let last_id = nearest.last().map(|&(id, _)| id);
     let mut added = false;
     for hit in hits {
-        if last_id == Some(hit.0) {
-            continue;
-        }
         nearest.push(hit);
         added = true;
     }

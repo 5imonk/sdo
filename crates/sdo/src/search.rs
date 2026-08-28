@@ -58,14 +58,17 @@ mod tests {
         // k=5, x=3, rho=0.4 → k_idle=2, n_active=3
         let config = SdoConfig::new(5, 3, 0.4, 1, 0);
         let mut model = SdoModel::new(&config);
-        for (coords, count) in [
+        for (i, (coords, count)) in [
             (vec![0.0], 10.0),
             (vec![1.0], 9.0),
             (vec![2.0], 8.0),
             (vec![3.0], 1.0),
             (vec![4.0], 0.5),
-        ] {
-            model.insert_observer(coords, count).unwrap();
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            model.insert_observer(coords, count, &i).unwrap();
         }
         model.fit();
         model
@@ -102,7 +105,12 @@ mod tests {
             .filter(|&(idx, _)| idx != obs)
             .take(m)
             .collect();
-        assert_eq!(from_entry, from_point);
+        let from_entry_idx: Vec<_> = from_entry.iter().map(|&(idx, _)| idx).collect();
+        let from_point_idx: Vec<_> = from_point.iter().map(|&(idx, _)| idx).collect();
+        assert_eq!(from_entry_idx, from_point_idx);
+        for (a, b) in from_entry.iter().zip(from_point.iter()) {
+            assert!((a.1 - b.1).abs() <= mtree::EPSILON_MAX);
+        }
         assert!(!from_entry.iter().any(|&(idx, _)| idx == obs));
     }
 
@@ -110,13 +118,16 @@ mod tests {
     fn knn_filtered_include_inactive_keeps_idle_inside_radius() {
         let config = SdoConfig::new(4, 2, 0.25, 1, 0);
         let mut model = SdoModel::new(&config);
-        for (coords, count) in [
+        for (i, (coords, count)) in [
             (vec![0.0], 10.0),
             (vec![0.5], 1.0),
             (vec![1.0], 9.0),
             (vec![2.0], 8.0),
-        ] {
-            model.insert_observer(coords, count).unwrap();
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            model.insert_observer(coords, count, &i).unwrap();
         }
         model.fit();
         let origin = model.observer_indices()[0];

@@ -1,4 +1,5 @@
 use std::collections::HashMap;
+use std::hash::Hash;
 use std::sync::Arc;
 
 use mtree::distance::EuclideanDistance;
@@ -54,13 +55,16 @@ impl TreeIndex {
     }
 
     /// Insert under a known observer index (maps + tree).
-    pub(crate) fn insert(
+    ///
+    /// `identity` is the M-Tree uniqueness source (row index, timestamp bits, …), not the slot.
+    pub(crate) fn insert<I: Hash>(
         &mut self,
         obs: ObserverIndex,
         coords: Vec<f64>,
         count: f64,
+        identity: &I,
     ) -> std::result::Result<EntryId, DuplicateKey> {
-        let entry_id = self.tree.insert(Point(coords), count)?;
+        let entry_id = self.tree.insert_with_identity(Point(coords), count, identity)?;
         self.entry_by_observer.insert(obs, entry_id);
         self.observer_by_entry.insert(entry_id, obs);
         Ok(entry_id)
@@ -158,7 +162,7 @@ impl TreeIndex {
     ///
     /// Continues until `k_neighbors` hits pass `is_active`. If `include_inactive`,
     /// inactive neighbors inside that radius are returned as well.
-    /// `min_radius` restricts to `dist ≥ min` (M-Tree annulus); `None` searches from 0.
+    /// `min_radius` restricts to `min < dist ≤ ∞` (M-Tree annulus); `None` is unrestricted k-NN.
     pub(crate) fn knn_filtered_from_entry(
         &self,
         obs: ObserverIndex,

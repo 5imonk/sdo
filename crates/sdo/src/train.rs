@@ -27,7 +27,7 @@ pub fn fit(data: &[f64], n_rows: usize, n_cols: usize, config: &SdoConfig) -> Re
         let start = row_idx * n_cols;
         let coords = data[start..start + n_cols].to_vec();
         model
-            .insert_observer(coords, 0.0)
+            .insert_observer(coords, 0.0, &row_idx)
             .map_err(|_| crate::error::SdoError::DuplicateKey)?;
     }
 
@@ -135,10 +135,10 @@ mod tests {
     #[test]
     fn tie_break_determines_active_prefix() {
         let mut model = SdoModel::new(&SdoConfig::new(4, 1, 0.5, 1, 0));
-        let h0 = model.insert_observer(vec![0.0], 5.0).unwrap();
-        let h1 = model.insert_observer(vec![1.0], 5.0).unwrap();
-        let h2 = model.insert_observer(vec![2.0], 5.0).unwrap();
-        let _h3 = model.insert_observer(vec![3.0], 1.0).unwrap();
+        let h0 = model.insert_observer(vec![0.0], 5.0, &0u64).unwrap();
+        let h1 = model.insert_observer(vec![1.0], 5.0, &1u64).unwrap();
+        let h2 = model.insert_observer(vec![2.0], 5.0, &2u64).unwrap();
+        let _h3 = model.insert_observer(vec![3.0], 1.0, &3u64).unwrap();
         assert_eq!(model.n_active_observers(), 2);
         assert!(model.is_active(h0.observer_index));
         assert!(model.is_active(h1.observer_index));
@@ -148,10 +148,10 @@ mod tests {
     #[test]
     fn ensure_active_threshold_caches_until_mutation() {
         let mut model = SdoModel::new(&SdoConfig::new(4, 1, 0.5, 1, 0));
-        let h0 = model.insert_observer(vec![0.0], 5.0).unwrap();
-        let _h1 = model.insert_observer(vec![1.0], 5.0).unwrap();
-        let _h2 = model.insert_observer(vec![2.0], 5.0).unwrap();
-        let _h3 = model.insert_observer(vec![3.0], 1.0).unwrap();
+        let h0 = model.insert_observer(vec![0.0], 5.0, &0u64).unwrap();
+        let _h1 = model.insert_observer(vec![1.0], 5.0, &1u64).unwrap();
+        let _h2 = model.insert_observer(vec![2.0], 5.0, &2u64).unwrap();
+        let _h3 = model.insert_observer(vec![3.0], 1.0, &3u64).unwrap();
         assert!(!model.threshold_cache_is_some());
         model.fit();
         assert!(model.threshold_cache_is_some());
@@ -159,5 +159,16 @@ mod tests {
         assert!(model.threshold_cache_is_some());
         model.set_count(h0.observer_index, 10.0);
         assert!(!model.threshold_cache_is_some());
+    }
+
+    #[test]
+    fn same_coords_different_identity_are_allowed() {
+        let mut model = SdoModel::new(&SdoConfig::new(2, 1, 0.0, 1, 0));
+        let a = model.insert_observer(vec![0.0], 1.0, &10u64).unwrap();
+        let b = model.insert_observer(vec![0.0], 1.0, &20u64).unwrap();
+        assert_ne!(a.observer_index, b.observer_index);
+        assert!(model
+            .insert_observer(vec![0.0], 1.0, &10u64)
+            .is_err());
     }
 }

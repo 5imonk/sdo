@@ -326,7 +326,7 @@ dependencies = [
 [[package]]
 name = "mtree"
 version = "0.1.0"
-source = "git+https://github.com/5imonk/mtree?branch=main#2583c96a67d2c973dc80f29273fa4e35b22a221a"
+source = "git+https://github.com/5imonk/mtree?branch=main#1d0c73e178b3746426c2528401c66f85a0f7f2a2"
 dependencies = [
  "num-traits",
  "rayon",
