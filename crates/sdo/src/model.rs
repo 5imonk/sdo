@@ -167,20 +167,45 @@ impl SdoModel {
         self.live.knn_from_entry(obs, k_neighbors, include_self)
     }
 
-    /// k-NN from a stored observer, keeping hits that pass `is_active`.
+    /// k-NN from a stored observer until `k_neighbors` pass `is_active`.
+    ///
+    /// `include_inactive`: also return inactive neighbors inside that radius.
     pub fn knn_filtered_from_observer(
         &self,
         obs: ObserverIndex,
         k_neighbors: usize,
         include_self: bool,
+        include_inactive: bool,
         is_active: impl Fn(ObserverIndex) -> bool,
     ) -> Option<Vec<(ObserverIndex, f64)>> {
-        self.live
-            .knn_filtered_from_entry(obs, k_neighbors, include_self, |entry_id, _count| {
-                self.live
-                    .observer_index(entry_id)
-                    .is_some_and(&is_active)
-            })
+        self.knn_filtered_from_observer_min(
+            obs,
+            k_neighbors,
+            include_self,
+            include_inactive,
+            None,
+            is_active,
+        )
+    }
+
+    /// Like [`Self::knn_filtered_from_observer`], restricted to `dist ≥ min_radius`.
+    pub fn knn_filtered_from_observer_min(
+        &self,
+        obs: ObserverIndex,
+        k_neighbors: usize,
+        include_self: bool,
+        include_inactive: bool,
+        min_radius: Option<f64>,
+        is_active: impl Fn(ObserverIndex) -> bool,
+    ) -> Option<Vec<(ObserverIndex, f64)>> {
+        self.live.knn_filtered_from_entry(
+            obs,
+            k_neighbors,
+            include_self,
+            include_inactive,
+            min_radius,
+            |entry_id, _count| self.live.observer_index(entry_id).is_some_and(&is_active),
+        )
     }
 
     /// k-nearest **active** observers from a stored observer.
@@ -192,7 +217,9 @@ impl SdoModel {
         k_neighbors: usize,
         include_self: bool,
     ) -> Option<Vec<(ObserverIndex, f64)>> {
-        self.knn_filtered_from_observer(obs, k_neighbors, include_self, |idx| self.is_active(idx))
+        self.knn_filtered_from_observer(obs, k_neighbors, include_self, false, |idx| {
+            self.is_active(idx)
+        })
     }
 
     pub fn n_observers(&self) -> usize {

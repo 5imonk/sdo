@@ -155,23 +155,32 @@ impl TreeIndex {
     }
 
     /// Filtered k-NN from a stored observer. `None` if `obs` is not in the tree.
+    ///
+    /// Continues until `k_neighbors` hits pass `is_active`. If `include_inactive`,
+    /// inactive neighbors inside that radius are returned as well.
+    /// `min_radius` restricts to `dist ≥ min` (M-Tree annulus); `None` searches from 0.
     pub(crate) fn knn_filtered_from_entry(
         &self,
         obs: ObserverIndex,
         k_neighbors: usize,
         include_self: bool,
+        include_inactive: bool,
+        min_radius: Option<f64>,
         is_active: impl Fn(EntryId, &f64) -> bool,
     ) -> Option<Vec<(ObserverIndex, f64)>> {
         let entry = self.entry_id(obs)?;
         if k_neighbors == 0 {
             return Some(Vec::new());
         }
-        let hits = self.tree.knn_from_entry(
-            entry,
-            k_neighbors,
-            include_self,
-            KnnConfig::new().with_active(is_active),
-        )?;
+        let mut cfg = KnnConfig::new()
+            .with_active(is_active)
+            .include_inactive(include_inactive);
+        if let Some(r) = min_radius {
+            cfg = cfg.min_radius(r);
+        }
+        let hits = self
+            .tree
+            .knn_from_entry(entry, k_neighbors, include_self, cfg)?;
         Some(self.map_knn_hits(hits))
     }
 }

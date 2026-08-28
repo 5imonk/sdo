@@ -107,6 +107,34 @@ mod tests {
     }
 
     #[test]
+    fn knn_filtered_include_inactive_keeps_idle_inside_radius() {
+        let config = SdoConfig::new(4, 2, 0.25, 1, 0);
+        let mut model = SdoModel::new(&config);
+        for (coords, count) in [
+            (vec![0.0], 10.0),
+            (vec![0.5], 1.0),
+            (vec![1.0], 9.0),
+            (vec![2.0], 8.0),
+        ] {
+            model.insert_observer(coords, count).unwrap();
+        }
+        model.fit();
+        let origin = model.observer_indices()[0];
+        let only_active = model
+            .knn_filtered_from_observer(origin, 2, false, false, |obs| model.is_active(obs))
+            .unwrap();
+        let mixed = model
+            .knn_filtered_from_observer(origin, 2, false, true, |obs| model.is_active(obs))
+            .unwrap();
+        assert_eq!(only_active.len(), 2);
+        assert!(mixed.len() > only_active.len());
+        let idle = model.observer_indices()[1];
+        assert!(!model.is_active(idle));
+        assert!(mixed.iter().any(|&(obs, _)| obs == idle));
+        assert!(!only_active.iter().any(|&(obs, _)| obs == idle));
+    }
+
+    #[test]
     fn score_row_matches_manual_active_median() {
         let model = model_with_idle();
         for row in [[0.25], [1.5], [3.5], [-1.0]] {

@@ -58,21 +58,26 @@ impl CutoffCache {
         zeta: f64,
         now: f64,
     ) {
+        // Fit the stream model, then repair nearest lists and local cutoffs.
         model.fit(now);
         self.repair_nearest(model, chi);
         self.seen_epoch = model.active_epoch();
         self.clusters.clear();
 
+        // Stable order so DFS components are deterministic.
         let mut actives: Vec<ObserverIndex> = self.actives.iter().copied().collect();
         actives.sort_unstable();
 
+        // First refresh: seed global from the current local median so DFS has a cutoff.
         let mut locals: Vec<f64> = actives.iter().map(|&o| self.per_obs[&o].local).collect();
         if !self.global_ready {
             self.global = median_f64(&mut locals);
             self.global_ready = true;
         }
+        // Later refreshes keep last epoch's global (lagged) for this DFS.
         let global_for_dfs = self.global;
 
+        // Connected components of actives under the zeta-blended cutoff graph.
         let mut processed = HashSet::new();
         for &obs in &actives {
             if processed.contains(&obs) {
@@ -91,11 +96,14 @@ impl CutoffCache {
             self.clusters.push(component);
         }
 
+        // Store this epoch's local median as the lagged global for the next DFS.
         self.global = median_f64(&mut locals);
         self.global_ready = true;
     }
 
+    /// Incremental repair of per-observer nearest lists after observer/active-set changes.
     fn repair_nearest(&mut self, model: &SdoStreamModel, chi: usize) {
+        // Current live observers and the subset that is active this epoch.
         let live_now: HashSet<ObserverIndex> = model.observer_indices().into_iter().collect();
         let actives_now: HashSet<ObserverIndex> = live_now
             .iter()
@@ -103,11 +111,7 @@ impl CutoffCache {
             .filter(|&obs| model.is_active(obs))
             .collect();
 
-        self.per_obs.retain(|obs, _| live_now.contains(obs));
-        for cutoff in self.per_obs.values_mut() {
-            cutoff.nearest.retain(|(obs, _)| live_now.contains(obs));
-        }
-
+        // New observers, plus those that just became active (must enter others' lists).
         let to_insert: Vec<ObserverIndex> = live_now
             .iter()
             .copied()
@@ -117,20 +121,31 @@ impl CutoffCache {
             })
             .collect();
 
-        let existing: Vec<ObserverIndex> = self.per_obs.keys().copied().collect();
+        // Offer those candidates into existing live observers' nearest lists (if closer than last).
+        let existing: Vec<ObserverIndex> = self
+            .per_obs
+            .keys()
+            .copied()
+            .filter(|obs| live_now.contains(obs))
+            .collect();
         for obs in existing {
             let cutoff = self.per_obs.get_mut(&obs).expect("existing cutoff");
-            insert_candidates(&mut cutoff.nearest, model, obs, &to_insert, chi);
+            insert_candidates(&mut cutoff.nearest, model, obs, &to_insert);
         }
 
+        // Drop removed observers from the cache and from remaining nearest lists.
+        self.per_obs.retain(|obs, _| live_now.contains(obs));
+        for cutoff in self.per_obs.values_mut() {
+            cutoff.nearest.retain(|(obs, _)| live_now.contains(obs));
+        }
+
+        // Seed nearest lists for observers that were not cached yet.
         for &obs in &live_now {
             if self.per_obs.contains_key(&obs) {
                 continue;
             }
-            let mut nearest = model
-                .knn_active_from_observer(obs, chi, false)
-                .unwrap_or_default();
-            insert_candidates(&mut nearest, model, obs, &to_insert, chi);
+            let mut nearest = get_nearest_chi_obs(model, obs, chi);
+            insert_candidates(&mut nearest, model, obs, &to_insert);
             self.per_obs.insert(
                 obs,
                 ObserverCutoff {
@@ -140,11 +155,12 @@ impl CutoffCache {
             );
         }
 
+        // If a list still has fewer than chi active neighbors, merge a KNN refill; then recompute local.
         for (&obs, cutoff) in &mut self.per_obs {
             let n = count_actives(&cutoff.nearest, model);
             let others = actives_now.len() - usize::from(actives_now.contains(&obs));
             if n < chi && others > n {
-                merge_active_knn(&mut cutoff.nearest, model, obs, chi);
+                repair_nearest_chi_obs(&mut cutoff.nearest, model, obs, chi);
             }
             cutoff.local = local_from_nearest(&cutoff.nearest, model, chi);
         }
@@ -217,6 +233,7 @@ fn has_edge(distance: f64, local: f64, zeta: f64, global: f64) -> bool {
     distance < final_of(local, zeta, global)
 }
 
+/// Walk the undirected cutoff graph from `obs` and collect one connected component.
 fn dfs_component(
     per_obs: &HashMap<ObserverIndex, ObserverCutoff>,
     actives: &HashSet<ObserverIndex>,
@@ -231,16 +248,20 @@ fn dfs_component(
     let Some(node) = per_obs.get(&obs) else {
         return;
     };
+    // nearest is distance-ascending: once a neighbor is too far, all later ones are too.
     for &(neighbor, distance) in &node.nearest {
         if !has_edge(distance, node.local, zeta, global) {
             break;
         }
+        // Idle observers and already-visited nodes are not cluster members.
         if !actives.contains(&neighbor) || processed.contains(&neighbor) {
             continue;
         }
+        // Neighbor's local cutoff is required for the mutual-edge check below.
         let Some(other) = per_obs.get(&neighbor) else {
             continue;
         };
+        // Edge is mutual: both endpoints must accept the same distance under their own cutoff.
         if has_edge(distance, other.local, zeta, global) {
             dfs_component(
                 per_obs, actives, neighbor, zeta, global, component, processed,
@@ -293,36 +314,19 @@ fn local_from_nearest(nearest: &[(ObserverIndex, f64)], model: &SdoStreamModel, 
     }
 }
 
-/// χ-th active neighbor, or +∞ if the list has fewer than χ actives.
-fn chi_th_threshold(
-    nearest: &[(ObserverIndex, f64)],
-    model: &SdoStreamModel,
-    chi: usize,
-) -> (ObserverIndex, f64) {
-    let mut seen = 0usize;
-    for &(obs, d) in nearest {
-        if !model.is_active(obs) {
-            continue;
-        }
-        seen += 1;
-        if seen >= chi {
-            return (obs, d);
-        }
-    }
-    (ObserverIndex::MAX, f64::INFINITY)
-}
-
 fn insert_candidates(
     nearest: &mut Vec<(ObserverIndex, f64)>,
     model: &SdoStreamModel,
     obs: ObserverIndex,
     candidates: &[ObserverIndex],
-    chi: usize,
 ) {
     let Some(coords) = model.coords(obs) else {
         return;
     };
-    let thresh = chi_th_threshold(nearest, model, chi);
+    let thresh = nearest
+        .last()
+        .copied()
+        .unwrap_or((ObserverIndex::MAX, f64::INFINITY));
     let mut added = false;
     for &cand in candidates {
         if cand == obs || !model.has_observer(cand) {
@@ -343,18 +347,39 @@ fn insert_candidates(
     }
 }
 
-fn merge_active_knn(
+fn get_nearest_chi_obs(
+    model: &SdoStreamModel,
+    obs: ObserverIndex,
+    chi: usize,
+) -> Vec<(ObserverIndex, f64)> {
+    model
+        .knn_until_active_from_observer(obs, chi, false, true)
+        .unwrap_or_default()
+}
+
+/// Append missing actives beyond the current list radius until `chi` actives are covered.
+fn repair_nearest_chi_obs(
     nearest: &mut Vec<(ObserverIndex, f64)>,
     model: &SdoStreamModel,
     obs: ObserverIndex,
     chi: usize,
 ) {
+    let n = count_actives(nearest, model);
+    if n >= chi {
+        return;
+    }
+    let need = chi - n;
+    // Inclusive annulus dist ≥ last; empty list searches from 0.
+    let min_radius = nearest.last().map(|&(_, d)| d).unwrap_or(0.0);
+    // Last neighbor is the only possible re-hit (no coincident observers).
+    let k = need + usize::from(!nearest.is_empty());
     let hits = model
-        .knn_active_from_observer(obs, chi, false)
+        .knn_until_active_from_observer_min(obs, k, false, true, Some(min_radius))
         .unwrap_or_default();
+    let last_id = nearest.last().map(|&(id, _)| id);
     let mut added = false;
     for hit in hits {
-        if nearest.iter().any(|&(o, _)| o == hit.0) {
+        if last_id == Some(hit.0) {
             continue;
         }
         nearest.push(hit);
@@ -513,7 +538,7 @@ mod tests {
         assert!(!stream.is_active(at05));
         assert!(stream.is_active(at0) && stream.is_active(at1) && stream.is_active(at2));
 
-        // First refresh treats all live as new → close idle at 0.5 is inserted.
+        // Mixed kNN until χ actives includes the close idle at 0.5.
         let nearest = cache.nearest_of(at0);
         assert!(
             nearest.iter().any(|&(o, _)| o == at05),
@@ -567,11 +592,11 @@ mod tests {
         let nearest = cache.nearest_of(at0);
         assert!(
             !nearest.iter().any(|&(o, _)| o == far),
-            "d=100 > chi-th active distance: {nearest:?}"
+            "d=100 > frozen last: {nearest:?}"
         );
         assert!(
             nearest.iter().any(|&(o, _)| o == close),
-            "d=0.25 < chi-th active distance: {nearest:?}"
+            "d=0.25 < frozen last: {nearest:?}"
         );
     }
 
@@ -590,7 +615,45 @@ mod tests {
     }
 
     #[test]
-    fn active_to_idle_fallback_restores_chi_actives() {
+    fn insert_before_remove_keeps_candidate_inside_old_last() {
+        let (mut stream, mut cache, chi, zeta) = idle_between_model();
+        cache.refresh_clusters(&mut stream, chi, zeta, 0.0);
+
+        let at0 = at_x(&stream, 0.0);
+        let at2 = at_x(&stream, 2.0);
+        let last_d = cache.nearest_of(at0).last().expect("nearest").1;
+        assert!((last_d - 2.0).abs() < 1e-12);
+
+        let new = stream.replace(at2, vec![1.8], 0.0).unwrap().observer_index;
+        cache.refresh_clusters(&mut stream, chi, zeta, 0.0);
+
+        let nearest = cache.nearest_of(at0);
+        assert!(
+            nearest.iter().any(|&(o, _)| o == new),
+            "1.8 < old last 2.0 must insert before dropping at2: {nearest:?}"
+        );
+        assert!(!nearest.iter().any(|&(o, _)| o == at2));
+    }
+
+    #[test]
+    fn idle_stays_in_nearest_after_repair() {
+        let (mut stream, mut cache, chi, zeta) = idle_between_model();
+        cache.refresh_clusters(&mut stream, chi, zeta, 0.0);
+        let at0 = at_x(&stream, 0.0);
+        let at05 = at_x(&stream, 0.5);
+        assert!(cache.nearest_of(at0).iter().any(|&(o, _)| o == at05));
+
+        assert!(stream.set_count(at_x(&stream, 2.0), 8.0));
+        cache.refresh_clusters(&mut stream, chi, zeta, 0.0);
+        assert!(
+            cache.nearest_of(at0).iter().any(|&(o, _)| o == at05),
+            "idle must not be dropped: {:?}",
+            cache.nearest_of(at0)
+        );
+    }
+
+    #[test]
+    fn fallback_merges_idle_inside_chi_radius() {
         let (mut stream, mut cache, chi, zeta) = idle_between_model();
         cache.refresh_clusters(&mut stream, chi, zeta, 0.0);
 
@@ -604,12 +667,18 @@ mod tests {
         assert!(!stream.is_active(at1));
         assert!(stream.is_active(at0) && stream.is_active(at2));
 
+        let at05 = at_x(&stream, 0.5);
         let n = cache
             .nearest_of(at0)
             .iter()
             .filter(|&&(o, _)| stream.is_active(o))
             .count();
         assert!(n >= 1);
+        assert!(
+            cache.nearest_of(at0).iter().any(|&(o, _)| o == at05),
+            "include_inactive fallback must keep/merge idle in chi radius: {:?}",
+            cache.nearest_of(at0)
+        );
         let local = cache.per_obs[&at0].local;
         let fresh = stream.knn_active_from_observer(at0, chi, false).unwrap();
         let expected = if fresh.len() >= chi {
