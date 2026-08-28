@@ -221,11 +221,30 @@ impl SdoStreamModel {
         include_self: bool,
         include_inactive: bool,
     ) -> Option<Vec<(ObserverIndex, f64)>> {
-        self.core.knn_filtered_from_observer(
+        self.knn_until_active_from_observer_min(
             obs,
             k_neighbors,
             include_self,
             include_inactive,
+            None,
+        )
+    }
+
+    /// Like [`Self::knn_until_active_from_observer`], restricted to `dist ≥ min_radius`.
+    pub fn knn_until_active_from_observer_min(
+        &self,
+        obs: ObserverIndex,
+        k_neighbors: usize,
+        include_self: bool,
+        include_inactive: bool,
+        min_radius: Option<f64>,
+    ) -> Option<Vec<(ObserverIndex, f64)>> {
+        self.core.knn_filtered_from_observer_min(
+            obs,
+            k_neighbors,
+            include_self,
+            include_inactive,
+            min_radius,
             |idx| self.is_active(idx),
         )
     }
