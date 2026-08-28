@@ -41,10 +41,10 @@ impl SdoStreamModel {
         let points = spec.resolve_points(k, n_features, rng);
         let counts = spec.resolve_counts(k, rng);
 
-        for (coords, count) in points.into_iter().zip(counts) {
+        for (i, (coords, count)) in points.into_iter().zip(counts).enumerate() {
             let handle = model
                 .core
-                .insert_observer(coords, count)
+                .insert_observer(coords, count, &i)
                 .map_err(|DuplicateKey| SdoStreamError::Sdo(SdoError::DuplicateKey))?;
             model.stream_meta.insert(
                 handle.observer_index,
@@ -230,7 +230,7 @@ impl SdoStreamModel {
         )
     }
 
-    /// Like [`Self::knn_until_active_from_observer`], restricted to `dist ≥ min_radius`.
+    /// Like [`Self::knn_until_active_from_observer`], restricted to `min_radius < dist ≤ ∞`.
     pub fn knn_until_active_from_observer_min(
         &self,
         obs: ObserverIndex,
@@ -289,7 +289,7 @@ impl SdoStreamModel {
         coords: Vec<f64>,
         now: f64,
     ) -> std::result::Result<ObserverHandle, DuplicateKey> {
-        let handle = self.core.insert_observer(coords, 1.0)?;
+        let handle = self.core.insert_observer(coords, 1.0, &now.to_bits())?;
         self.stream_meta.insert(
             handle.observer_index,
             StreamMeta {

@@ -108,7 +108,7 @@ mod tests {
     fn faded_obs_count_decays_with_time() {
         let fading = 0.99;
         let mut model = SdoModel::new(&sdo::SdoConfig::new(1, 1, 0.1, 1, 0));
-        let handle = model.insert_observer(vec![0.0], 10.0).unwrap();
+        let handle = model.insert_observer(vec![0.0], 10.0, &0u64).unwrap();
         let meta = StreamMeta {
             obs_at: 0.0,
             age: 10.0,
@@ -124,8 +124,8 @@ mod tests {
     fn observer_is_worse_uses_obs_over_age() {
         let fading = 0.99;
         let mut core = SdoModel::new(&sdo::SdoConfig::new(2, 1, 0.0, 1, 0));
-        let h0 = core.insert_observer(vec![0.0], 2.0).unwrap();
-        let h1 = core.insert_observer(vec![1.0], 6.0).unwrap();
+        let h0 = core.insert_observer(vec![0.0], 2.0, &0u64).unwrap();
+        let h1 = core.insert_observer(vec![1.0], 6.0, &1u64).unwrap();
         let mut meta = HashMap::new();
         meta.insert(
             h0.observer_index,

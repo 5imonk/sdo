@@ -1,3 +1,4 @@
+use std::hash::Hash;
 use std::sync::Arc;
 
 use mtree::node::ObjectNode;
@@ -98,14 +99,15 @@ impl SdoModel {
         self.live.coords(obs)
     }
 
-    pub fn insert_observer(
+    pub fn insert_observer<I: Hash>(
         &mut self,
         coords: Vec<f64>,
         count: f64,
+        identity: &I,
     ) -> std::result::Result<ObserverHandle, DuplicateKey> {
         let obs = self.next_observer_index;
         self.next_observer_index += 1;
-        let entry_id = self.live.insert(obs, coords, count)?;
+        let entry_id = self.live.insert(obs, coords, count, identity)?;
         self.observers.push(obs);
         self.invalidate_threshold_cache();
         Ok(ObserverHandle {
@@ -188,7 +190,7 @@ impl SdoModel {
         )
     }
 
-    /// Like [`Self::knn_filtered_from_observer`], restricted to `dist ≥ min_radius`.
+    /// Like [`Self::knn_filtered_from_observer`], restricted to `min_radius < dist ≤ ∞`.
     pub fn knn_filtered_from_observer_min(
         &self,
         obs: ObserverIndex,
