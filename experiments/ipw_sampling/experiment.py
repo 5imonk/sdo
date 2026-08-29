@@ -158,7 +158,7 @@ def plot(
 
     for ax in axes:
         ax.set_aspect("equal")
-        ax.legend(loc="upper right", fontsize=8)
+        # ax.legend(loc="upper right", fontsize=8)
 
     fig.tight_layout()
     if out:
