@@ -6,6 +6,15 @@ Two standalone Python experiments on two clearly separated 2D Gaussians, an SDO-
 - **Experiment 2** treats those shares as unknown: local `p_hat` comes from unweighted nearest-observer scores; sampling and later scoring use `1/p_hat`.
 - **Experiment 3** draws observers uniformly (like experiment 2) and scores hits as `+1` (no `1/p_g`). Only experiment 1 uses IPW draws.
 
+All three with the same flags and seed:
+
+```bash
+./experiments/run_all.sh
+SEED=123 ./experiments/run_all.sh --p1 0.9 --p2 0.1 --k 60 --m 5
+```
+
+Plots: `experiments/exp1_ipw_sampling.png`, `exp2_ipw_nn_sampling.png`, `exp3_unweighted_hits.png`. Override via `N`, `P1`, `P2`, `K`, `X`, `RHO`, `M`, `P`, `SEED`, `OUTDIR`, `PYTHON`.
+
 ## Experiment 1: known shares
 
 ### Idea
