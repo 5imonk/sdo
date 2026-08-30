@@ -1,0 +1,4 @@
+nn_active_observers.png
+__pycache__/
+*.pyc
+.venv/
