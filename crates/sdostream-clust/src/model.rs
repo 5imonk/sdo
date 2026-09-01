@@ -15,6 +15,8 @@ pub struct SdoStreamClustModel {
     labels: ClusterLabelState,
     chi: usize,
     zeta: f64,
+    nearest_radius_safeguard: f64,
+    nearest_chi_safeguard: usize,
 }
 
 impl SdoStreamClustModel {
@@ -27,6 +29,8 @@ impl SdoStreamClustModel {
             labels: ClusterLabelState::new(),
             chi: config.chi,
             zeta: config.zeta,
+            nearest_radius_safeguard: config.nearest_radius_safeguard,
+            nearest_chi_safeguard: config.nearest_chi_safeguard,
         })
     }
 
@@ -49,8 +53,14 @@ impl SdoStreamClustModel {
     /// Warm active cutoff, DFS components, assign semantic labels, update L_ω with batch age.
     pub fn fit(&mut self, now: f64, timestamps: &[f64]) {
         self.stream.fit(now);
-        self.cutoffs
-            .refresh_clusters(&mut self.stream, self.chi, self.zeta, now);
+        self.cutoffs.refresh_clusters(
+            &mut self.stream,
+            self.chi,
+            self.zeta,
+            self.nearest_radius_safeguard,
+            self.nearest_chi_safeguard,
+            now,
+        );
 
         let contrib = if timestamps.is_empty() {
             1.0
@@ -69,20 +79,40 @@ impl SdoStreamClustModel {
 
     /// Local cutoff for an active observer (`None` if idle / missing).
     pub fn local_cutoff(&mut self, obs: ObserverIndex, now: f64) -> Option<f64> {
-        self.cutoffs
-            .local_cutoff(&mut self.stream, obs, self.chi, self.zeta, now)
+        self.cutoffs.local_cutoff(
+            &mut self.stream,
+            obs,
+            self.chi,
+            self.zeta,
+            self.nearest_radius_safeguard,
+            self.nearest_chi_safeguard,
+            now,
+        )
     }
 
     /// Lagged global cutoff (median of locals from the last cluster refresh).
     pub fn global_cutoff(&mut self, now: f64) -> f64 {
-        self.cutoffs
-            .global_cutoff(&mut self.stream, self.chi, self.zeta, now)
+        self.cutoffs.global_cutoff(
+            &mut self.stream,
+            self.chi,
+            self.zeta,
+            self.nearest_radius_safeguard,
+            self.nearest_chi_safeguard,
+            now,
+        )
     }
 
     /// Weighted cutoff: `ζ · local + (1 − ζ) · global`.
     pub fn final_cutoff(&mut self, obs: ObserverIndex, now: f64) -> Option<f64> {
-        self.cutoffs
-            .final_cutoff(&mut self.stream, obs, self.chi, self.zeta, now)
+        self.cutoffs.final_cutoff(
+            &mut self.stream,
+            obs,
+            self.chi,
+            self.zeta,
+            self.nearest_radius_safeguard,
+            self.nearest_chi_safeguard,
+            now,
+        )
     }
 
     /// Connected components among active observers from the last [`Self::fit`].

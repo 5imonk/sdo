@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use mtree::distance::EuclideanDistance;
 use mtree::node::ObjectNode;
-use mtree::{DuplicateKey, EntryId, KnnConfig, MTree, Point};
+use mtree::{DuplicateKey, EntryId, KnnConfig, MTree, Point, RangeSearchConfig, SearchConfig};
 
 /// Stabile Observer-Identität (monoton vergeben, nie wiederverwendet).
 pub type ObserverIndex = usize;
@@ -64,7 +64,9 @@ impl TreeIndex {
         count: f64,
         identity: &I,
     ) -> std::result::Result<EntryId, DuplicateKey> {
-        let entry_id = self.tree.insert_with_identity(Point(coords), count, identity)?;
+        let entry_id = self
+            .tree
+            .insert_with_identity(Point(coords), count, identity)?;
         self.entry_by_observer.insert(obs, entry_id);
         self.observer_by_entry.insert(entry_id, obs);
         Ok(entry_id)
@@ -162,7 +164,8 @@ impl TreeIndex {
     ///
     /// Continues until `k_neighbors` hits pass `is_active`. If `include_inactive`,
     /// inactive neighbors inside that radius are returned as well.
-    /// `min_radius` restricts to `min < dist ≤ ∞` (M-Tree annulus); `None` is unrestricted k-NN.
+    /// `min_radius` / `max_radius` restrict to `min < dist ≤ max` (M-Tree annulus);
+    /// `None` is 0 / ∞.
     pub(crate) fn knn_filtered_from_entry(
         &self,
         obs: ObserverIndex,
@@ -170,6 +173,7 @@ impl TreeIndex {
         include_self: bool,
         include_inactive: bool,
         min_radius: Option<f64>,
+        max_radius: Option<f64>,
         is_active: impl Fn(EntryId, &f64) -> bool,
     ) -> Option<Vec<(ObserverIndex, f64)>> {
         let entry = self.entry_id(obs)?;
@@ -182,9 +186,49 @@ impl TreeIndex {
         if let Some(r) = min_radius {
             cfg = cfg.min_radius(r);
         }
+        if let Some(r) = max_radius {
+            cfg = cfg.max_radius(r);
+        }
         let hits = self
             .tree
             .knn_from_entry(entry, k_neighbors, include_self, cfg)?;
         Some(self.map_knn_hits(hits))
+    }
+
+    /// All other live observers with `min < dist ≤ max` (`min = None` → ball `dist ≤ max`).
+    pub(crate) fn neighbors_annulus_from_entry(
+        &self,
+        obs: ObserverIndex,
+        min_radius: Option<f64>,
+        max_radius: f64,
+    ) -> Option<Vec<(ObserverIndex, f64)>> {
+        let entry = self.entry_id(obs)?;
+        let node = self.tree.get(entry)?;
+        let needle = node.key().clone();
+        let self_id = entry;
+        let hits: Vec<(ObserverIndex, f64)> = if let Some(min_r) = min_radius {
+            self.tree
+                .search(&needle, SearchConfig::new(min_r, max_radius))
+                .filter_map(|(hit, d)| {
+                    if hit.id == self_id {
+                        return None;
+                    }
+                    let idx = self.observer_by_entry.get(&hit.id).copied()?;
+                    Some((idx, d))
+                })
+                .collect()
+        } else {
+            self.tree
+                .range_search(&needle, RangeSearchConfig::new(max_radius))
+                .filter_map(|(hit, d)| {
+                    if hit.id == self_id {
+                        return None;
+                    }
+                    let idx = self.observer_by_entry.get(&hit.id).copied()?;
+                    Some((idx, d))
+                })
+                .collect()
+        };
+        Some(hits)
     }
 }
