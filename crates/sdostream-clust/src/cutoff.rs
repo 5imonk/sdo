@@ -10,11 +10,14 @@ struct ObserverCutoff {
     nearest: Vec<(ObserverIndex, f64)>,
 }
 
+/// Fraction of `radius_safeguard` used as the coverage/DFS-growth trigger.
+const COVERAGE_TRIGGER_FRAC: f64 = 0.25;
+
 /// Per-observer nearest/local cutoffs, lagged global median, and DFS components.
 #[derive(Debug, Clone)]
 pub(crate) struct CutoffCache {
     per_obs: HashMap<ObserverIndex, ObserverCutoff>,
-    /// Lagged global median used by the next DFS (updated at end of each refresh).
+    /// This epoch's local median; used as lagged global for the next coverage fill.
     global: f64,
     global_ready: bool,
     seen_epoch: u64,
@@ -58,7 +61,7 @@ impl CutoffCache {
         self.refresh_clusters(model, chi, zeta, radius_safeguard, chi_safeguard, now);
     }
 
-    /// Repair nearest/local, run DFS clusters, then update lagged global.
+    /// Repair nearest lists, refresh locals/global, then run DFS clusters.
     pub(crate) fn refresh_clusters(
         &mut self,
         model: &mut SdoStreamModel,
@@ -68,9 +71,30 @@ impl CutoffCache {
         chi_safeguard: usize,
         now: f64,
     ) {
-        // Fit the stream model, then repair nearest lists and local cutoffs.
         model.fit(now);
-        self.repair_nearest(model, chi, chi_safeguard, self.global_ready);
+
+        let mut global_alt = self.global;
+        if !self.global_ready {
+            // No lagged global yet: χ-seed locals, then coverage with that seed.
+            self.repair_and_ensure_nearest(model, chi, chi_safeguard, radius_safeguard, None);
+            global_alt = self.median_local();
+            self.repair_and_ensure_nearest(
+                model,
+                chi,
+                chi_safeguard,
+                radius_safeguard,
+                Some(global_alt),
+            );
+        } else {
+            self.repair_and_ensure_nearest(
+                model,
+                chi,
+                chi_safeguard,
+                radius_safeguard,
+                Some(global_alt),
+            );
+        }
+
         self.seen_epoch = model.active_epoch();
         self.clusters.clear();
 
@@ -78,16 +102,13 @@ impl CutoffCache {
         let mut actives: Vec<ObserverIndex> = self.actives.iter().copied().collect();
         actives.sort_unstable();
 
-        // First refresh: seed global from the current local median so DFS has a cutoff.
-        let mut locals: Vec<f64> = actives.iter().map(|&o| self.per_obs[&o].local).collect();
-        if !self.global_ready {
-            self.global = median_f64(&mut locals);
-            self.global_ready = true;
-        }
-        // Later refreshes keep last epoch's global (lagged) for this DFS.
-        let global_for_dfs = self.global;
-
-        self.ensure_nearest_coverage(model, chi, chi_safeguard, radius_safeguard, global_for_dfs);
+        let global_new = self.median_local();
+        let trigger_r = global_alt * (1.0 + COVERAGE_TRIGGER_FRAC * radius_safeguard);
+        let global_for_dfs = if global_new > trigger_r {
+            global_alt
+        } else {
+            global_new
+        };
 
         // Connected components of actives under the zeta-blended cutoff graph.
         let mut processed = HashSet::new();
@@ -108,19 +129,30 @@ impl CutoffCache {
             self.clusters.push(component);
         }
 
-        // Store this epoch's local median as the lagged global for the next DFS.
-        let mut locals: Vec<f64> = actives.iter().map(|&o| self.per_obs[&o].local).collect();
-        self.global = median_f64(&mut locals);
+        self.global = global_new;
         self.global_ready = true;
     }
 
-    /// Incremental repair of per-observer nearest lists after observer/active-set changes.
-    fn repair_nearest(
+    fn median_local(&self) -> f64 {
+        let mut locals: Vec<f64> = self
+            .actives
+            .iter()
+            .filter_map(|o| self.per_obs.get(o).map(|c| c.local))
+            .collect();
+        median_f64(&mut locals)
+    }
+
+    /// Incremental repair plus coverage fill of per-observer nearest lists.
+    ///
+    /// `global = None` seeds new lists with χ-kNN (warmup). `Some(g)` range-fills
+    /// to `g·(1+ε)` when the list does not yet reach `g·(1+0.25ε)`.
+    fn repair_and_ensure_nearest(
         &mut self,
         model: &SdoStreamModel,
         chi: usize,
         chi_safeguard: usize,
-        global_ready: bool,
+        radius_safeguard: f64,
+        global: Option<f64>,
     ) {
         // Current live observers and the subset that is active this epoch.
         let live_now: HashSet<ObserverIndex> = model.observer_indices().into_iter().collect();
@@ -159,13 +191,12 @@ impl CutoffCache {
         }
 
         // Seed nearest lists for observers that were not cached yet.
-        // Epoch 0: χ-kNN so locals exist before global is known. Later: empty; range fill follows.
         let seed_chi = chi.saturating_add(chi_safeguard);
         for &obs in &live_now {
             if self.per_obs.contains_key(&obs) {
                 continue;
             }
-            let mut nearest = if global_ready {
+            let mut nearest = if global.is_some() {
                 Vec::new()
             } else {
                 get_nearest_chi_obs(model, obs, seed_chi)
@@ -180,50 +211,42 @@ impl CutoffCache {
             );
         }
 
-        for cutoff in self.per_obs.values_mut() {
-            cutoff.local = local_from_nearest(&cutoff.nearest, model, chi);
-        }
-
         self.live = live_now;
         self.actives = actives_now;
-    }
 
-    /// Fill each list to χ(+extra) actives and all live observers within `global·(1+ε)`.
-    fn ensure_nearest_coverage(
-        &mut self,
-        model: &SdoStreamModel,
-        chi: usize,
-        chi_safeguard: usize,
-        radius_safeguard: f64,
-        global: f64,
-    ) {
-        let need_chi = chi.saturating_add(chi_safeguard);
-        let cover_r = global * (1.0 + radius_safeguard);
-        let live = self.live.clone();
-        let observers: Vec<ObserverIndex> = self.per_obs.keys().copied().collect();
-        for obs in observers {
-            let others_active = self.actives.len() - usize::from(self.actives.contains(&obs));
-            let Some(cutoff) = self.per_obs.get_mut(&obs) else {
-                continue;
-            };
-            let last = cutoff.nearest.last().map(|&(_, d)| d);
-            let n_active = count_actives(&cutoff.nearest, model);
-            let enough_actives = n_active >= need_chi.min(others_active);
-            let listed: HashSet<ObserverIndex> = cutoff.nearest.iter().map(|&(o, _)| o).collect();
-            let missing_live = live.iter().any(|o| *o != obs && !listed.contains(o));
-            let need_ball = last.map(|d| d < global).unwrap_or(true) && missing_live;
+        if let Some(global) = global {
+            let need_chi = chi.saturating_add(chi_safeguard);
+            let trigger_r = global * (1.0 + COVERAGE_TRIGGER_FRAC * radius_safeguard);
+            let cover_r = global * (1.0 + radius_safeguard);
+            let live = self.live.clone();
+            let observers: Vec<ObserverIndex> = self.per_obs.keys().copied().collect();
+            for obs in observers {
+                let others_active = self.actives.len() - usize::from(self.actives.contains(&obs));
+                let Some(cutoff) = self.per_obs.get_mut(&obs) else {
+                    continue;
+                };
+                let last = cutoff.nearest.last().map(|&(_, d)| d);
+                let n_active = count_actives(&cutoff.nearest, model);
+                let enough_actives = n_active >= need_chi.min(others_active);
+                let listed: HashSet<ObserverIndex> =
+                    cutoff.nearest.iter().map(|&(o, _)| o).collect();
+                let missing_live = live.iter().any(|o| *o != obs && !listed.contains(o));
+                let need_ball = last.map(|d| d < trigger_r).unwrap_or(true) && missing_live;
 
-            if !need_ball && enough_actives {
-                cutoff.local = local_from_nearest(&cutoff.nearest, model, chi);
-                continue;
+                if !need_ball && enough_actives {
+                    continue;
+                }
+                if need_ball {
+                    fill_nearest_ball(&mut cutoff.nearest, model, obs, last, cover_r);
+                }
+                let n_active = count_actives(&cutoff.nearest, model);
+                if n_active < need_chi.min(others_active) {
+                    repair_nearest_chi_obs(&mut cutoff.nearest, model, obs, need_chi);
+                }
             }
-            if need_ball {
-                fill_nearest_ball(&mut cutoff.nearest, model, obs, last, cover_r);
-            }
-            let n_active = count_actives(&cutoff.nearest, model);
-            if n_active < need_chi.min(others_active) {
-                repair_nearest_chi_obs(&mut cutoff.nearest, model, obs, need_chi);
-            }
+        }
+
+        for cutoff in self.per_obs.values_mut() {
             cutoff.local = local_from_nearest(&cutoff.nearest, model, chi);
         }
     }
@@ -279,7 +302,7 @@ impl CutoffCache {
         &self.clusters
     }
 
-    /// Global value that will be used on the next DFS (after last refresh).
+    /// This epoch's global median (lagged into the next coverage fill).
     #[cfg(test)]
     pub(crate) fn lagged_global(&self) -> (f64, bool) {
         (self.global, self.global_ready)
