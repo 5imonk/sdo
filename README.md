@@ -9,31 +9,36 @@ Rust implementation of **SDO** (Sparse Data Observers) for outlier detection and
 - **Eager learner**: train once, score many points with `O(log k)` k-NN per sample (M-Tree)
 - **Parallel** training and scoring (`rayon`)
 - **Python bindings** (PyO3 + maturin) with a scikit-learn–style API
+- **Filtered active k-NN** at scoring time: search until `m = ⌈x/2⌉` **active** neighbors (`oversampling_x` is currently `x`); score is the `m`-th active distance
 - **Idle observers** via fraction `ρ`: `k_idle = ⌊ρ·k⌋`, active observers sorted by observation count
-- **Adaptive k-NN** at scoring time: `y = ⌈x / q⌉ + 2` with `q = n_active / k`, median over `⌈x/2⌉` nearest active neighbors
 - **SDOstream** — streaming outlier detection ([dSalmon](https://github.com/CN-TU/dSalmon) `SDOstream.h`), same Python wheel as batch SDO
+- **SDOstream-clust** — streaming clustering on observers (`crates/sdostream-clust`; Rust only)
 
 ## Project layout
 
 ```
 sdo/
-├── crates/sdo/           # Rust library (batch SDO + shared SdoModel)
-├── crates/sdostream/     # Rust library (streaming SDOstream, uses sdo)
-├── crates/sdo-python/    # PyO3 extension (_sdo_native)
-├── python/sdo/           # Python package
-├── tests/                # pytest
-├── Cargo.toml            # workspace
-└── pyproject.toml        # maturin / pip
+├── crates/sdo/              # Rust library (batch SDO + shared SdoModel)
+├── crates/sdostream/        # Rust library (streaming SDOstream, uses sdo)
+├── crates/sdostream-clust/  # Rust library (streaming clustering, uses sdostream)
+├── crates/sdo-python/       # PyO3 extension (_sdo_native)
+├── python/sdo/              # Python package
+├── tests/                   # pytest
+├── Cargo.toml               # workspace
+└── pyproject.toml            # maturin / pip
 ```
 
 **`sdo`** (batch): `SdoConfig` carries `k`, `x`, `rho`, `n_features`, `seed`; `SdoModel::new(&config)` builds the empty M-Tree model. Observer coords live in the M-Tree key, observation counts in the value; stable `ObserverIndex` values and `HashMap`s map to tree handles. `fit` validates that data width matches `n_features` (does not overwrite it).
 
 **`sdostream`** (streaming): `SdoStreamModel { core: SdoModel, stream_meta, fading }` — starts with a **full initial model** of `k` observers (see `InitialModelSpec`). Each observer has **obs_count** (fit-driven, in the M-Tree) and **age** (theoretical stream exposure, batch-updated). Worst-observer sampling minimizes **obs_count/age** (both faded to the row time). Batch `learn` per chunk: **query** → **sample/replace** → **repair** `nearest` → **fit** (increments obs_count for `nearest_x`) → **predict** → **batch age** (`age ← f^(T_end−age_at)·age + Σ_t f^(T_end−t)` over chunk timestamps, same increment for all observers). `StreamBatchMode::Incremental` uses batch size 1; `Parallel { chunk_size }` snapshots query with rayon, then processes sample/repair/fit/predict/age on the mutated model.
 
+**`sdostream-clust`** (streaming clustering): `SdoStreamClustModel` wraps `SdoStreamModel` with a `CutoffCache`. Each observer keeps a distance-sorted nearest list of **live** observers (active and idle). Local cutoff = distance to the `χ`-th active neighbor; global is the lagged median of locals; edges use `ζ · local + (1 − ζ) · global`. Lists are repaired after observer/active-set changes, then filled to `χ` (+ optional extra actives) and the ball `global · (1 + ε)` (`nearest_radius_safeguard`, default `0.2`). DFS components become semantic labels. See [ARCHITECTURE.md](ARCHITECTURE.md).
+
 | Crate | Modules |
 |-------|---------|
-| `sdo` | `config`, `error`, `model`, `observer`, `score`, `search`, `train` |
+| `sdo` | `config`, `error`, `model`, `observer`, `score`, `search`, `train`, `tree_index` |
 | `sdostream` | `batch`, `config`, `error`, `init`, `learn`, `model`, `observer`, `pipeline`, `rank_cache`, `sampler`, `search`, `stream` |
+| `sdostream-clust` | `batch`, `config`, `cutoff`, `error`, `label`, `learn`, `model`, `pipeline`, `stream` |
 
 ## Requirements
 
@@ -147,15 +152,15 @@ Public entry points (`crates/sdo`):
 use sdo::{fit, score_samples, SdoConfig};
 
 let config = SdoConfig::new(50, 5, 0.3, 32, 42);
-let model = fit(&data, n_rows, n_cols, &config)?;
-let scores = score_samples(&model, &data, n_rows, n_cols)?;
+let mut model = fit(&data, n_rows, n_cols, &config)?;
+let scores = score_samples(&mut model, &data, n_rows, n_cols)?;
 ```
 
 ## Algorithm (summary)
 
 1. **Training**: Sample `k` observers from `S`; for each point, find `x` nearest observers and increment observation counts `P(j)`.
 2. **Idle marking**: `k_idle = ⌊ρ·k⌋`; sort observers by `P(j)` (desc), tie-break by index; first `n_active = k - k_idle` are active.
-3. **Application**: For each point, k-NN search among `y = ⌈x/q⌉ + 2` candidates (`q = n_active/k`), keep the `⌈x/2⌉` nearest **active** observers, score = median distance.
+3. **Application**: For each point, filtered k-NN until `m = ⌈x/2⌉` **active** observers; score = the `m`-th active distance.
 
 ## Dependencies
 
@@ -173,6 +178,7 @@ cargo test -p sdo                    # Unit- + Integrationstests
 cargo test -p sdo --test integration # nur crates/sdo/tests/integration.rs
 cargo test -p sdostream
 cargo test -p sdostream --test integration
+cargo test -p sdostream-clust
 pytest tests/
 ```
 
