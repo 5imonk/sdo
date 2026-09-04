@@ -146,6 +146,34 @@ mod tests {
     }
 
     #[test]
+    fn neighbors_annulus_excludes_self_and_respects_band() {
+        let config = SdoConfig::new(4, 2, 0.0, 1, 0);
+        let mut model = SdoModel::new(&config);
+        for (i, coords) in [vec![0.0], vec![1.0], vec![2.0], vec![10.0]]
+            .into_iter()
+            .enumerate()
+        {
+            model.insert_observer(coords, 1.0, &i).unwrap();
+        }
+        let origin = model.observer_indices()[0];
+        let at2 = model.observer_indices()[2];
+        let far = model.observer_indices()[3];
+        let ball = model
+            .neighbors_annulus_from_observer(origin, None, 2.5)
+            .unwrap();
+        assert!(!ball.iter().any(|&(obs, _)| obs == origin));
+        assert!(ball.iter().any(|&(obs, _)| obs == at2), "ball={ball:?}");
+        assert!(!ball.iter().any(|&(obs, _)| obs == far));
+
+        let band = model
+            .neighbors_annulus_from_observer(origin, Some(1.0), 2.5)
+            .unwrap();
+        assert!(band.iter().all(|&(_, d)| d > 1.0 && d <= 2.5 + 1e-12));
+        assert!(band.iter().any(|&(obs, _)| obs == at2));
+        assert!(!band.iter().any(|&(obs, _)| obs == origin));
+    }
+
+    #[test]
     fn score_row_matches_manual_active_median() {
         let model = model_with_idle();
         for row in [[0.25], [1.5], [3.5], [-1.0]] {

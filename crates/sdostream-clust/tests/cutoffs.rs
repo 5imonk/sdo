@@ -30,6 +30,9 @@ fn rejects_invalid_chi_zeta() {
     assert!(bad_chi.validate().is_err());
     let bad_zeta = SdoStreamClustConfig::new(5, 3, 0.4, 0, 10.0, 1, 1, 1.5);
     assert!(bad_zeta.validate().is_err());
+    let bad_eps =
+        SdoStreamClustConfig::new(5, 3, 0.4, 0, 10.0, 1, 1, 0.5).with_nearest_safeguard(-0.1, 0);
+    assert!(bad_eps.validate().is_err());
 }
 
 #[test]

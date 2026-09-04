@@ -1,26 +1,28 @@
-# Architektur — SDO & SDOstream
+# Architektur — SDO, SDOstream, SDOstream-clust
 
-Dieses Dokument beschreibt die Struktur der Rust-Crates `sdo` (Batch) und `sdostream` (Streaming), ihre Typen, Abhängigkeiten und den Datenfluss. Algorithmische Kurzfassung auch im [README](README.md); hier liegt der Fokus auf **Code-Architektur**.
+Dieses Dokument beschreibt die Struktur der Rust-Crates `sdo` (Batch), `sdostream` (Streaming) und `sdostream-clust` (Clustering), ihre Typen, Abhängigkeiten und den Datenfluss. Algorithmische Kurzfassung auch im [README](README.md); hier liegt der Fokus auf **Code-Architektur**.
 
 ## Crate-Übersicht
 
 ```
-sdo/                      # Workspace
-├── crates/sdo/           # Batch-SDO + gemeinsames SdoModel
-├── crates/sdostream/     # Streaming (hängt von sdo ab)
-├── crates/sdo-python/    # PyO3-Bindings (_sdo_native)
-└── python/sdo/           # Python-Paket-Wrapper
+sdo/                          # Workspace
+├── crates/sdo/               # Batch-SDO + gemeinsames SdoModel
+├── crates/sdostream/         # Streaming (hängt von sdo ab)
+├── crates/sdostream-clust/   # Streaming-Clustering (hängt von sdostream ab)
+├── crates/sdo-python/        # PyO3-Bindings (_sdo_native)
+└── python/sdo/               # Python-Paket-Wrapper
 ```
 
 
-| Crate        | Aufgabe                                                                                     |
-| ------------ | ------------------------------------------------------------------------------------------- |
-| `sdo`        | Eager Learning: einmal `fit`, dann `score_samples` gegen kompaktes Observer-Modell (M-Tree) |
-| `sdostream`  | Online-Variante: fest `k` Observer, Replace des schlechtesten, exponentielles Fading        |
-| `sdo-python` | `SDO` / `SDOstream` für Python (gleiche Semantik)                                           |
+| Crate              | Aufgabe                                                                                     |
+| ------------------ | ------------------------------------------------------------------------------------------- |
+| `sdo`              | Eager Learning: einmal `fit`, dann `score_samples` gegen kompaktes Observer-Modell (M-Tree) |
+| `sdostream`        | Online-Variante: fest `k` Observer, Replace des schlechtesten, exponentielles Fading        |
+| `sdostream-clust`  | SDOclust: Distanz-Cutoffs, DFS-Komponenten, semantische Labels auf dem Stream-Modell         |
+| `sdo-python`       | `SDO` / `SDOstream` für Python (gleiche Semantik; kein Clust-Binding)                       |
 
 
-`sdostream` nutzt `SdoModel` / `SdoConfig` aus `sdo` und erweitert sie um Zeit, Age und Sampling.
+`sdostream` nutzt `SdoModel` / `SdoConfig` aus `sdo` und erweitert sie um Zeit, Age und Sampling. `sdostream-clust` hält pro Observer eine **Nearest-Liste** (aktiv und idle) und mischt lokale/globale Cutoffs.
 
 ---
 
@@ -30,17 +32,20 @@ sdo/                      # Workspace
 
 ```
 ┌─────────────────────────────────────────────────────────┐
-│  API          SdoStream / fit+score_samples (sdo)       │
+│  API          SdoStream / SdoStreamClust /              │
+│               fit+score_samples (sdo)                   │
 │               (+ Python: SDO, SDOstream)                │
 ├─────────────────────────────────────────────────────────┤
 │  Orchestrierung   learn, pipeline, StreamSession        │
 ├─────────────────────────────────────────────────────────┤
-│  Algorithmik      search, sampler, observer             │
+│  Algorithmik      search, sampler, observer, cutoff  │
 ├─────────────────────────────────────────────────────────┤
-│  Zustand          SdoStreamModel / SdoModel             │
-│                   RankCache, StreamMeta, M-Tree         │
+│  Zustand          SdoStreamClustModel / SdoStreamModel │
+│                   / SdoModel, RankCache, CutoffCache     │
+│                   StreamMeta, M-Tree                    │
 ├─────────────────────────────────────────────────────────┤
-│  Config           SdoStreamConfig → SdoConfig           │
+│  Config           SdoStreamClustConfig →               │
+│                   SdoStreamConfig → SdoConfig           │
 └─────────────────────────────────────────────────────────┘
 ```
 
@@ -60,21 +65,22 @@ flowchart LR
   fit["train::fit"] --> SdoModel
   SdoConfig --> fit
   score["score::score_samples"] --> SdoModel
-  search["search::active_knn_median"] --> SdoModel
+  search["search::score_row"] --> SdoModel
   score --> search
 ```
 
 
 
 
-| Typ / Modul  | Rolle                                                                                                |
-| ------------ | ---------------------------------------------------------------------------------------------------- |
-| `SdoConfig`  | `k`, `x`, `rho`, `n_features`, `seed` — `n_features` wird bei `fit` nur **validiert**, nicht gesetzt |
-| `SdoModel`   | Observer im M-Tree (Koordinaten = Key, `obs_count` = Value), stabile `ObserverIndex`                 |
-| `train::fit` | Samplet `k` Observer, zählt Hits der `x` nächsten Nachbarn (parallel)                                |
-| `search`     | Adaptives k-NN: `y = ⌈x/q⌉+2`, Median über `⌈x/2⌉` **aktive** Distanzen                              |
-| `score`      | Parallel-Scoring über alle Zeilen                                                                    |
-| `observer`   | Sortierordnung Active/Idle (`observer_gt` / `observer_ge`)                                           |
+| Typ / Modul   | Rolle                                                                                                |
+| ------------- | ---------------------------------------------------------------------------------------------------- |
+| `SdoConfig`   | `k`, `x`, `rho`, `n_features`, `seed` — `n_features` wird bei `fit` nur **validiert**, nicht gesetzt |
+| `SdoModel`    | Observer im M-Tree (Koordinaten = Key, `obs_count` = Value), stabile `ObserverIndex`                 |
+| `tree_index`  | `ObserverIndex` ↔ `EntryId`; kNN, gefiltertes kNN, Annulus (`min < dist ≤ max`)                     |
+| `train::fit`  | Samplet `k` Observer, zählt Hits der `x` nächsten Nachbarn (parallel)                                |
+| `search`      | Score = `m`-te aktive Distanz, `m = ⌈x/2⌉`; `oversampling_x` ist derzeit `x` (gefiltertes kNN)     |
+| `score`       | `score_samples(&mut model, …)`: erst `fit` (Cutoff cachen), dann parallel scoren                    |
+| `observer`    | Sortierordnung Active/Idle (`observer_gt` / `observer_ge`)                                           |
 
 
 
@@ -83,8 +89,8 @@ flowchart LR
 
 ```rust
 let config = SdoConfig::new(k, x, rho, n_features, seed);
-let model = fit(&data, n_rows, n_cols, &config)?;
-let scores = score_samples(&model, &data, n_rows, n_cols)?;
+let mut model = fit(&data, n_rows, n_cols, &config)?;
+let scores = score_samples(&mut model, &data, n_rows, n_cols)?;
 ```
 
 
@@ -93,7 +99,16 @@ let scores = score_samples(&model, &data, n_rows, n_cols)?;
 
 - `k_idle = ⌊ρ·k⌋`, `n_active = k − k_idle`
 - Observer nach `obs_count` absteigend (Tie-Break: kleinerer Index)
-- Idle-Observer liegen in dünnen Regionen und gehen nicht in den Score-Median ein
+- Idle-Observer liegen in dünnen Regionen und gehen nicht in den Score ein (`knn_active` / `knn_filtered`)
+
+### kNN-Filter (M-Tree)
+
+- `knn` — `k` nächste **live** Observer
+- `knn_filtered` / `knn_active` — Suche läuft weiter, bis `k` **aktive** Treffer da sind (kein Oversampling `y = ⌈x/q⌉+2`)
+- `knn_filtered_from_observer` / `_min` — dasselbe ab einem gespeicherten Observer; optional Idle **innerhalb** des Radius (`include_inactive`); optional `min_radius` / `max_radius` (`min < dist ≤ max`)
+- `neighbors_annulus_from_observer` — alle anderen Live-Observer im Band (Range-Search, kein Active-Filter)
+
+`sdostream::SdoStreamModel` spiegelt das als `knn_until_active_from_observer(_min)` und `neighbors_annulus_from_observer`.
 
 ---
 
@@ -171,8 +186,8 @@ flowchart TB
 | `InitialModelSpec` | Bau der ersten `k` Observer                                                     |
 | `pipeline`         | Phasen query → sample → repair → fit → predict → age                            |
 | `learn`            | Incremental vs. Parallel-Chunks                                                 |
-| `search`           | kNN, Repair, Median-Score (inkl. read-only Scoring)                             |
-| `sampler`          | `p = min(1, target_rate / actual_rate)`                                         |
+| `search`           | kNN (`x` Nachbarn, gefiltert aktiv außer `fit_only`), Repair, Score           |
+| `sampler`          | `l ~ Binomial(n, p)`, `p = (rate·Δt)/n` (gewichtet: `/sum(w)`); niedrigste Keys |
 
 
 
@@ -306,11 +321,11 @@ sequenceDiagram
 
 ### Pipeline-Phasen (`process_batch`)
 
-1. **Query** — kNN mit `need = max(x, y)`, `y = ⌈x/q⌉+2`
-2. **Sample/Replace** — Wahrscheinlichkeit aus Batch-Δt; Replace des Observers mit minimalem `obs/age`
+1. **Query** — `x` Nachbarn (`knn` bei `fit_only`, sonst `knn_active`)
+2. **Sample/Replace** — Binomial-Maske aus Batch-Δt; Replace des Observers mit minimalem `obs/age`
 3. **Repair** — entfernte IDs streichen, neue Observer einfügen wenn näher
 4. **Fit** — für `x` Nachbarn: `obs_count ← faded(obs_count) + 1`
-5. **Predict** — Median über `⌈x/2⌉` aktive Distanzen
+5. **Predict** — `m`-te aktive Distanz, `m = ⌈x/2⌉`
 6. **Batch age** — für alle Observer:
   `age ← f^(T_end − age_at)·age + Σ_t f^(T_end − t)`
 
@@ -340,8 +355,7 @@ sequenceDiagram
 | `init`       | Initialmodell                                                   |
 | `learn`      | Batch-Orchestrierung                                            |
 | `pipeline`   | Phasen + `StreamSession`                                        |
-| `search`     | Query, Repair, Predict                                          |
-| `search`     | kNN, Repair, Median-Score (inkl. read-only `stream_score_tree`) |
+| `search`     | Query, Repair, Predict (`oversampling_x` → `x`)               |
 | `sampler`    | Sampling-Wahrscheinlichkeit                                     |
 | `observer`   | `StreamMeta`, Fading-Helfer, `observer_is_worse`                |
 | `rank_cache` | Worst/Summen-Cache                                              |
@@ -352,6 +366,47 @@ sequenceDiagram
 ---
 
 
+
+---
+
+
+
+## SDOstream-clust (`crates/sdostream-clust`)
+
+Clustering auf dem Stream-Modell: Distanz-Cutoffs, Zusammenhangskomponenten, semantische Labels (`L_ω`). Referenz: dSalmon `SDOcluststream.h`.
+
+```mermaid
+flowchart TB
+  SdoStreamClust --> SdoStreamClustConfig
+  SdoStreamClust --> SdoStreamClustModel
+  SdoStreamClustConfig --> SdoStreamConfig
+  SdoStreamClustModel --> SdoStreamModel
+  SdoStreamClustModel --> CutoffCache
+  SdoStreamClustModel --> ClusterLabelState
+  CutoffCache --> nearest["per-observer nearest lists"]
+  PipelineC["pipeline::process"] --> SdoStreamClustModel
+```
+
+| Typ / Feld | Rolle |
+| ---------- | ----- |
+| `SdoStreamClust` | Fassade analog `SdoStream`; Outcomes inkl. Cluster-Label |
+| `SdoStreamClustConfig` | `stream` plus `chi`, `zeta`, `nearest_radius_safeguard` (`ε`, Default `0.2`), `nearest_chi_safeguard` (Default `0`) |
+| `SdoStreamClustModel` | `SdoStreamModel` + `CutoffCache` + Labels |
+| `CutoffCache` | `nearest` (Distanz aufsteigend, aktiv **und** idle, nicht auf `χ` gekürzt), `local`, lagged `global`, DFS-`clusters` |
+
+### Nearest-Listen und Cutoffs
+
+Nach Stream-`fit` (Active/Idle) repariert `CutoffCache` die Listen inkrementell:
+
+1. Neue Live-Observer und frisch aktive in bestehende Listen einfügen, wenn näher als das Listenende; entfernte IDs streichen.
+2. **Coverage:** mindestens `χ + nearest_chi_safeguard` aktive Nachbarn; alle Live-Observer im Ball `global · (1 + ε)` (Annulus-Fill ab der aktuellen Listenreichweite, dann `knn_until_active_from_observer_min` falls noch zu wenige Aktive).
+3. **Lokal:** Distanz zum `χ`-ten **aktiven** Nachbarn in der Liste.
+4. **Global:** Median der Locals; DFS nutzt den **lagged** Wert der vorherigen Epoche (`final = ζ · local + (1 − ζ) · global`).
+5. Kante im Graph nur wenn die Distanz **beidseitig** unter dem jeweiligen Final-Cutoff liegt.
+
+Pipeline: query → sample → repair `nearest` (Stream) → observe → **cluster fit** (Listen + DFS + Labels) → predict (Score + Label) → age.
+
+---
 
 ## Abhängigkeiten (kurz)
 
@@ -367,5 +422,5 @@ sequenceDiagram
 
 - F. Iglesias Vázquez et al., *Outlier Detection Based on Low Density Models*, ICDMW 2018
 - A. Hartl et al., *SDOstream: Low-Density Models for Streaming Outlier Detection*, ESANN 2020
-- Referenz-C++: [CN-TU/dSalmon](https://github.com/CN-TU/dSalmon) (`SDOstream.h`)
+- Referenz-C++: [CN-TU/dSalmon](https://github.com/CN-TU/dSalmon) (`SDOstream.h`, `SDOcluststream.h`)
 

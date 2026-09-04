@@ -10,6 +10,10 @@ pub struct SdoStreamClustConfig {
     pub chi: usize,
     /// Mix weight in `[0, 1]`: `final = ζ · local + (1 − ζ) · global`.
     pub zeta: f64,
+    /// Extra radius factor `ε ≥ 0`: nearest lists cover `global · (1 + ε)`.
+    pub nearest_radius_safeguard: f64,
+    /// Extra active neighbors kept beyond `χ` (prefix length for local/DFS).
+    pub nearest_chi_safeguard: usize,
 }
 
 impl SdoStreamClustConfig {
@@ -27,6 +31,8 @@ impl SdoStreamClustConfig {
             stream: SdoStreamConfig::new(k, x, rho, seed, t, n_features),
             chi,
             zeta,
+            nearest_radius_safeguard: 0.2,
+            nearest_chi_safeguard: 0,
         }
     }
 
@@ -37,6 +43,12 @@ impl SdoStreamClustConfig {
 
     pub fn with_zeta(mut self, zeta: f64) -> Self {
         self.zeta = zeta;
+        self
+    }
+
+    pub fn with_nearest_safeguard(mut self, epsilon: f64, extra_chi: usize) -> Self {
+        self.nearest_radius_safeguard = epsilon;
+        self.nearest_chi_safeguard = extra_chi;
         self
     }
 
@@ -74,6 +86,11 @@ impl SdoStreamClustConfig {
         }
         if !(0.0..=1.0).contains(&self.zeta) || !self.zeta.is_finite() {
             return Err(SdoStreamClustError::InvalidZeta { zeta: self.zeta });
+        }
+        if !self.nearest_radius_safeguard.is_finite() || self.nearest_radius_safeguard < 0.0 {
+            return Err(SdoStreamClustError::InvalidNearestRadiusSafeguard {
+                epsilon: self.nearest_radius_safeguard,
+            });
         }
         Ok(())
     }

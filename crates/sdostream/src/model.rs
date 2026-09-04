@@ -227,10 +227,11 @@ impl SdoStreamModel {
             include_self,
             include_inactive,
             None,
+            None,
         )
     }
 
-    /// Like [`Self::knn_until_active_from_observer`], restricted to `min_radius < dist ≤ ∞`.
+    /// Like [`Self::knn_until_active_from_observer`], restricted to `min < dist ≤ max`.
     pub fn knn_until_active_from_observer_min(
         &self,
         obs: ObserverIndex,
@@ -238,6 +239,7 @@ impl SdoStreamModel {
         include_self: bool,
         include_inactive: bool,
         min_radius: Option<f64>,
+        max_radius: Option<f64>,
     ) -> Option<Vec<(ObserverIndex, f64)>> {
         self.core.knn_filtered_from_observer_min(
             obs,
@@ -245,8 +247,20 @@ impl SdoStreamModel {
             include_self,
             include_inactive,
             min_radius,
+            max_radius,
             |idx| self.is_active(idx),
         )
+    }
+
+    /// Other live observers in `min < dist ≤ max` (`min = None` → `dist ≤ max`).
+    pub fn neighbors_annulus_from_observer(
+        &self,
+        obs: ObserverIndex,
+        min_radius: Option<f64>,
+        max_radius: f64,
+    ) -> Option<Vec<(ObserverIndex, f64)>> {
+        self.core
+            .neighbors_annulus_from_observer(obs, min_radius, max_radius)
     }
 
     /// All observer slots with stream metadata (active and idle).

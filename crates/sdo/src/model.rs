@@ -186,11 +186,12 @@ impl SdoModel {
             include_self,
             include_inactive,
             None,
+            None,
             is_active,
         )
     }
 
-    /// Like [`Self::knn_filtered_from_observer`], restricted to `min_radius < dist ≤ ∞`.
+    /// Like [`Self::knn_filtered_from_observer`], restricted to `min < dist ≤ max`.
     pub fn knn_filtered_from_observer_min(
         &self,
         obs: ObserverIndex,
@@ -198,6 +199,7 @@ impl SdoModel {
         include_self: bool,
         include_inactive: bool,
         min_radius: Option<f64>,
+        max_radius: Option<f64>,
         is_active: impl Fn(ObserverIndex) -> bool,
     ) -> Option<Vec<(ObserverIndex, f64)>> {
         self.live.knn_filtered_from_entry(
@@ -206,6 +208,7 @@ impl SdoModel {
             include_self,
             include_inactive,
             min_radius,
+            max_radius,
             |entry_id, _count| self.live.observer_index(entry_id).is_some_and(&is_active),
         )
     }
@@ -222,6 +225,17 @@ impl SdoModel {
         self.knn_filtered_from_observer(obs, k_neighbors, include_self, false, |idx| {
             self.is_active(idx)
         })
+    }
+
+    /// Other live observers in `min < dist ≤ max` (`min = None` → `dist ≤ max`). No active filter.
+    pub fn neighbors_annulus_from_observer(
+        &self,
+        obs: ObserverIndex,
+        min_radius: Option<f64>,
+        max_radius: f64,
+    ) -> Option<Vec<(ObserverIndex, f64)>> {
+        self.live
+            .neighbors_annulus_from_entry(obs, min_radius, max_radius)
     }
 
     pub fn n_observers(&self) -> usize {

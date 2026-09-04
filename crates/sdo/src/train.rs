@@ -167,8 +167,6 @@ mod tests {
         let a = model.insert_observer(vec![0.0], 1.0, &10u64).unwrap();
         let b = model.insert_observer(vec![0.0], 1.0, &20u64).unwrap();
         assert_ne!(a.observer_index, b.observer_index);
-        assert!(model
-            .insert_observer(vec![0.0], 1.0, &10u64)
-            .is_err());
+        assert!(model.insert_observer(vec![0.0], 1.0, &10u64).is_err());
     }
 }

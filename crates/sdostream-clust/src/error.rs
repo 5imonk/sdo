@@ -10,4 +10,6 @@ pub enum SdoStreamClustError {
     InvalidChi { chi: usize },
     #[error("zeta must be finite and in [0, 1], got {zeta}")]
     InvalidZeta { zeta: f64 },
+    #[error("nearest radius safeguard must be finite and ≥ 0, got {epsilon}")]
+    InvalidNearestRadiusSafeguard { epsilon: f64 },
 }
