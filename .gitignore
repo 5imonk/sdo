@@ -14,6 +14,9 @@ crates/sdostream/benches/learn_chunk_tree_results.tsv
 /perf.data.old
 flamegraph.svg
 
+# Eval results
+eval/**
+
 # Python virtual environments
 .venv/
 .venv/**
