@@ -1,3 +1,6 @@
 .venv/
 target/
 benches/
+
+# Eval results
+eval/**
