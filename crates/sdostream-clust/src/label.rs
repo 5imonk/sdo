@@ -68,6 +68,68 @@ impl ClusterLabelState {
         &self.cluster_labels
     }
 
+    /// Hard observer label: argmax of raw historical L_ω (ties → smaller label).
+    pub(crate) fn hard_label(&self, obs: ObserverIndex) -> Option<i64> {
+        use crate::batch::UNASSIGNED_LABEL;
+        let hist = self.history.get(&obs)?;
+        let mut best_label = UNASSIGNED_LABEL;
+        let mut best_w = f64::NEG_INFINITY;
+        for (&lab, &w) in &hist.observations {
+            if w > best_w || (w == best_w && lab < best_label) {
+                best_w = w;
+                best_label = lab;
+            }
+        }
+        if best_w > 0.0 {
+            Some(best_label)
+        } else {
+            None
+        }
+    }
+
+    /// Point label from up to `x` active neighbors' hard labels (majority; ties → smaller label).
+    pub(crate) fn prior_label_from_nearest(
+        &self,
+        nearest: &[(ObserverIndex, f64)],
+        is_active: impl Fn(ObserverIndex) -> bool,
+        x: usize,
+        skip: Option<ObserverIndex>,
+    ) -> i64 {
+        use crate::batch::UNASSIGNED_LABEL;
+
+        let mut votes: HashMap<i64, usize> = HashMap::new();
+        let mut used = 0usize;
+        for &(obs, _) in nearest {
+            if skip == Some(obs) {
+                continue;
+            }
+            if !is_active(obs) {
+                continue;
+            }
+            if let Some(lab) = self.hard_label(obs) {
+                *votes.entry(lab).or_insert(0) += 1;
+            }
+            used += 1;
+            if used >= x {
+                break;
+            }
+        }
+
+        let mut best_label = UNASSIGNED_LABEL;
+        let mut best_votes = 0usize;
+        for (&label, &count) in &votes {
+            if count > best_votes || (count == best_votes && label < best_label) {
+                best_votes = count;
+                best_label = label;
+            }
+        }
+        if best_votes == 0 {
+            UNASSIGNED_LABEL
+        } else {
+            best_label
+        }
+    }
+
     /// Normalized L_ω contributions for one observer (empty if no mass).
     pub(crate) fn normalized_distribution(&self, obs: ObserverIndex) -> Vec<(i64, f64)> {
         let Some(hist) = self.history.get(&obs) else {
@@ -298,6 +360,29 @@ fn best_available(sums: &HashMap<i64, f64>, taken: &HashSet<i64>) -> (f64, i64) 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn hard_label_is_argmax_of_history() {
+        let mut state = ClusterLabelState::new();
+        state.seed_history(0, 1, 5.0, 0.0);
+        state.seed_history(0, 2, 10.0, 0.0);
+        assert_eq!(state.hard_label(0), Some(2));
+        state.seed_history(1, 3, 1.0, 0.0);
+        state.seed_history(1, 4, 1.0, 0.0);
+        // Tie → smaller label
+        assert_eq!(state.hard_label(1), Some(3));
+    }
+
+    #[test]
+    fn prior_label_majority_of_hard_labels() {
+        let mut state = ClusterLabelState::new();
+        state.seed_history(0, 1, 1.0, 0.0);
+        state.seed_history(1, 1, 1.0, 0.0);
+        state.seed_history(2, 2, 1.0, 0.0);
+        let nearest = vec![(0, 0.1), (1, 0.2), (2, 0.3)];
+        let prior = state.prior_label_from_nearest(&nearest, |_| true, 3, None);
+        assert_eq!(prior, 1);
+    }
 
     #[test]
     fn empty_history_assigns_novel_labels() {

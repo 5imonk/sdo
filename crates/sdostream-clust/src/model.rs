@@ -6,6 +6,7 @@ use sdostream::{batch_age, ObserverIndex, SdoStreamModel};
 use crate::config::SdoStreamClustConfig;
 use crate::cutoff::CutoffCache;
 use crate::error::Result;
+use crate::ipw::IpwState;
 use crate::label::ClusterLabelState;
 
 /// Clustering stream model: [`SdoStreamModel`] plus cutoffs, DFS components, and labels.
@@ -13,6 +14,7 @@ pub struct SdoStreamClustModel {
     pub(crate) stream: SdoStreamModel,
     cutoffs: CutoffCache,
     labels: ClusterLabelState,
+    ipw: IpwState,
     chi: usize,
     zeta: f64,
     nearest_radius_safeguard: f64,
@@ -27,6 +29,7 @@ impl SdoStreamClustModel {
             stream,
             cutoffs: CutoffCache::new(),
             labels: ClusterLabelState::new(),
+            ipw: IpwState::new(),
             chi: config.chi,
             zeta: config.zeta,
             nearest_radius_safeguard: config.nearest_radius_safeguard,
@@ -130,6 +133,57 @@ impl SdoStreamClustModel {
         self.labels.cluster_of(obs)
     }
 
+    /// Number of distinct hard observer labels (active + idle) for IPW `y`.
+    pub fn ipw_y(&self) -> usize {
+        IpwState::y(&self.labels, self.stream.observer_indices())
+    }
+
+    /// Total a-priori predictions recorded for IPW frequencies.
+    pub fn ipw_prediction_total(&self) -> f64 {
+        self.ipw.total_predictions()
+    }
+
+    /// A-priori point label from hard neighbor labels (no model update).
+    pub fn prior_label_from_nearest(
+        &self,
+        nearest: &[(ObserverIndex, f64)],
+        skip: Option<ObserverIndex>,
+    ) -> i64 {
+        let x = self.stream.x();
+        self.labels
+            .prior_label_from_nearest(nearest, |obs| self.stream.is_active(obs), x, skip)
+    }
+
+    /// IPW weight for an a-priori label given current `y` and prediction frequencies.
+    ///
+    /// Uses counts **before** recording this prediction. Cold / unassigned → `1.0`.
+    pub fn ipw_weight(&self, prior_label: i64, y: usize) -> f64 {
+        self.ipw.weight(prior_label, y)
+    }
+
+    /// Record an a-priori prediction after its weight was computed.
+    pub fn record_prior_prediction(&mut self, prior_label: i64) {
+        self.ipw.record_prediction(prior_label);
+    }
+
+    /// Per-row a-priori labels and IPW weights (records each prediction into IPW state).
+    pub fn prior_labels_and_weights(
+        &mut self,
+        nearest: &[Vec<(ObserverIndex, f64)>],
+    ) -> (Vec<i64>, Vec<f64>) {
+        let y = self.ipw_y();
+        let mut priors = Vec::with_capacity(nearest.len());
+        let mut weights = Vec::with_capacity(nearest.len());
+        for nearest_row in nearest {
+            let prior = self.prior_label_from_nearest(nearest_row, None);
+            let w = self.ipw_weight(prior, y);
+            self.record_prior_prediction(prior);
+            priors.push(prior);
+            weights.push(w);
+        }
+        (priors, weights)
+    }
+
     /// Label a point from repaired `nearest` (up to `x` actives); fallback kNN if short.
     pub fn label_from_nearest(
         &self,
@@ -167,6 +221,8 @@ mod tests {
     use approx::assert_abs_diff_eq;
     use rand_chacha::rand_core::SeedableRng;
     use sdostream::{batch_age, InitialCounts, InitialModelSpec, InitialPoints};
+
+    use crate::batch::UNASSIGNED_LABEL;
 
     fn two_blob() -> SdoStreamClustModel {
         let initial = InitialModelSpec {
@@ -209,5 +265,46 @@ mod tests {
         for &o in &near {
             assert_eq!(model.cluster_of(o), Some(7));
         }
+    }
+
+    #[test]
+    fn ipw_y_counts_distinct_hard_labels() {
+        let mut model = two_blob();
+        model.fit(0.0, &[]);
+        assert_eq!(model.ipw_y(), model.cluster_labels().len());
+        assert!(model.ipw_y() >= 1);
+    }
+
+    #[test]
+    fn prior_and_weight_cold_then_records() {
+        let mut model = two_blob();
+        // No usable neighbors → prior unassigned, w=1; unassigned not recorded
+        let nearest = vec![Vec::new()];
+        let (priors, weights) = model.prior_labels_and_weights(&nearest);
+        assert_eq!(priors, vec![UNASSIGNED_LABEL]);
+        assert!((weights[0] - 1.0).abs() < 1e-12);
+        assert_eq!(model.ipw.total_predictions(), 0.0);
+    }
+
+    #[test]
+    fn prior_after_fit_records_and_weights() {
+        let mut model = two_blob();
+        model.fit(0.0, &[]);
+        let y = model.ipw_y();
+        assert!(y >= 1);
+
+        // Build nearest from first cluster's observers (all same hard label).
+        let obs = model.clusters()[0][0];
+        let nearest = vec![vec![(obs, 0.0)]];
+        let (priors, weights) = model.prior_labels_and_weights(&nearest);
+        assert_ne!(priors[0], UNASSIGNED_LABEL);
+        // First prediction for this label: no history → w=1, then recorded
+        assert!((weights[0] - 1.0).abs() < 1e-12);
+        assert_eq!(model.ipw.total_predictions(), 1.0);
+
+        // Second prediction same label with y labels → p=1 → w=1/y
+        let (priors2, weights2) = model.prior_labels_and_weights(&nearest);
+        assert_eq!(priors2[0], priors[0]);
+        assert!((weights2[0] - 1.0 / y as f64).abs() < 1e-12);
     }
 }

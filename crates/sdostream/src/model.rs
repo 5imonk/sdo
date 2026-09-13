@@ -336,12 +336,16 @@ impl SdoStreamModel {
     }
 
     /// Apply fit from repaired `nearest`; updates **obs_count** only (not `age`).
+    ///
+    /// `weight` is added to each of up to `x` neighbors (plain SDO uses `1.0`; IPW may use
+    /// `1/(y·p)`). Age remains unweighted via [`Self::age`].
     pub fn observe(
         &mut self,
         nearest: &[(ObserverIndex, f64)],
         point: &[f64],
         now: f64,
         fit_only: bool,
+        weight: f64,
     ) {
         let x = self.x();
         let fresh;
@@ -358,6 +362,11 @@ impl SdoStreamModel {
         } else {
             nearest
         };
+        let hit = if weight.is_finite() && weight > 0.0 {
+            weight
+        } else {
+            0.0
+        };
         let mut observed = Vec::new();
         for &(obs, _) in to_observe.iter().take(x) {
             if !self.has_observer(obs) {
@@ -366,7 +375,7 @@ impl SdoStreamModel {
             let meta = self.stream_meta.get_mut(&obs).expect("stream meta");
             let mut count = self.core.count(obs).unwrap_or(0.0);
             count *= self.fading.powf(now - meta.obs_at);
-            count += 1.0;
+            count += hit;
             self.core.set_count(obs, count);
             meta.obs_at = now;
             observed.push(obs);
@@ -470,5 +479,23 @@ mod tests {
             !model.is_active(a),
             "lower faded count must be idle despite higher raw count"
         );
+    }
+
+    #[test]
+    fn observe_adds_custom_weight() {
+        let initial = InitialModelSpec {
+            points: InitialPoints::Given(vec![0.0, 1.0]),
+            t0: 0.0,
+            counts: InitialCounts::Given(vec![1.0, 1.0]),
+        };
+        let config = SdoStreamConfig::new(2, 1, 0.0, 0, 100.0, 1).with_initial(initial);
+        let mut rng = ChaCha8Rng::seed_from_u64(0);
+        let mut model = SdoStreamModel::from_initial(&config, &mut rng).unwrap();
+        let obs = model.stream_observer_indices().next().unwrap();
+        let before = model.core.count(obs).unwrap();
+        model.observe(&[(obs, 0.0)], &[0.0], 1.0, false, 2.5);
+        let after = model.core.count(obs).unwrap();
+        let factor = model.fading.powf(1.0);
+        assert!((after - (before * factor + 2.5)).abs() < 1e-9);
     }
 }

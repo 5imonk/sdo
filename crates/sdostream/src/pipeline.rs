@@ -195,6 +195,8 @@ pub fn update(
 }
 
 /// Observe each row with the nearest neighbors.
+///
+/// When `weights` is `Some`, each row adds that hit weight to up to `x` neighbors; otherwise `+1`.
 #[doc(hidden)]
 pub fn observe(
     model: &mut SdoStreamModel,
@@ -202,13 +204,20 @@ pub fn observe(
     points: &[&[f64]],
     timestamps: &[f64],
     fit_only: bool,
+    weights: Option<&[f64]>,
     timings: &mut Option<&mut PhaseTimings>,
 ) {
+    if let Some(w) = weights {
+        assert_eq!(w.len(), points.len(), "weights length must match batch size");
+    }
     timed(timings, TimingBucket::Fit, || {
-        for (nearest_row, (&point, &now)) in
-            nearest.iter().zip(points.iter().zip(timestamps.iter()))
+        for (i, (nearest_row, (&point, &now))) in nearest
+            .iter()
+            .zip(points.iter().zip(timestamps.iter()))
+            .enumerate()
         {
-            model.observe(nearest_row, point, now, fit_only);
+            let weight = weights.map(|w| w[i]).unwrap_or(1.0);
+            model.observe(nearest_row, point, now, fit_only, weight);
         }
     });
 }
@@ -297,7 +306,15 @@ pub fn process(
         update(&mut nearest, model, points, &sampled);
     });
 
-    observe(model, &nearest, points, timestamps, fit_only, &mut timings);
+    observe(
+        model,
+        &nearest,
+        points,
+        timestamps,
+        fit_only,
+        None,
+        &mut timings,
+    );
 
     timed(&mut timings, TimingBucket::Rest, || {
         let outcomes = predict(
@@ -356,7 +373,7 @@ mod tests {
         let obs0 = model.core.iter_nodes().next().map(|(idx, _)| idx).unwrap();
         let nearest = vec![(obs0, 0.1), (obs0, 0.2)];
         model.replace(obs0, vec![5.0, 5.0], 1.0).unwrap();
-        model.observe(&nearest, &[0.0, 0.0], 1.0, false);
+        model.observe(&nearest, &[0.0, 0.0], 1.0, false, 1.0);
         assert!(!model.has_observer(obs0));
     }
 
