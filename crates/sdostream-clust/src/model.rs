@@ -143,7 +143,8 @@ impl SdoStreamClustModel {
         self.ipw.total_predictions()
     }
 
-    /// A-priori point label from hard neighbor labels (no model update).
+    /// A-priori point label from repaired `nearest` (same soft L_ω aggregation as
+    /// [`Self::label_from_nearest`], without kNN fallback).
     pub fn prior_label_from_nearest(
         &self,
         nearest: &[(ObserverIndex, f64)],
@@ -151,7 +152,7 @@ impl SdoStreamClustModel {
     ) -> i64 {
         let x = self.stream.x();
         self.labels
-            .prior_label_from_nearest(nearest, |obs| self.stream.is_active(obs), x, skip)
+            .label_from_nearest(nearest, |obs| self.stream.is_active(obs), x, skip)
     }
 
     /// IPW weight for an a-priori label given current `y` and prediction frequencies.

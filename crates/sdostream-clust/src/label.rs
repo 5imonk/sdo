@@ -87,49 +87,6 @@ impl ClusterLabelState {
         }
     }
 
-    /// Point label from up to `x` active neighbors' hard labels (majority; ties → smaller label).
-    pub(crate) fn prior_label_from_nearest(
-        &self,
-        nearest: &[(ObserverIndex, f64)],
-        is_active: impl Fn(ObserverIndex) -> bool,
-        x: usize,
-        skip: Option<ObserverIndex>,
-    ) -> i64 {
-        use crate::batch::UNASSIGNED_LABEL;
-
-        let mut votes: HashMap<i64, usize> = HashMap::new();
-        let mut used = 0usize;
-        for &(obs, _) in nearest {
-            if skip == Some(obs) {
-                continue;
-            }
-            if !is_active(obs) {
-                continue;
-            }
-            if let Some(lab) = self.hard_label(obs) {
-                *votes.entry(lab).or_insert(0) += 1;
-            }
-            used += 1;
-            if used >= x {
-                break;
-            }
-        }
-
-        let mut best_label = UNASSIGNED_LABEL;
-        let mut best_votes = 0usize;
-        for (&label, &count) in &votes {
-            if count > best_votes || (count == best_votes && label < best_label) {
-                best_votes = count;
-                best_label = label;
-            }
-        }
-        if best_votes == 0 {
-            UNASSIGNED_LABEL
-        } else {
-            best_label
-        }
-    }
-
     /// Normalized L_ω contributions for one observer (empty if no mass).
     pub(crate) fn normalized_distribution(&self, obs: ObserverIndex) -> Vec<(i64, f64)> {
         let Some(hist) = self.history.get(&obs) else {
@@ -371,17 +328,6 @@ mod tests {
         state.seed_history(1, 4, 1.0, 0.0);
         // Tie → smaller label
         assert_eq!(state.hard_label(1), Some(3));
-    }
-
-    #[test]
-    fn prior_label_majority_of_hard_labels() {
-        let mut state = ClusterLabelState::new();
-        state.seed_history(0, 1, 1.0, 0.0);
-        state.seed_history(1, 1, 1.0, 0.0);
-        state.seed_history(2, 2, 1.0, 0.0);
-        let nearest = vec![(0, 0.1), (1, 0.2), (2, 0.3)];
-        let prior = state.prior_label_from_nearest(&nearest, |_| true, 3, None);
-        assert_eq!(prior, 1);
     }
 
     #[test]
