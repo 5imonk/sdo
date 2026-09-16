@@ -1,6 +1,6 @@
 use rand_chacha::rand_core::SeedableRng;
 use rand_chacha::ChaCha8Rng;
-use sdostream::{InitialCounts, InitialModelSpec, InitialPoints, StreamBatchMode};
+use sdostream::{batch_age, InitialCounts, InitialModelSpec, InitialPoints, StreamBatchMode};
 
 use sdostream_clust::{
     process_point, SdoStreamClust, SdoStreamClustConfig, StreamSession, UNASSIGNED_LABEL,
@@ -131,11 +131,13 @@ fn learn_records_ipw_prior_predictions() {
     assert_eq!(clust.model().ipw_prediction_total(), 0.0);
 
     let data = vec![0.05, 0.15, 10.05, 10.15];
-    let _ = clust.learn(&data, 4, None).unwrap();
-    assert_eq!(
-        clust.model().ipw_prediction_total(),
-        4.0,
-        "each learned point records one a-priori prediction"
+    let times = [0.0, 1.0, 2.0, 3.0];
+    let _ = clust.learn(&data, 4, Some(&times)).unwrap();
+    let expected = batch_age(clust.model().stream().fading(), &times, 3.0);
+    let total = clust.model().ipw_prediction_total();
+    assert!(
+        (total - expected).abs() < 1e-9,
+        "faded active-label prediction mass {total} vs {expected}"
     );
     assert!(clust.model().ipw_y() >= 2);
 }

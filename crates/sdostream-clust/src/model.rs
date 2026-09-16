@@ -138,9 +138,17 @@ impl SdoStreamClustModel {
         IpwState::y(&self.labels, self.stream.observer_indices())
     }
 
-    /// Total a-priori predictions recorded for IPW frequencies.
+    fn ipw_active_labels(&self) -> HashSet<i64> {
+        IpwState::active_labels(
+            &self.labels,
+            self.stream.observer_indices(),
+            |obs| self.stream.is_active(obs),
+        )
+    }
+
+    /// Faded a-priori prediction mass over labels held by active observers.
     pub fn ipw_prediction_total(&self) -> f64 {
-        self.ipw.total_predictions()
+        self.ipw.total_predictions(&self.ipw_active_labels())
     }
 
     /// A-priori point label from repaired `nearest` (same soft L_ω aggregation as
@@ -157,13 +165,16 @@ impl SdoStreamClustModel {
 
     /// IPW weight for an a-priori label given current `y` and prediction frequencies.
     ///
-    /// Uses counts **before** recording this prediction. Cold / unassigned → `1.0`.
+    /// Uses faded counts **before** recording this prediction. Cold / unassigned /
+    /// label not on any active observer → `1.0`.
     pub fn ipw_weight(&self, prior_label: i64, y: usize) -> f64 {
-        self.ipw.weight(prior_label, y)
+        self.ipw
+            .weight(prior_label, y, &self.ipw_active_labels())
     }
 
-    /// Record an a-priori prediction after its weight was computed.
-    pub fn record_prior_prediction(&mut self, prior_label: i64) {
+    /// Fade prediction counts to `now` then record an a-priori prediction.
+    pub fn record_prior_prediction(&mut self, prior_label: i64, now: f64) {
+        self.ipw.fade_to(self.stream.fading(), now);
         self.ipw.record_prediction(prior_label);
     }
 
@@ -171,14 +182,18 @@ impl SdoStreamClustModel {
     pub fn prior_labels_and_weights(
         &mut self,
         nearest: &[Vec<(ObserverIndex, f64)>],
+        timestamps: &[f64],
     ) -> (Vec<i64>, Vec<f64>) {
+        assert_eq!(nearest.len(), timestamps.len());
         let y = self.ipw_y();
+        let fading = self.stream.fading();
         let mut priors = Vec::with_capacity(nearest.len());
         let mut weights = Vec::with_capacity(nearest.len());
-        for nearest_row in nearest {
+        for (nearest_row, &now) in nearest.iter().zip(timestamps.iter()) {
+            self.ipw.fade_to(fading, now);
             let prior = self.prior_label_from_nearest(nearest_row, None);
             let w = self.ipw_weight(prior, y);
-            self.record_prior_prediction(prior);
+            self.ipw.record_prediction(prior);
             priors.push(prior);
             weights.push(w);
         }
@@ -279,12 +294,13 @@ mod tests {
     #[test]
     fn prior_and_weight_cold_then_records() {
         let mut model = two_blob();
+        model.stream.fit(0.0);
         // No usable neighbors → prior unassigned, w=1; unassigned not recorded
         let nearest = vec![Vec::new()];
-        let (priors, weights) = model.prior_labels_and_weights(&nearest);
+        let (priors, weights) = model.prior_labels_and_weights(&nearest, &[0.0]);
         assert_eq!(priors, vec![UNASSIGNED_LABEL]);
         assert!((weights[0] - 1.0).abs() < 1e-12);
-        assert_eq!(model.ipw.total_predictions(), 0.0);
+        assert_eq!(model.ipw_prediction_total(), 0.0);
     }
 
     #[test]
@@ -297,14 +313,14 @@ mod tests {
         // Build nearest from first cluster's observers (all same hard label).
         let obs = model.clusters()[0][0];
         let nearest = vec![vec![(obs, 0.0)]];
-        let (priors, weights) = model.prior_labels_and_weights(&nearest);
+        let (priors, weights) = model.prior_labels_and_weights(&nearest, &[0.0]);
         assert_ne!(priors[0], UNASSIGNED_LABEL);
         // First prediction for this label: no history → w=1, then recorded
         assert!((weights[0] - 1.0).abs() < 1e-12);
-        assert_eq!(model.ipw.total_predictions(), 1.0);
+        assert!((model.ipw_prediction_total() - 1.0).abs() < 1e-12);
 
         // Second prediction same label with y labels → p=1 → w=1/y
-        let (priors2, weights2) = model.prior_labels_and_weights(&nearest);
+        let (priors2, weights2) = model.prior_labels_and_weights(&nearest, &[0.0]);
         assert_eq!(priors2[0], priors[0]);
         assert!((weights2[0] - 1.0 / y as f64).abs() < 1e-12);
     }

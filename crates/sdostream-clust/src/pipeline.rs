@@ -86,7 +86,7 @@ pub fn process(
     let weights = if fit_only {
         vec![1.0; n]
     } else {
-        let (_priors, weights) = model.prior_labels_and_weights(&nearest);
+        let (_priors, weights) = model.prior_labels_and_weights(&nearest, timestamps);
         weights
     };
 
