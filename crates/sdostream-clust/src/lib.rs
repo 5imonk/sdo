@@ -2,7 +2,8 @@
 //!
 //! Distance cutoffs (`chi` / `zeta`), DFS connected components, semantic cluster labels from
 //! observer history (Algorithm 3.5), and L_ω updates with batch age. The stream `process` mirrors
-//! sdostream phases and assigns point labels from nearest observers' L_ω.
+//! sdostream phases with importance-weighted sampling/scoring (`w = 1/(y·p)` from a-priori labels)
+//! and assigns final point labels from nearest observers' L_ω.
 //!
 //! Reference: dSalmon `SDOcluststream.h` (`hasEdge` / `DFS` / `DetermineColor` / `predict_impl`).
 
@@ -10,6 +11,7 @@ mod batch;
 mod config;
 mod cutoff;
 mod error;
+mod ipw;
 mod label;
 pub mod learn;
 mod model;

@@ -14,6 +14,20 @@ crates/sdostream/benches/learn_chunk_tree_results.tsv
 /perf.data.old
 flamegraph.svg
 
+/experiments/**
+
+*.png
+*.jpg
+*.jpeg
+*.gif
+*.bmp
+*.tiff
+*.ico
+*.webp
+*.svg
+*.eps
+*.pdf
+
 # Eval results
 eval/**
 

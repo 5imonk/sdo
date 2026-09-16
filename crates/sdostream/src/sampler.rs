@@ -1,13 +1,14 @@
 //! Batch sampling: draw `l ~ Binomial(n, p)`, then keep the `l` points with lowest keys.
 //!
 //! - Unweighted: `p = (target_rate * batch_time) / n`, keys `s_i ~ U(0,1)`.
-//! - Weighted: `p = (target_rate * batch_time) / sum(w)`, keys `s_i * w_i`.
+//! - Weighted (IPW): `p = (target_rate * batch_time * mean(w)) / n`, keys `s_i / w_i`
+//!   (higher weight → more likely to be among the `l` lowest keys).
 //!
 //! `batch_time` is the gap between the last timestamp of this batch and the last timestamp
 //! of the previously processed batch.
 //!
 //! Unweighted sampling is distributionally identical to independent Bernoulli(`p`) draws;
-//! the Binomial + lowest-keys form matches the weighted path.
+//! the Binomial + lowest-keys form matches the weighted path. Unit weights match unweighted.
 
 use rand::Rng;
 
@@ -24,7 +25,8 @@ pub fn batch_time(last_batch_end_time: f64, batch_end_time: f64) -> f64 {
 /// Inclusion probability for `Binomial(n, p)`.
 ///
 /// Without weights: `p = (target_rate * batch_time) / n`.
-/// With weights: `p = (target_rate * batch_time) / sum(w)`.
+/// With weights: `p = (target_rate * batch_time * mean(w)) / n`
+/// (so `E[l] ≈ rate · Δt · mean(w)`; incremental `n=1` → `P = clamp(rate · Δt · w, 0, 1)`).
 pub fn sample_probability(
     target_rate: f64,
     batch_time: f64,
@@ -34,18 +36,18 @@ pub fn sample_probability(
     if n == 0 || !target_rate.is_finite() || target_rate <= 0.0 || batch_time <= 0.0 {
         return 0.0;
     }
-    let denom = match weights {
+    let mean_w = match weights {
         Some(w) => {
             debug_assert_eq!(w.len(), n);
             let sum: f64 = w.iter().copied().sum();
             if !sum.is_finite() || sum <= 0.0 {
                 return 0.0;
             }
-            sum
+            sum / n as f64
         }
-        None => n as f64,
+        None => 1.0,
     };
-    ((target_rate * batch_time) / denom).clamp(0.0, 1.0)
+    ((target_rate * batch_time * mean_w) / n as f64).clamp(0.0, 1.0)
 }
 
 fn binomial(n: usize, p: f64, rng: &mut impl Rng) -> usize {
@@ -61,7 +63,7 @@ fn binomial(n: usize, p: f64, rng: &mut impl Rng) -> usize {
 /// Returns a length-`n` mask: `true` where the point is sampled into the observer set.
 ///
 /// Draws `l ~ Binomial(n, p)`, then selects the `l` indices with lowest keys
-/// (`s_i` unweighted, or `s_i * w_i` when weights are given).
+/// (`s_i` unweighted, or `s_i / w_i` when weights are given — higher `w` preferred).
 pub fn sample_mask(
     n: usize,
     target_rate: f64,
@@ -91,7 +93,14 @@ pub fn sample_mask(
         .map(|i| {
             let s = rng.gen::<f64>();
             let key = match weights {
-                Some(w) => s * w[i],
+                Some(w) => {
+                    let wi = w[i];
+                    if wi > 0.0 && wi.is_finite() {
+                        s / wi
+                    } else {
+                        f64::INFINITY
+                    }
+                }
                 None => s,
             };
             (key, i)
@@ -131,10 +140,18 @@ mod tests {
     }
 
     #[test]
-    fn probability_weighted_uses_sum_w() {
-        let w = [1.0, 1.0, 2.0, 2.0]; // sum=6
-                                      // rate=3, dt=2 → mass=6, p=1
-        let p = sample_probability(3.0, 2.0, 4, Some(&w));
+    fn probability_weighted_scales_with_mean_w() {
+        let w = [1.0, 1.0, 2.0, 2.0]; // mean=1.5
+                                      // rate=2, dt=1, n=4 → E[l]=2*1*1.5=3, p=3/4=0.75
+        let p = sample_probability(2.0, 1.0, 4, Some(&w));
+        assert!((p - 0.75).abs() < 1e-12);
+    }
+
+    #[test]
+    fn probability_weighted_mean_gt_one_can_saturate() {
+        let w = [2.0, 2.0, 2.0, 2.0]; // mean=2
+                                     // rate=2, dt=1, n=4 → E[l]=4, p=1
+        let p = sample_probability(2.0, 1.0, 4, Some(&w));
         assert!((p - 1.0).abs() < 1e-12);
     }
 
@@ -144,6 +161,16 @@ mod tests {
         let p_w = sample_probability(2.0, 1.0, 8, Some(&w));
         let p = sample_probability(2.0, 1.0, 8, None);
         assert!((p_w - p).abs() < 1e-12);
+    }
+
+    #[test]
+    fn incremental_n1_scales_by_w() {
+        // rate=0.5, dt=1, n=1, w=2 → P = clamp(0.5*1*2, 0, 1) = 1
+        let p = sample_probability(0.5, 1.0, 1, Some(&[2.0]));
+        assert!((p - 1.0).abs() < 1e-12);
+        // w=0.5 → P = 0.25
+        let p2 = sample_probability(0.5, 1.0, 1, Some(&[0.5]));
+        assert!((p2 - 0.25).abs() < 1e-12);
     }
 
     #[test]
@@ -162,13 +189,17 @@ mod tests {
     }
 
     #[test]
-    fn higher_weight_less_likely_among_lowest_keys() {
-        // Deterministic: fix keys via seeded RNG and large weight gap.
+    fn higher_weight_more_likely_among_lowest_keys() {
         let mut hits = [0usize; 2];
-        for seed in 0..500u64 {
+        let mut singles = 0usize;
+        for seed in 0..2000u64 {
             let mut rng = ChaCha8Rng::seed_from_u64(seed);
-            // p large enough that l is often 1
-            let mask = sample_mask(2, 0.5, 1.0, Some(&[0.01, 100.0]), &mut rng);
+            // mean(w)=1 → E[l]=rate·Δt=0.8, p=0.4; condition on exactly one sample
+            let mask = sample_mask(2, 0.8, 1.0, Some(&[0.2, 1.8]), &mut rng);
+            if mask.iter().filter(|&&b| b).count() != 1 {
+                continue;
+            }
+            singles += 1;
             if mask[0] {
                 hits[0] += 1;
             }
@@ -176,9 +207,10 @@ mod tests {
                 hits[1] += 1;
             }
         }
+        assert!(singles > 100, "expected many single-sample draws, got {singles}");
         assert!(
-            hits[0] > hits[1] * 5,
-            "low weight should be sampled much more often: {hits:?}"
+            hits[1] > hits[0] * 3,
+            "high weight should be sampled much more often: hits={hits:?} singles={singles}"
         );
     }
 

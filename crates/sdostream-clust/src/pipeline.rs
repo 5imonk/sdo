@@ -1,4 +1,7 @@
 //! Batch pipeline mirroring [`sdostream::process`], plus cluster fit and point labels.
+//!
+//! Order: query → a-priori IPW weights → sample → repair → observe(+w) → cluster fit →
+//! predict → age.
 
 use rand_chacha::ChaCha8Rng;
 use sdo::ObserverIndex;
@@ -58,7 +61,7 @@ fn predict(
         .collect()
 }
 
-/// One batch: query → sample → repair → observe → cluster fit → predict → age.
+/// One batch: query → prior/IPW → sample → repair → observe(+w) → cluster fit → predict → age.
 pub fn process(
     model: &mut SdoStreamClustModel,
     config: &SdoStreamClustConfig,
@@ -79,11 +82,19 @@ pub fn process(
     model.stream.fit(last_batch_end_time);
     let mut nearest = sdostream::query(&model.stream, points, fit_only, &mut timings);
 
+    // A-priori labels from pre-repair nearest; IPW weights for sampling and observe.
+    let weights = if fit_only {
+        vec![1.0; n]
+    } else {
+        let (_priors, weights) = model.prior_labels_and_weights(&nearest, timestamps);
+        weights
+    };
+
     let mut sampled_flags = sdostream::mask(
         &config.stream,
         timestamps,
         last_batch_end_time,
-        None,
+        Some(&weights),
         rng,
         &mut timings,
     );
@@ -115,6 +126,7 @@ pub fn process(
         points,
         timestamps,
         fit_only,
+        Some(&weights),
         &mut timings,
     );
 

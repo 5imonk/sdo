@@ -160,6 +160,7 @@ mod tests {
             &[0.5, 0.5],
             2.0,
             false,
+            1.0,
         );
         assert!(
             (model.observations_sum(2.0) - observations_sum_uncached(&model, 2.0)).abs() < 1e-9
@@ -243,7 +244,7 @@ mod tests {
             .collect();
         for &obs in &actives {
             let coords = model.core.coords(obs).unwrap();
-            model.observe(&[(obs, 0.0)], &coords, 0.0, false);
+            model.observe(&[(obs, 0.0)], &coords, 0.0, false, 1.0);
         }
         model.fit(0.0);
         let idle: Vec<_> = model
