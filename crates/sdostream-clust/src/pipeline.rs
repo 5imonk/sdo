@@ -83,18 +83,19 @@ pub fn process(
     let mut nearest = sdostream::query(&model.stream, points, fit_only, &mut timings);
 
     // A-priori labels from pre-repair nearest; IPW weights for sampling and observe.
-    let weights = if fit_only {
-        vec![1.0; n]
-    } else {
+    let use_ipw = config.importance_weighted && !fit_only;
+    let weights = if use_ipw {
         let (_priors, weights) = model.prior_labels_and_weights(&nearest, timestamps);
-        weights
+        Some(weights)
+    } else {
+        None
     };
 
     let mut sampled_flags = sdostream::mask(
         &config.stream,
         timestamps,
         last_batch_end_time,
-        Some(&weights),
+        weights.as_deref(),
         rng,
         &mut timings,
     );
@@ -126,7 +127,7 @@ pub fn process(
         points,
         timestamps,
         fit_only,
-        Some(&weights),
+        weights.as_deref(),
         &mut timings,
     );
 

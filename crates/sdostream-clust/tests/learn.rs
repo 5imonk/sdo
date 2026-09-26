@@ -141,3 +141,12 @@ fn learn_records_ipw_prior_predictions() {
     );
     assert!(clust.model().ipw_y() >= 2);
 }
+
+#[test]
+fn learn_without_importance_weights_skips_ipw_tracking() {
+    let mut clust = SdoStreamClust::new(two_blob_config().with_importance_weighted(false)).unwrap();
+    let data = vec![0.05, 0.15, 10.05, 10.15];
+    let times = [0.0, 1.0, 2.0, 3.0];
+    let _ = clust.learn(&data, 4, Some(&times)).unwrap();
+    assert_eq!(clust.model().ipw_prediction_total(), 0.0);
+}

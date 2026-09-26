@@ -14,6 +14,8 @@ pub struct SdoStreamClustConfig {
     pub nearest_radius_safeguard: f64,
     /// Extra active neighbors kept beyond `χ` (prefix length for local/DFS).
     pub nearest_chi_safeguard: usize,
+    /// Inverse-probability sampling and observe weights (`w = 1/(y·p)`). Off → unit weights.
+    pub importance_weighted: bool,
 }
 
 impl SdoStreamClustConfig {
@@ -33,6 +35,7 @@ impl SdoStreamClustConfig {
             zeta,
             nearest_radius_safeguard: 0.2,
             nearest_chi_safeguard: 0,
+            importance_weighted: true,
         }
     }
 
@@ -64,6 +67,11 @@ impl SdoStreamClustConfig {
 
     pub fn with_target_sampling_rate(mut self, rate: f64) -> Self {
         self.stream = self.stream.with_target_sampling_rate(rate);
+        self
+    }
+
+    pub fn with_importance_weighted(mut self, enabled: bool) -> Self {
+        self.importance_weighted = enabled;
         self
     }
 
