@@ -56,11 +56,13 @@ def ensure_dirs() -> None:
 
 
 def default_cfg() -> ClustConfig:
-    return ClustConfig(k=80, x=5, rho=0.1, chi_prop=0.1, seed=0)
+    return ClustConfig(
+        k=80, x=5, rho=0.1, chi_prop=0.1, seed=0, cleanup=True, proximity=0.25
+    )
 
 
 def illustrate_gallery(n: int = 1000, seed: int = 0) -> Path:
-    """Scatter gallery: disk, rings, line, spiral, ellipse."""
+    """Scatter gallery: disk, rings, spiral presets, line, ellipse."""
     cfg = default_cfg()
     panels = [
         ("disk", {}, "disk"),
@@ -68,11 +70,15 @@ def illustrate_gallery(n: int = 1000, seed: int = 0) -> Path:
         ("ring", {"inner_ratio": RING_PRESETS["ring_mid"]}, "ring_mid (r=0.55)"),
         ("ring", {"inner_ratio": RING_PRESETS["ring_thin"]}, "ring_thin (r=0.85)"),
         ("line", {}, "line (L≈8)"),
-        ("spiral", {}, "spiral"),
+        ("spiral_thin", {}, "spiral_thin"),
+        ("spiral_mid", {}, "spiral_mid"),
+        ("spiral_thick", {}, "spiral_thick"),
+        ("spiral_tight", {}, "spiral_tight"),
+        ("spiral_loose", {}, "spiral_loose"),
         ("ellipse", {}, "ellipse"),
         ("uniform_square", {}, "uniform_square"),
     ]
-    fig, axes = plt.subplots(2, 4, figsize=(14, 7))
+    fig, axes = plt.subplots(3, 4, figsize=(14, 10.5))
     cmap = plt.get_cmap("tab10")
     for ax, (name, kwargs, title) in zip(axes.ravel(), panels):
         X = get_dataset(name, n=n, seed=seed, **kwargs)
@@ -92,7 +98,7 @@ def illustrate_gallery(n: int = 1000, seed: int = 0) -> Path:
         ax.set_aspect("equal")
         ax.set_xticks([])
         ax.set_yticks([])
-    fig.suptitle("Morphologie-Galerie (Default-SDO)", fontsize=12)
+    fig.suptitle("Morphologie-Galerie (Default-SDO, cleanup on)", fontsize=12)
     fig.tight_layout()
     out = REPORT_DIR / "gallery.png"
     fig.savefig(out, dpi=150)
@@ -137,17 +143,19 @@ def _plot_shape(ax, shape, color: str = "#1f77b4", alpha: float = 0.35) -> None:
 
 
 def illustrate_alpha_shapes(n: int = 1000, seed: int = 0) -> Path:
-    """Alpha-shape overlays for disk / rings / line / spiral."""
+    """Alpha-shape overlays for disk / rings / line / spiral presets."""
     cfg = default_cfg()
     panels = [
         ("disk", {}, "disk"),
         ("ring", {"inner_ratio": 0.55}, "ring mid"),
         ("ring", {"inner_ratio": 0.85}, "ring thin"),
         ("line", {}, "line"),
-        ("spiral", {}, "spiral"),
+        ("spiral_mid", {}, "spiral mid"),
+        ("spiral_tight", {}, "spiral tight"),
+        ("spiral_loose", {}, "spiral loose"),
         ("ellipse", {}, "ellipse"),
     ]
-    fig, axes = plt.subplots(2, 3, figsize=(12, 8))
+    fig, axes = plt.subplots(2, 4, figsize=(14, 7))
     for ax, (name, kwargs, title) in zip(axes.ravel(), panels):
         X = get_dataset(name, n=n, seed=seed, **kwargs)
         result = fit_clust(X, cfg)
@@ -175,7 +183,17 @@ def _trial_means(df: pd.DataFrame) -> pd.DataFrame:
     sub = df[df["component_rank"] == 0].copy()
     metrics = [c for c in METRIC_COLS if c in sub.columns]
     group_cols = ["trial_id", "dataset"]
-    keep = group_cols + ["n", "k", "rho", "chi_prop", "ring_inner_ratio"]
+    keep = group_cols + [
+        "n",
+        "k",
+        "rho",
+        "chi_prop",
+        "ring_inner_ratio",
+        "spiral_thickness",
+        "spiral_turns",
+        "proximity",
+        "cleanup",
+    ]
     keep = [c for c in keep if c in sub.columns]
     agg = sub.groupby(group_cols, as_index=False)[metrics].mean()
     meta = sub.groupby(group_cols, as_index=False)[
@@ -337,14 +355,15 @@ def plot_sensitivity(
     metric: str,
     param: str,
     out_path: Path,
+    neg_dataset: str = "ring",
 ) -> None:
-    """Scatter of Disk−ring gap vs one parameter."""
+    """Scatter of Disk−neg gap vs one parameter."""
     trials = sorted(trial_df["trial_id"].unique())
     xs, ys = [], []
     for tid in trials:
         t = trial_df[trial_df["trial_id"] == tid]
         pos = t[t["dataset"] == POS]
-        neg = t[t["dataset"] == "ring"]
+        neg = t[t["dataset"] == neg_dataset]
         if pos.empty or neg.empty or param not in pos.columns:
             continue
         pv = float(pos[metric].iloc[0])
@@ -359,7 +378,7 @@ def plot_sensitivity(
     ax.scatter(xs, ys, s=18, alpha=0.65)
     ax.axhline(0, color="k", linewidth=0.8, linestyle="--")
     ax.set_xlabel(param)
-    ax.set_ylabel(f"Gap ({metric}: Disk − Ring)")
+    ax.set_ylabel(f"Gap ({metric}: Disk − {neg_dataset})")
     ax.set_title(f"Sensitivität: {metric} vs. {param}")
     fig.tight_layout()
     fig.savefig(out_path, dpi=140)
@@ -396,6 +415,26 @@ def write_report(
             trial_df["ring_inner_ratio"].max(),
         ),
     }
+    if "spiral_thickness" in trial_df.columns:
+        ranges["spiral_thickness"] = (
+            trial_df["spiral_thickness"].min(),
+            trial_df["spiral_thickness"].max(),
+        )
+    if "spiral_turns" in trial_df.columns:
+        ranges["spiral_turns"] = (
+            trial_df["spiral_turns"].min(),
+            trial_df["spiral_turns"].max(),
+        )
+    prox_vals = (
+        sorted(trial_df["proximity"].dropna().unique())
+        if "proximity" in trial_df.columns
+        else []
+    )
+    cleanup_on = (
+        bool(trial_df["cleanup"].all())
+        if "cleanup" in trial_df.columns
+        else False
+    )
 
     def fmt_row(r: pd.Series) -> str:
         return (
@@ -410,21 +449,39 @@ def write_report(
         "",
         "Metriken finden, die ein **flächig wohlgeformtes** Cluster (`disk`) robust von",
         "**Ringen/Löchern**, **Linien**, **Spiralen** und **Ellipsen** unterscheiden —",
-        "über viele zufällige SDO- und Ring-Parametrisierungen hinweg.",
+        "über viele zufällige SDO-, Ring- und Spiral-Parametrisierungen hinweg.",
         "",
         "## Setup",
         "",
         f"- Random Search: **{n_trials}** Trials × **{n_seeds}** Seeds",
+        f"- Cleanup: **{'an' if cleanup_on else 'aus'}**"
+        + (
+            f"; `proximity` ∈ {{{', '.join(f'{p:g}' for p in prox_vals)}}}"
+            if prox_vals
+            else ""
+        ),
         f"- `n` ∈ [{ranges['n'][0]}, {ranges['n'][1]}], "
         f"`k` ∈ [{ranges['k'][0]}, {ranges['k'][1]}]",
         f"- `rho` ∈ [{ranges['rho'][0]:.3f}, {ranges['rho'][1]:.3f}], "
         f"`chi_prop` ∈ [{ranges['chi_prop'][0]:.3f}, {ranges['chi_prop'][1]:.3f}]",
         f"- Ring `inner_ratio` ∈ [{ranges['ring_inner_ratio'][0]:.3f}, "
         f"{ranges['ring_inner_ratio'][1]:.3f}] (`r_outer=1`)",
+    ]
+    if "spiral_thickness" in ranges and "spiral_turns" in ranges:
+        lines += [
+            f"- Spirale `thickness` ∈ [{ranges['spiral_thickness'][0]:.3f}, "
+            f"{ranges['spiral_thickness'][1]:.3f}], "
+            f"`turns` ∈ [{ranges['spiral_turns'][0]:.2f}, "
+            f"{ranges['spiral_turns'][1]:.2f}] (Außenradius 1)",
+        ]
+    lines += [
         "- Linie: Länge **L≈8** (Pfadlänge der Default-Spirale), Breite 0.05",
         "- `x=5` fest",
         "- Positivklasse: `disk`; Negativ: `ring`, `line`, `spiral`, `ellipse`",
         "",
+    ]
+    # Continue building the rest of the report after the setup block we closed.
+    lines += [
         "## Illustrationen",
         "",
         "![Morphologie-Galerie](report/gallery.png)",
@@ -495,6 +552,18 @@ def write_report(
         "",
         "![Sensitivität h vs ring](report/sens_h_ring.png)",
         "",
+    ]
+    if "spiral_turns" in trial_df.columns:
+        lines += [
+            "![Sensitivität h vs spiral turns](report/sens_h_spiral_turns.png)",
+            "",
+        ]
+    if "spiral_thickness" in trial_df.columns:
+        lines += [
+            "![Sensitivität h vs spiral thickness](report/sens_h_spiral_thickness.png)",
+            "",
+        ]
+    lines += [
         "![Sensitivität pca_iso vs k](report/sens_pca_k.png)",
         "",
         "## Empfohlung",
@@ -568,6 +637,9 @@ def main() -> None:
             ("line", "cluster_line.png"),
             ("ring_thin", "cluster_ring_thin.png"),
             ("ring_thick", "cluster_ring_thick.png"),
+            ("spiral_thin", "cluster_spiral_thin.png"),
+            ("spiral_tight", "cluster_spiral_tight.png"),
+            ("spiral_loose", "cluster_spiral_loose.png"),
         ]:
             plot_cluster(name, args.n_gallery, 0, cfg, REPORT_DIR / fname)
 
@@ -610,6 +682,22 @@ def main() -> None:
     plot_gap_boxplots(trial_df, key_metrics, REPORT_DIR / "gap_boxplots.png")
     plot_sensitivity(trial_df, "h", "rho", REPORT_DIR / "sens_h_rho.png")
     plot_sensitivity(trial_df, "h", "ring_inner_ratio", REPORT_DIR / "sens_h_ring.png")
+    if "spiral_turns" in trial_df.columns:
+        plot_sensitivity(
+            trial_df,
+            "h",
+            "spiral_turns",
+            REPORT_DIR / "sens_h_spiral_turns.png",
+            neg_dataset="spiral",
+        )
+    if "spiral_thickness" in trial_df.columns:
+        plot_sensitivity(
+            trial_df,
+            "h",
+            "spiral_thickness",
+            REPORT_DIR / "sens_h_spiral_thickness.png",
+            neg_dataset="spiral",
+        )
     plot_sensitivity(trial_df, "pca_iso", "k", REPORT_DIR / "sens_pca_k.png")
 
     report_path = write_report(disc, means, trial_df, n_trials, n_seeds)

@@ -19,6 +19,23 @@ RING_PRESETS = {
     "ring_thin": 0.85,
 }
 
+# Arm width (Gaussian σ) for thickness-series presets; turns fixed at 2.5.
+SPIRAL_THICKNESS_PRESETS = {
+    "spiral_thick": 0.08,
+    "spiral_mid": 0.04,
+    "spiral_thin": 0.02,
+}
+
+# Windings to outer radius 1 for turns-series presets; thickness = thin (0.02).
+SPIRAL_TURNS_PRESETS = {
+    "spiral_tight": 4.0,
+    "spiral_loose": 1.2,
+}
+
+SPIRAL_DEFAULT_TURNS = 2.5
+SPIRAL_DEFAULT_THICKNESS = 0.04
+SPIRAL_TURNS_SERIES_THICKNESS = SPIRAL_THICKNESS_PRESETS["spiral_thin"]
+
 
 def _add_noise(xy: np.ndarray, rng: np.random.Generator, frac: float = 0.02, scale: float = 0.15) -> np.ndarray:
     n = xy.shape[0]
@@ -85,14 +102,24 @@ def make_ring(
 def make_spiral(
     n: int = 1000,
     rng: np.random.Generator | None = None,
-    turns: float = 2.5,
-    noise: float = 0.04,
+    turns: float = SPIRAL_DEFAULT_TURNS,
+    thickness: float = SPIRAL_DEFAULT_THICKNESS,
+    noise: Optional[float] = None,
 ) -> np.ndarray:
+    """Archimedean spiral to outer radius 1.
+
+    ``turns``: windings before r=1 (fewer → spirals away faster).
+    ``thickness``: Gaussian arm width (σ). ``noise`` is an alias for thickness.
+    """
     rng = rng or np.random.default_rng(0)
+    if noise is not None:
+        thickness = float(noise)
+    turns = max(float(turns), 1e-6)
+    thickness = max(float(thickness), 0.0)
     t = rng.uniform(0.0, turns * 2 * np.pi, size=n)
     r = t / (turns * 2 * np.pi)
     xy = np.column_stack([r * np.cos(t), r * np.sin(t)])
-    xy += rng.normal(0.0, noise, size=xy.shape)
+    xy += rng.normal(0.0, thickness, size=xy.shape)
     return _add_noise(xy, rng, frac=0.01)
 
 
@@ -161,6 +188,31 @@ DATASETS: Dict[str, DatasetFn] = {
     "ring_mid": partial(make_ring, inner_ratio=RING_PRESETS["ring_mid"]),
     "ring_thin": partial(make_ring, inner_ratio=RING_PRESETS["ring_thin"]),
     "spiral": make_spiral,
+    "spiral_thick": partial(
+        make_spiral,
+        turns=SPIRAL_DEFAULT_TURNS,
+        thickness=SPIRAL_THICKNESS_PRESETS["spiral_thick"],
+    ),
+    "spiral_mid": partial(
+        make_spiral,
+        turns=SPIRAL_DEFAULT_TURNS,
+        thickness=SPIRAL_THICKNESS_PRESETS["spiral_mid"],
+    ),
+    "spiral_thin": partial(
+        make_spiral,
+        turns=SPIRAL_DEFAULT_TURNS,
+        thickness=SPIRAL_THICKNESS_PRESETS["spiral_thin"],
+    ),
+    "spiral_tight": partial(
+        make_spiral,
+        turns=SPIRAL_TURNS_PRESETS["spiral_tight"],
+        thickness=SPIRAL_TURNS_SERIES_THICKNESS,
+    ),
+    "spiral_loose": partial(
+        make_spiral,
+        turns=SPIRAL_TURNS_PRESETS["spiral_loose"],
+        thickness=SPIRAL_TURNS_SERIES_THICKNESS,
+    ),
     "line": make_line,
     # "two_blobs": make_two_blobs,
     # "clustered": make_clustered,

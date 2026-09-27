@@ -54,10 +54,10 @@ Before markiert zur Rejection vorgesehene Observer (rote Ringe), After markiert 
 
 ## Random Search + Report
 
-Systematische Studie über zufällige Parametrisierungen (`n`, `k`, `chi_prop`, `rho`, Ring-`inner_ratio`):
+Systematische Studie über zufällige Parametrisierungen (`n`, `k`, `chi_prop`, `rho`, Ring-`inner_ratio`, Spirale-`thickness`/`turns`). **Cleanup ist im Sweep immer an**; `proximity` pro Trial ∈ `{0.25, 0.5}`.
 
 ```bash
-# ~100 Trials × 3 Seeds × 7 Morphologien (kann einige Minuten dauern)
+# ~100 Trials × 3 Seeds × 6 Morphologien (kann einige Minuten dauern)
 python run_sweep.py --trials 100 --n-seeds 3 --seed 0
 
 # Illustrationen, Diskriminationsanalyse, REPORT.md
@@ -74,51 +74,21 @@ Ausgabe:
 | `results/REPORT.md` | Report auf Deutsch |
 | `results/report/*.png` | Galerie, Alpha-Shapes, Rankings |
 
-Sampling-Ranges: `n∈[400,2500]`, `k∈[30,min(200,n/2)]`, `chi_prop∈[0.03,0.30]`, `rho∈[0,0.40]`, Ring-`inner_ratio∈[0.2,0.9]`. Linie mit Länge **L≈8** (Pfadlänge der Default-Spirale).
+Sampling-Ranges: `n∈[400,2500]`, `k∈[30,min(200,n/2)]`, `chi_prop∈[0.03,0.30]`, `rho∈[0,0.40]`, Ring-`inner_ratio∈[0.2,0.9]`, Spirale-`thickness∈[0.02,0.10]`, Spirale-`turns∈[1.0,4.0]`, `proximity∈{0.25,0.5}`. Linie mit Länge **L≈8** (Pfadlänge der Default-Spirale).
 
 Named Ringe: `ring_thick` (0.25), `ring_mid` (0.55), `ring_thin` (0.85).
 
-## Degree vs χ
+Named Spiralen:
 
-Random-Search-Studie: Graph-Degree jedes aktiven Observers relativ zu χ (`degree / χ`).
+| Name | thickness | turns |
+|------|-----------|-------|
+| `spiral` / `spiral_mid` | 0.04 | 2.5 |
+| `spiral_thick` | 0.08 | 2.5 |
+| `spiral_thin` | 0.02 | 2.5 |
+| `spiral_tight` | 0.02 | 4.0 |
+| `spiral_loose` | 0.02 | 1.2 |
 
-```bash
-python run_degree_sweep.py --trials 100 --n-seeds 3 --seed 0
-python analyze_degree.py
-```
-
-| Datei | Inhalt |
-|-------|--------|
-| `results/degree_sweep_nodes.csv` | eine Zeile pro aktivem Observer (`degree`, `deg_over_chi`) |
-| `results/degree_sweep_summary.csv` | Aggregat pro Run (Mean/Median/Isolate-Anteil, …) |
-| `results/degree_by_dataset.csv` | Mittelwerte pro Morphologie |
-| `results/DEGREE_REPORT.md` | kurzer Report |
-| `results/degree/*.png` | Violin, ECDF, vs χ/Params, Heatmap |
-
-Gleiche Sampling-Ranges wie beim Form-Sweep. Datasets: alle Einträge in `DATASETS`.
-
-## Cleanup proximity
-
-Prä-Cleanup-Verteilung von `dist / local_cutoff_x[j]` zum r-ten Observer-Nachbarn
-(`r ∈ {1,3,7}`; Schwelle vom Survivor `j`) sowie Kandidaten-Probe mit der
-hypothetischen Insert-Regel (`_candidate_ok`: Update der x-NN-`local_cutoff_x`,
-Reject-Check auf Candidate∪x-NN); diagnostisch zusätzlich `min d / local_cutoff_x`:
-
-```bash
-python run_cleanup_sweep.py --trials 100 --n-seeds 3 --seed 0
-python analyze_cleanup.py
-```
-
-| Datei | Inhalt |
-|-------|--------|
-| `results/cleanup_sweep_nodes.csv` | Observer × Rank: `dist_over_local`, Reject-Flags |
-| `results/cleanup_sweep_candidates.csv` | Datenkandidaten: `min_over_local`, `candidate_ok_*` |
-| `results/cleanup_sweep_summary.csv` | Aggregat pro Run × Rank (Quantile, frac_lt_*) |
-| `results/cleanup_by_dataset.csv` | Mittelwerte pro Morphologie × Rank |
-| `results/CLEANUP_REPORT.md` | kurzer Report + proximity-Hinweis |
-| `results/cleanup/*.png` | Violin, ECDF, Reject-Anteile, Candidate-Vergleich, Param-Facets |
-
-Eval-Ränge (`--nn-ranks`) sind Diagnostik; die Cleanup-Regel selbst nutzt die ersten `ClustConfig.x` NNs. Sweep mit `cleanup=False`.
+`turns`: Windungen bis Außenradius 1 (weniger = spiralisiert schneller weg). `thickness`: Gaußsche Armbreite.
 
 ## Metriken
 
