@@ -3,8 +3,8 @@
 
 For each observer i and NN ranks r (default 1, 3, 7), records
 ``dist_r / local_cutoff_x[j]`` for the r-th observer neighbor j (pre-cleanup).
-Also probes random non-observer data points against the x nearest survivors
-(``min d / local_cutoff_x``) for resample insight.
+Also probes random non-observer data points with the hypothetic insert rule
+(``_candidate_ok``) and records ``min d / local_cutoff_x`` for diagnostics.
 """
 
 from __future__ import annotations
@@ -20,7 +20,7 @@ from scipy.spatial import cKDTree
 from datasets import DATASETS, get_dataset
 from run_experiment import RESULTS
 from run_sweep import sample_trial
-from sdo_batch import ClustConfig, fit_clust
+from sdo_batch import ClustConfig, _candidate_ok, fit_clust
 
 ROOT = Path(__file__).resolve().parent
 
@@ -183,7 +183,7 @@ def _rows_for_run(
             }
         )
 
-    # Candidate probe: ~k random non-observer points vs x nearest survivors.
+    # Candidate probe: ~k random non-observer points via hypothetic insert rule.
     rng = np.random.default_rng(cfg.seed + 911)
     occupied = set(int(i) for i in result.obs_idx)
     free = [i for i in range(X.shape[0]) if i not in occupied]
@@ -194,6 +194,7 @@ def _rows_for_run(
         finite = np.isfinite(local_x) & (local_x > 0)
         surv_xy = obs_xy[finite]
         surv_local_x = local_x[finite]
+        surv_counts = counts[finite]
         if len(surv_xy) > 0:
             surv_tree = cKDTree(surv_xy)
             kn_c = min(x_eff, len(surv_xy))
@@ -205,13 +206,31 @@ def _rows_for_run(
                     idx_nn = np.asarray([idx_nn], dtype=np.int64)
                 ratios = d_nn / surv_local_x[idx_nn]
                 min_ol = float(np.min(ratios))
+                ok_025, _, _, _ = _candidate_ok(
+                    cand_xy,
+                    surv_tree,
+                    surv_xy,
+                    surv_local_x,
+                    surv_counts,
+                    PROX_025,
+                    x_eff,
+                )
+                ok_050, _, _, _ = _candidate_ok(
+                    cand_xy,
+                    surv_tree,
+                    surv_xy,
+                    surv_local_x,
+                    surv_counts,
+                    PROX_050,
+                    x_eff,
+                )
                 cand_rows.append(
                     {
                         **base,
                         "cand_id": int(cid),
                         "min_over_local": min_ol,
-                        "candidate_ok_025": bool(min_ol >= PROX_025),
-                        "candidate_ok_050": bool(min_ol >= PROX_050),
+                        "candidate_ok_025": bool(ok_025),
+                        "candidate_ok_050": bool(ok_050),
                     }
                 )
 

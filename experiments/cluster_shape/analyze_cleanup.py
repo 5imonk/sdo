@@ -327,8 +327,8 @@ def write_report(
 Prä-Cleanup: für jeden Observer `i` die Distanz zum r-ten Observer-Nachbarn `j`
 geteilt durch `local_cutoff_x[j]` (`r ∈ {{{", ".join(str(r) for r in ranks)}}}`).
 Reject: unter den `ClustConfig.x` NNs ein höher bewerteter `j` mit
-`d < proximity · local_cutoff_x[j]`. Kandidaten: min über die x nächsten Survivors
-`d / local_cutoff_x` (wie `_candidate_ok`).
+`d < proximity · local_cutoff_x[j]`. Kandidaten: hypothetische Insert-Regel
+(`_candidate_ok`); diagnostisch `min d / local_cutoff_x`.
 
 ## Daten
 

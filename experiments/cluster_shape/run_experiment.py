@@ -148,7 +148,16 @@ def run_one(
     ]
 
 
-def _draw_cluster_ax(ax, X: np.ndarray, result: ClustResult, *, legend: bool = False) -> None:
+def _draw_cluster_ax(
+    ax,
+    X: np.ndarray,
+    result: ClustResult,
+    *,
+    legend: bool = False,
+    highlight_mask: np.ndarray | None = None,
+    highlight_label: str | None = None,
+    highlight_color: str = "red",
+) -> None:
     """Scatter data/idle/CCs and draw half local-cutoff (chi) circles on one axes."""
     ax.scatter(X[:, 0], X[:, 1], s=4, c="#c8c8c8", alpha=0.5, label="data")
     idle = result.obs_xy[~result.active]
@@ -173,6 +182,21 @@ def _draw_cluster_ax(ax, X: np.ndarray, result: ClustResult, *, legend: bool = F
                     zorder=1,
                 )
             )
+        members = set(comp)
+        for oi in comp:
+            for oj in result.adjacency.get(oi, []):
+                if oj not in members or oj <= oi:
+                    continue
+                p = result.obs_xy[[oi, oj]]
+                ax.plot(
+                    p[:, 0],
+                    p[:, 1],
+                    color=color,
+                    alpha=0.35,
+                    linewidth=0.8,
+                    zorder=1.5,
+                    solid_capstyle="round",
+                )
         ax.scatter(
             xy[:, 0],
             xy[:, 1],
@@ -182,6 +206,19 @@ def _draw_cluster_ax(ax, X: np.ndarray, result: ClustResult, *, legend: bool = F
             linewidths=0.4,
             zorder=2,
             label=f"CC{i} (n={len(comp)})",
+        )
+    if highlight_mask is not None and np.any(highlight_mask):
+        hl_xy = result.obs_xy[highlight_mask]
+        ax.scatter(
+            hl_xy[:, 0],
+            hl_xy[:, 1],
+            s=90,
+            facecolors="none",
+            edgecolors=highlight_color,
+            linewidths=1.6,
+            marker="o",
+            zorder=3,
+            label=highlight_label or "highlight",
         )
     ax.set_aspect("equal")
     if legend:
@@ -228,17 +265,49 @@ def plot_cluster(
                 )
                 result = fit_clust(X, panel_cfg)
                 before = result.before if result.before is not None else result
-                for offset, (phase, res) in enumerate(
-                    (("before", before), ("after", result))
-                ):
-                    ax = axes[row, col_chi * 2 + offset]
-                    legend = row == 0 and col_chi == 0 and offset == 0
-                    _draw_cluster_ax(ax, X, res, legend=legend)
-                    ax.set_title(
-                        f"{phase}  k={k}  χ_prop={chi_prop:.2f}  "
-                        f"χ={res.chi}  (#CC={res.n_components})",
-                        fontsize=8,
-                    )
+                ax_before = axes[row, col_chi * 2]
+                ax_after = axes[row, col_chi * 2 + 1]
+                legend = row == 0 and col_chi == 0
+                _draw_cluster_ax(
+                    ax_before,
+                    X,
+                    before,
+                    legend=legend,
+                    highlight_mask=before.rejected_mask,
+                    highlight_label="rejected",
+                    highlight_color="red",
+                )
+                ax_before.set_title(
+                    f"before  k={k}  χ_prop={chi_prop:.2f}  "
+                    f"χ={before.chi}  (#CC={before.n_components})",
+                    fontsize=8,
+                )
+                _draw_cluster_ax(
+                    ax_after,
+                    X,
+                    result,
+                    legend=legend,
+                    highlight_mask=result.resampled_mask,
+                    highlight_label="new",
+                    highlight_color="#ff7f0e",
+                )
+                ax_after.set_title(
+                    f"after  k={k}  χ_prop={chi_prop:.2f}  "
+                    f"χ={result.chi}  (#CC={result.n_components})",
+                    fontsize=8,
+                )
+                xlim = (
+                    min(ax_before.get_xlim()[0], ax_after.get_xlim()[0]),
+                    max(ax_before.get_xlim()[1], ax_after.get_xlim()[1]),
+                )
+                ylim = (
+                    min(ax_before.get_ylim()[0], ax_after.get_ylim()[0]),
+                    max(ax_before.get_ylim()[1], ax_after.get_ylim()[1]),
+                )
+                ax_before.set_xlim(xlim)
+                ax_after.set_xlim(xlim)
+                ax_before.set_ylim(ylim)
+                ax_after.set_ylim(ylim)
         fig.suptitle(
             title or f"{name} (cleanup, proximity={cfg.proximity})",
             fontsize=13,
@@ -304,10 +373,10 @@ def plot_heatmap(df: pd.DataFrame, out_path: Path) -> None:
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--n", type=int, default=1000)
+    parser.add_argument("--n", type=int, default=2500)
     parser.add_argument("--k", type=int, default=80)
     parser.add_argument("--x", type=int, default=5)
-    parser.add_argument("--rho", type=float, default=0.1)
+    parser.add_argument("--rho", type=float, default=0.2)
     parser.add_argument("--chi-prop", type=float, default=0.1)
     parser.add_argument("--seeds", type=int, nargs="+", default=[0, 1, 2])
     parser.add_argument("--datasets", nargs="+", default=list(DATASETS.keys()))
@@ -321,6 +390,18 @@ def main() -> None:
         type=float,
         default=0.5,
         help="Reject if within proximity·local_cutoff of a higher-score observer",
+    )
+    parser.add_argument(
+        "--weight-at-proximity",
+        type=float,
+        default=0.5,
+        help="Cleanup resample tanh weight when min(d/local_x)==proximity",
+    )
+    parser.add_argument(
+        "--weight-scale",
+        type=float,
+        default=None,
+        help="tanh scale tau for resample weights (default: proximity)",
     )
     parser.add_argument("--no-plots", action="store_true")
     args = parser.parse_args()
@@ -337,6 +418,8 @@ def main() -> None:
                 seed=seed,
                 cleanup=args.cleanup,
                 proximity=args.proximity,
+                weight_at_proximity=args.weight_at_proximity,
+                weight_scale=args.weight_scale,
             )
             rows.extend(run_one(name, args.n, data_seed=seed, cfg=cfg))
 
@@ -366,6 +449,8 @@ def main() -> None:
                 seed=args.seeds[0],
                 cleanup=args.cleanup,
                 proximity=args.proximity,
+                weight_at_proximity=args.weight_at_proximity,
+                weight_scale=args.weight_scale,
             )
             plot_cluster(
                 name,

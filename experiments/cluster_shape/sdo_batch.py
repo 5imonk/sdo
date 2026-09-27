@@ -24,6 +24,10 @@ class ClustConfig:
     cleanup: bool = False
     proximity: float = 0.25
     cleanup_max_tries: int = 200
+    weight_at_proximity: float = 0.5
+    """Sampling weight when min(d/local_x) equals proximity (tanh midpoint)."""
+    weight_scale: Optional[float] = None
+    """tanh scale ``tau``; None → use proximity (floored at 1e-6)."""
 
     def n_active(self) -> int:
         return self.k - int(np.floor(self.rho * self.k))
@@ -33,6 +37,10 @@ class ClustConfig:
         chi = int(round(self.chi_prop * self.k))
         upper = max(1, n_act - 1)
         return max(1, min(max(chi, 3), upper))
+
+    def resolve_weight_tau(self) -> float:
+        tau = self.proximity if self.weight_scale is None else float(self.weight_scale)
+        return tau if tau > 0 else 1e-6
 
 
 @dataclass
@@ -52,6 +60,10 @@ class ClustResult:
     """Mutual-cutoff adjacency keyed by observer index into obs_xy."""
     before: Optional["ClustResult"] = None
     """Pre-cleanup snapshot when cleanup was applied; else None."""
+    rejected_mask: Optional[np.ndarray] = None
+    """True for slots rejected in the first cleanup pass (set on ``before``)."""
+    resampled_mask: Optional[np.ndarray] = None
+    """True for slots whose data index differs from pre-cleanup ``obs_idx``."""
 
     @property
     def n_components(self) -> int:
@@ -289,20 +301,55 @@ def _reject_close_observers(
     return keep
 
 
+def _local_x_after_insert(
+    j_xy: np.ndarray,
+    d_cand: float,
+    old_local_x: float,
+    surv_tree: cKDTree,
+    n_surv: int,
+    x: int,
+) -> float:
+    """Hypothetic ``local_cutoff_x`` of survivor j after inserting candidate."""
+    if not np.isfinite(old_local_x) or old_local_x <= 0:
+        return float(old_local_x)
+    if d_cand >= old_local_x:
+        return float(old_local_x)
+    kn = min(max(int(x), 1) + 1, n_surv)
+    dists, _ = surv_tree.query(j_xy, k=kn)
+    if kn == 1:
+        return float(d_cand)
+    dists = np.asarray(dists, dtype=np.float64).reshape(-1)
+    other = dists[1:]
+    merged = np.sort(np.append(other, d_cand))
+    col = min(max(int(x), 1), len(merged)) - 1
+    return float(merged[col])
+
+
 def _candidate_ok(
     cand_xy: np.ndarray,
     surv_tree: cKDTree | None,
+    surv_xy: np.ndarray,
     surv_local_x: np.ndarray,
+    surv_counts: np.ndarray,
     proximity: float,
     x: int,
-) -> bool:
-    """True if none of the x nearest finite-local survivors is too close.
+) -> Tuple[bool, float, np.ndarray, np.ndarray]:
+    """Check whether inserting ``cand_xy`` would reject cand or any x-NN.
 
-    Too close means ``d < proximity · local_cutoff_x[j]`` for survivor j.
+    Computes the candidate's ``local_cutoff_x``, hypothetically updates
+    ``local_cutoff_x`` of its x nearest survivors, then applies the score-based
+    reject rule on ``{candidate} ∪ {x-NN}``. Candidate score is treated as -1
+    (never outranks an existing survivor).
+
+    Returns ``(ok, cand_local_x, nn_idxs, nn_hyp_local_x)``. On empty survivors
+    ``ok`` is True and the arrays are empty.
     """
-    n_surv = int(surv_local_x.shape[0])
+    empty_i = np.empty(0, dtype=np.int64)
+    empty_f = np.empty(0, dtype=np.float64)
+    n_surv = int(surv_xy.shape[0])
     if surv_tree is None or n_surv == 0:
-        return True
+        return True, float("nan"), empty_i, empty_f
+
     kn = min(max(int(x), 1), n_surv)
     dists, idxs = surv_tree.query(cand_xy, k=kn)
     if kn == 1:
@@ -311,20 +358,143 @@ def _candidate_ok(
     else:
         dists = np.asarray(dists, dtype=np.float64)
         idxs = np.asarray(idxs, dtype=np.int64)
-    for d, ji in zip(dists, idxs):
-        lj = float(surv_local_x[int(ji)])
+
+    cand_local_x = float(dists[kn - 1])
+    nn_hyp = np.empty(kn, dtype=np.float64)
+    for t in range(kn):
+        ji = int(idxs[t])
+        nn_hyp[t] = _local_x_after_insert(
+            surv_xy[ji],
+            float(dists[t]),
+            float(surv_local_x[ji]),
+            surv_tree,
+            n_surv,
+            x,
+        )
+
+    # Candidate vs each x-NN (survivors always outrank score -1).
+    for t in range(kn):
+        lj = float(nn_hyp[t])
         if not np.isfinite(lj) or lj <= 0:
             continue
-        if float(d) < proximity * lj:
-            return False
-    return True
+        if float(dists[t]) < proximity * lj:
+            return False, cand_local_x, idxs, nn_hyp
+
+    # Each x-NN vs other points in the local set (candidate never outranks).
+    for ti in range(kn):
+        i = int(idxs[ti])
+        ci = int(surv_counts[i])
+        for tj in range(kn):
+            if ti == tj:
+                continue
+            j = int(idxs[tj])
+            cj = int(surv_counts[j])
+            if cj != ci:
+                if cj <= ci:
+                    continue
+            elif j >= i:
+                continue
+            lj = float(nn_hyp[tj])
+            if not np.isfinite(lj) or lj <= 0:
+                continue
+            d_ij = float(np.linalg.norm(surv_xy[i] - surv_xy[j]))
+            if d_ij < proximity * lj:
+                return False, cand_local_x, idxs, nn_hyp
+
+    return True, cand_local_x, idxs, nn_hyp
 
 
-def _min_dist_to_survivors(cand_xy: np.ndarray, survivor_xy: np.ndarray) -> float:
-    if len(survivor_xy) == 0:
-        return np.inf
-    diffs = survivor_xy - cand_xy
-    return float(np.sqrt(np.sum(diffs * diffs, axis=-1)).min())
+def sampling_ratio_from_nn(
+    dists: np.ndarray,
+    idxs: np.ndarray,
+    surv_local_x: np.ndarray,
+) -> float:
+    """``r = min_j (d_j / local_x[j])`` over valid neighbor pairs; else 0."""
+    r = np.inf
+    found = False
+    for t in range(len(idxs)):
+        ji = int(idxs[t])
+        if ji < 0 or ji >= len(surv_local_x):
+            continue
+        lj = float(surv_local_x[ji])
+        if not np.isfinite(lj) or lj <= 0:
+            continue
+        d = float(dists[t])
+        if not np.isfinite(d):
+            continue
+        r = min(r, d / lj)
+        found = True
+    return float(r) if found else 0.0
+
+
+def sampling_ratio(
+    cand_xy: np.ndarray,
+    surv_tree: cKDTree | None,
+    surv_local_x: np.ndarray,
+    x: int,
+) -> float:
+    """min(d/local_x) of candidate vs its x nearest survivors."""
+    n_surv = int(surv_local_x.shape[0])
+    if surv_tree is None or n_surv == 0:
+        return 0.0
+    kn = min(max(int(x), 1), n_surv)
+    dists, idxs = surv_tree.query(cand_xy, k=kn)
+    if kn == 1:
+        dists = np.asarray([dists], dtype=np.float64)
+        idxs = np.asarray([idxs], dtype=np.int64)
+    else:
+        dists = np.asarray(dists, dtype=np.float64)
+        idxs = np.asarray(idxs, dtype=np.int64)
+    return sampling_ratio_from_nn(dists, idxs, surv_local_x)
+
+
+def sampling_weight(
+    r: float,
+    proximity: float,
+    mid: float = 0.5,
+    tau: float = 0.25,
+) -> float:
+    """tanh weight; ``w(proximity) = mid``, asymptotes toward 0 and 1.
+
+    ``z = tanh((r - proximity) / tau)``
+    - ``r >= proximity``: ``w = mid + (1 - mid) * z``
+    - ``r <  proximity``: ``w = mid * (1 + z)``
+    """
+    mid_c = float(np.clip(mid, 1e-6, 1.0 - 1e-6))
+    tau_c = float(tau) if tau > 0 else 1e-6
+    if not np.isfinite(r):
+        return 0.0
+    z = float(np.tanh((r - proximity) / tau_c))
+    if r >= proximity:
+        return float(mid_c + (1.0 - mid_c) * z)
+    return float(mid_c * (1.0 + z))
+
+
+def _append_survivor(
+    cand_xy: np.ndarray,
+    cand_lx: float,
+    nn_idxs: np.ndarray,
+    nn_hyp: np.ndarray,
+    finite_xy: np.ndarray,
+    finite_local_x: np.ndarray,
+    finite_counts: np.ndarray,
+    surv_tree: cKDTree | None,
+) -> Tuple[np.ndarray, np.ndarray, np.ndarray, cKDTree | None]:
+    """Update survivor proximity set after accepting a candidate."""
+    if surv_tree is not None and len(nn_idxs) > 0:
+        for t, ji in enumerate(nn_idxs):
+            finite_local_x[int(ji)] = float(nn_hyp[t])
+    if np.isfinite(cand_lx) and cand_lx > 0:
+        if len(finite_xy) == 0:
+            finite_xy = cand_xy.reshape(1, -1).astype(np.float64)
+            finite_local_x = np.asarray([cand_lx], dtype=np.float64)
+            finite_counts = np.asarray([-1], dtype=np.int64)
+        else:
+            finite_xy = np.vstack([finite_xy, cand_xy])
+            finite_local_x = np.append(finite_local_x, cand_lx)
+            finite_counts = np.append(finite_counts, -1)
+        surv_tree = cKDTree(finite_xy)
+    return finite_xy, finite_local_x, finite_counts, surv_tree
 
 
 def cleanup_and_resample(
@@ -338,10 +508,14 @@ def cleanup_and_resample(
     x: int,
     max_tries: int,
     rng: np.random.Generator,
+    weight_at_proximity: float = 0.5,
+    weight_scale: Optional[float] = None,
 ) -> np.ndarray:
     """Reject close observers (x-NN + local_x) and replace rejected slots.
 
-    Uses pre-cleanup ``local_cutoff_x`` of survivors for proximity checks.
+    Among ``max_tries`` random candidates, prefer the ``_candidate_ok`` point
+    with highest tanh sampling weight ``w(min d/local_x)``. Fallback: highest
+    weight among all tries, then any free index.
     Always returns a length-k index array (k stays constant).
     """
     obs_xy = X[obs_idx]
@@ -349,27 +523,38 @@ def cleanup_and_resample(
     if keep.all():
         return obs_idx.copy()
 
+    tau = proximity if weight_scale is None else float(weight_scale)
+    if tau <= 0:
+        tau = 1e-6
+    mid = float(weight_at_proximity)
+
     new_idx = obs_idx.copy()
     rejected = np.flatnonzero(~keep)
     survivor_slots = np.flatnonzero(keep)
     survivor_xy = obs_xy[survivor_slots]
     survivor_local_x = local_x[survivor_slots]
+    survivor_counts = counts[survivor_slots]
     occupied = set(int(i) for i in new_idx[keep])
 
-    # Proximity tree only over survivors with finite local_x (stable while we
-    # append newly accepted points with nan local — they only block via occupied).
     finite = np.isfinite(survivor_local_x) & (survivor_local_x > 0)
-    finite_xy = survivor_xy[finite]
-    finite_local_x = survivor_local_x[finite]
+    finite_xy = np.asarray(survivor_xy[finite], dtype=np.float64)
+    finite_local_x = np.asarray(survivor_local_x[finite], dtype=np.float64)
+    finite_counts = np.asarray(survivor_counts[finite], dtype=np.int64)
     surv_tree: cKDTree | None = (
         cKDTree(finite_xy) if len(finite_xy) > 0 else None
     )
 
     n_rows = X.shape[0]
     for slot in rejected:
-        best_cand: int | None = None
-        best_min_d = -1.0
-        found = False
+        best_ok_cand: int | None = None
+        best_ok_w = -1.0
+        best_ok_lx = float("nan")
+        best_ok_nn: np.ndarray = np.empty(0, dtype=np.int64)
+        best_ok_hyp: np.ndarray = np.empty(0, dtype=np.float64)
+
+        best_any_cand: int | None = None
+        best_any_w = -1.0
+
         for _ in range(max_tries):
             available = n_rows - len(occupied)
             if available <= 0:
@@ -383,26 +568,52 @@ def cleanup_and_resample(
                 else:
                     continue
             cand_xy = X[cand]
-            if _candidate_ok(cand_xy, surv_tree, finite_local_x, proximity, x):
+            ok, cand_lx, nn_idxs, nn_hyp = _candidate_ok(
+                cand_xy,
+                surv_tree,
+                finite_xy,
+                finite_local_x,
+                finite_counts,
+                proximity,
+                x,
+            )
+            r = sampling_ratio(cand_xy, surv_tree, finite_local_x, x)
+            w = sampling_weight(r, proximity, mid=mid, tau=tau)
+
+            if w > best_any_w:
+                best_any_w = w
+                best_any_cand = cand
+            if ok and w > best_ok_w:
+                best_ok_w = w
+                best_ok_cand = cand
+                best_ok_lx = cand_lx
+                best_ok_nn = nn_idxs
+                best_ok_hyp = nn_hyp
+
+        if best_ok_cand is not None and best_ok_cand not in occupied:
+            cand = best_ok_cand
+            cand_xy = X[cand]
+            new_idx[slot] = cand
+            occupied.add(cand)
+            finite_xy, finite_local_x, finite_counts, surv_tree = _append_survivor(
+                cand_xy,
+                best_ok_lx,
+                best_ok_nn,
+                best_ok_hyp,
+                finite_xy,
+                finite_local_x,
+                finite_counts,
+                surv_tree,
+            )
+        elif best_any_cand is not None and best_any_cand not in occupied:
+            new_idx[slot] = best_any_cand
+            occupied.add(best_any_cand)
+        else:
+            free = [i for i in range(n_rows) if i not in occupied]
+            if free:
+                cand = int(rng.choice(free))
                 new_idx[slot] = cand
                 occupied.add(cand)
-                found = True
-                break
-            min_d = _min_dist_to_survivors(cand_xy, finite_xy)
-            if min_d > best_min_d:
-                best_min_d = min_d
-                best_cand = cand
-        if not found:
-            if best_cand is not None and best_cand not in occupied:
-                new_idx[slot] = best_cand
-                occupied.add(best_cand)
-            else:
-                free = [i for i in range(n_rows) if i not in occupied]
-                if free:
-                    cand = int(rng.choice(free))
-                    new_idx[slot] = cand
-                    occupied.add(cand)
-        # Newly accepted points grow occupied only; proximity still uses finite_xy.
 
     return new_idx
 
@@ -416,6 +627,8 @@ def _build_result(
     local: np.ndarray,
     local_x: np.ndarray,
     before: Optional[ClustResult] = None,
+    rejected_mask: Optional[np.ndarray] = None,
+    resampled_mask: Optional[np.ndarray] = None,
 ) -> ClustResult:
     clusters, adjacency = mutual_cutoff_components(obs_xy, active, local)
     return ClustResult(
@@ -429,6 +642,8 @@ def _build_result(
         clusters=clusters,
         adjacency=adjacency,
         before=before,
+        rejected_mask=rejected_mask,
+        resampled_mask=resampled_mask,
     )
 
 
@@ -454,6 +669,8 @@ def fit_clust(X: np.ndarray, cfg: ClustConfig | None = None) -> ClustResult:
         cleanup=cfg.cleanup,
         proximity=cfg.proximity,
         cleanup_max_tries=cfg.cleanup_max_tries,
+        weight_at_proximity=cfg.weight_at_proximity,
+        weight_scale=cfg.weight_scale,
     )
 
     obs_idx = sample_observers(n_rows, k, rng)
@@ -465,10 +682,23 @@ def fit_clust(X: np.ndarray, cfg: ClustConfig | None = None) -> ClustResult:
     local_x, nn_idx, nn_dist = observer_local_cutoffs_x(obs_xy, cfg_eff.x)
 
     before: Optional[ClustResult] = None
+    resampled_mask: Optional[np.ndarray] = None
     if cfg_eff.cleanup:
-        before = _build_result(
-            obs_idx, obs_xy, counts, active, chi, local, local_x
+        rejected_mask = ~_reject_close_observers(
+            counts, local_x, nn_idx, nn_dist, cfg_eff.proximity
         )
+        before = _build_result(
+            obs_idx,
+            obs_xy,
+            counts,
+            active,
+            chi,
+            local,
+            local_x,
+            rejected_mask=rejected_mask,
+        )
+        before_obs_idx = obs_idx.copy()
+        # Single cleanup pass: reject close observers, resample slots once.
         obs_idx = cleanup_and_resample(
             X,
             obs_idx,
@@ -480,13 +710,24 @@ def fit_clust(X: np.ndarray, cfg: ClustConfig | None = None) -> ClustResult:
             x=cfg_eff.x,
             max_tries=cfg_eff.cleanup_max_tries,
             rng=rng,
+            weight_at_proximity=cfg_eff.weight_at_proximity,
+            weight_scale=cfg_eff.weight_scale,
         )
         obs_xy = X[obs_idx]
         counts = accumulate_hits(X, obs_xy, cfg_eff.x)
         active = active_mask(counts, cfg_eff.rho)
         local = local_cutoffs(obs_xy, active, chi)
         local_x, _, _ = observer_local_cutoffs_x(obs_xy, cfg_eff.x)
+        resampled_mask = obs_idx != before_obs_idx
 
     return _build_result(
-        obs_idx, obs_xy, counts, active, chi, local, local_x, before=before
+        obs_idx,
+        obs_xy,
+        counts,
+        active,
+        chi,
+        local,
+        local_x,
+        before=before,
+        resampled_mask=resampled_mask,
     )
