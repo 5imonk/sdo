@@ -2,12 +2,22 @@
 
 from __future__ import annotations
 
-from typing import Callable, Dict
+from functools import partial
+from typing import Any, Callable, Dict, Optional
 
 import numpy as np
 
 
-DatasetFn = Callable[[int, np.random.Generator], np.ndarray]
+DatasetFn = Callable[..., np.ndarray]
+
+# Archimedean spiral path length for turns=2.5, r in [0,1] ≈ 7.98
+SPIRAL_PATH_LENGTH = 8.0
+
+RING_PRESETS = {
+    "ring_thick": 0.25,
+    "ring_mid": 0.55,
+    "ring_thin": 0.85,
+}
 
 
 def _add_noise(xy: np.ndarray, rng: np.random.Generator, frac: float = 0.02, scale: float = 0.15) -> np.ndarray:
@@ -55,8 +65,13 @@ def make_ring(
     rng: np.random.Generator | None = None,
     r_inner: float = 0.55,
     r_outer: float = 1.0,
+    inner_ratio: Optional[float] = None,
 ) -> np.ndarray:
+    """Annulus. If inner_ratio is set, r_inner = inner_ratio * r_outer."""
     rng = rng or np.random.default_rng(0)
+    if inner_ratio is not None:
+        r_inner = float(inner_ratio) * r_outer
+    r_inner = max(0.0, min(r_inner, r_outer * 0.999))
     pts = []
     while len(pts) < n:
         cand = rng.uniform(-r_outer, r_outer, size=(n, 2))
@@ -84,9 +99,10 @@ def make_spiral(
 def make_line(
     n: int = 1000,
     rng: np.random.Generator | None = None,
-    length: float = 2.0,
+    length: float = SPIRAL_PATH_LENGTH,
     width: float = 0.05,
 ) -> np.ndarray:
+    """Thin line with path length matched to the default spiral (~8)."""
     rng = rng or np.random.default_rng(0)
     x = rng.uniform(-length / 2, length / 2, size=n)
     y = rng.normal(0.0, width, size=n)
@@ -141,16 +157,24 @@ DATASETS: Dict[str, DatasetFn] = {
     "disk": make_disk,
     "ellipse": make_ellipse,
     "ring": make_ring,
+    "ring_thick": partial(make_ring, inner_ratio=RING_PRESETS["ring_thick"]),
+    "ring_mid": partial(make_ring, inner_ratio=RING_PRESETS["ring_mid"]),
+    "ring_thin": partial(make_ring, inner_ratio=RING_PRESETS["ring_thin"]),
     "spiral": make_spiral,
     "line": make_line,
-    "two_blobs": make_two_blobs,
-    "clustered": make_clustered,
+    # "two_blobs": make_two_blobs,
+    # "clustered": make_clustered,
     "uniform_square": make_uniform_square,
 }
 
 
-def get_dataset(name: str, n: int = 1000, seed: int = 0) -> np.ndarray:
+def get_dataset(
+    name: str,
+    n: int = 1000,
+    seed: int = 0,
+    **kwargs: Any,
+) -> np.ndarray:
     if name not in DATASETS:
         raise KeyError(f"unknown dataset {name!r}; choose from {sorted(DATASETS)}")
     rng = np.random.default_rng(seed)
-    return DATASETS[name](n, rng)
+    return DATASETS[name](n, rng, **kwargs)

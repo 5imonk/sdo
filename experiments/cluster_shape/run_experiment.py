@@ -9,10 +9,11 @@ from pathlib import Path
 import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
+from matplotlib.patches import Circle
 
 from datasets import DATASETS, get_dataset
 from metrics import component_metrics
-from sdo_batch import ClustConfig, fit_clust
+from sdo_batch import ClustConfig, ClustResult, fit_clust
 
 ROOT = Path(__file__).resolve().parent
 RESULTS = ROOT / "results"
@@ -85,55 +86,115 @@ def run_one(
     data_seed: int,
     cfg: ClustConfig,
     evaluate_all_components: bool = False,
+    dataset_kwargs: dict | None = None,
+    extra: dict | None = None,
 ) -> list[dict]:
-    X = get_dataset(name, n=n, seed=data_seed)
+    """Evaluate metrics once over all active observers (not per CC).
+
+    ``evaluate_all_components`` is kept for CLI compatibility and ignored.
+    """
+    del evaluate_all_components  # metrics always use the full active set
+    X = get_dataset(name, n=n, seed=data_seed, **(dataset_kwargs or {}))
     result = fit_clust(X, cfg)
     n_active = int(result.active.sum())
-    rows = []
+    meta = {
+        "dataset": name,
+        "n": n,
+        "k": cfg.k,
+        "x": cfg.x,
+        "rho": cfg.rho,
+        "chi_prop": cfg.chi_prop,
+        "cleanup": cfg.cleanup,
+        "proximity": cfg.proximity,
+        "data_seed": data_seed,
+        "clust_seed": cfg.seed,
+        **(extra or {}),
+    }
 
-    components = result.clusters
-    if not components:
-        rows.append(
+    active_idx = np.flatnonzero(result.active).tolist()
+    if not active_idx:
+        return [
             {
-                "dataset": name,
-                "data_seed": data_seed,
-                "clust_seed": cfg.seed,
+                **meta,
                 "component_rank": -1,
                 "chi": result.chi,
                 "n_active": n_active,
                 **EMPTY_ROW_DEFAULTS,
             }
-        )
-        return rows
+        ]
 
-    to_eval = components if (evaluate_all_components or name == "two_blobs") else [components[0]]
-    for rank, comp in enumerate(to_eval):
+    xy = result.obs_xy[active_idx]
+    adj = result.component_adjacency(active_idx)
+    m = component_metrics(
+        xy,
+        chi=result.chi,
+        n_active_total=n_active,
+        n_components=result.n_components,
+        component_size=n_active,
+        adjacency=adj,
+        nodes=active_idx,
+        X_data=X,
+        counts=result.counts[active_idx],
+        seed=cfg.seed,
+    )
+    return [
+        {
+            **meta,
+            "component_rank": 0,
+            "chi": result.chi,
+            "n_active": n_active,
+            **m,
+        }
+    ]
+
+
+def _draw_cluster_ax(ax, X: np.ndarray, result: ClustResult, *, legend: bool = False) -> None:
+    """Scatter data/idle/CCs and draw half local-cutoff (chi) circles on one axes."""
+    ax.scatter(X[:, 0], X[:, 1], s=4, c="#c8c8c8", alpha=0.5, label="data")
+    idle = result.obs_xy[~result.active]
+    if len(idle):
+        ax.scatter(idle[:, 0], idle[:, 1], s=28, c="#888888", marker="x", label="idle")
+    cmap = plt.get_cmap("tab10")
+    for i, comp in enumerate(result.clusters):
+        color = cmap(i % 10)
         xy = result.obs_xy[comp]
-        adj = result.component_adjacency(comp)
-        m = component_metrics(
-            xy,
-            chi=result.chi,
-            n_active_total=n_active,
-            n_components=result.n_components,
-            component_size=len(comp),
-            adjacency=adj,
-            nodes=comp,
-            X_data=X,
-            counts=result.counts[comp],
-            seed=cfg.seed + rank,
+        for oi in comp:
+            r = result.local_cutoff[oi]
+            if not np.isfinite(r) or r <= 0:
+                continue
+            ax.add_patch(
+                Circle(
+                    result.obs_xy[oi],
+                    r,
+                    facecolor=color,
+                    edgecolor=color,
+                    alpha=0.12,
+                    linewidth=0.4,
+                    zorder=1,
+                )
+            )
+        ax.scatter(
+            xy[:, 0],
+            xy[:, 1],
+            s=36,
+            c=[color],
+            edgecolors="k",
+            linewidths=0.4,
+            zorder=2,
+            label=f"CC{i} (n={len(comp)})",
         )
-        rows.append(
-            {
-                "dataset": name,
-                "data_seed": data_seed,
-                "clust_seed": cfg.seed,
-                "component_rank": rank,
-                "chi": result.chi,
-                "n_active": n_active,
-                **m,
-            }
-        )
-    return rows
+    ax.set_aspect("equal")
+    if legend:
+        ax.legend(loc="best", fontsize=7, markerscale=1.1)
+
+
+PLOT_KS = (35, 100, 200)
+PLOT_CHI_PROPS = (0.05, 0.15, 0.25)
+
+
+def _setup_grid() -> list[tuple[int, float]]:
+    """(k, chi_prop) for 3×3: rows = k, cols = chi_prop."""
+    return [(k, chi_prop) for k in PLOT_KS for chi_prop in PLOT_CHI_PROPS]
 
 
 def plot_cluster(
@@ -142,29 +203,66 @@ def plot_cluster(
     data_seed: int,
     cfg: ClustConfig,
     out_path: Path,
+    dataset_kwargs: dict | None = None,
+    title: str | None = None,
 ) -> None:
-    X = get_dataset(name, n=n, seed=data_seed)
-    result = fit_clust(X, cfg)
-    fig, ax = plt.subplots(figsize=(5.5, 5.5))
-    ax.scatter(X[:, 0], X[:, 1], s=4, c="#c8c8c8", alpha=0.5, label="data")
-    idle = result.obs_xy[~result.active]
-    if len(idle):
-        ax.scatter(idle[:, 0], idle[:, 1], s=28, c="#888888", marker="x", label="idle")
-    cmap = plt.get_cmap("tab10")
-    for i, comp in enumerate(result.clusters):
-        xy = result.obs_xy[comp]
-        ax.scatter(
-            xy[:, 0],
-            xy[:, 1],
-            s=36,
-            c=[cmap(i % 10)],
-            edgecolors="k",
-            linewidths=0.4,
-            label=f"CC{i} (n={len(comp)})",
+    X = get_dataset(name, n=n, seed=data_seed, **(dataset_kwargs or {}))
+    setups = _setup_grid()
+    nrows = len(PLOT_KS)
+
+    if cfg.cleanup:
+        # 3×6: for each chi_prop, columns before|after side by side.
+        ncols = len(PLOT_CHI_PROPS) * 2
+        fig, axes = plt.subplots(nrows, ncols, figsize=(3.4 * ncols, 4.2 * nrows))
+        for row, k in enumerate(PLOT_KS):
+            for col_chi, chi_prop in enumerate(PLOT_CHI_PROPS):
+                panel_cfg = ClustConfig(
+                    k=k,
+                    x=cfg.x,
+                    rho=cfg.rho,
+                    chi_prop=chi_prop,
+                    seed=cfg.seed,
+                    cleanup=True,
+                    proximity=cfg.proximity,
+                    cleanup_max_tries=cfg.cleanup_max_tries,
+                )
+                result = fit_clust(X, panel_cfg)
+                before = result.before if result.before is not None else result
+                for offset, (phase, res) in enumerate(
+                    (("before", before), ("after", result))
+                ):
+                    ax = axes[row, col_chi * 2 + offset]
+                    legend = row == 0 and col_chi == 0 and offset == 0
+                    _draw_cluster_ax(ax, X, res, legend=legend)
+                    ax.set_title(
+                        f"{phase}  k={k}  χ_prop={chi_prop:.2f}  "
+                        f"χ={res.chi}  (#CC={res.n_components})",
+                        fontsize=8,
+                    )
+        fig.suptitle(
+            title or f"{name} (cleanup, proximity={cfg.proximity})",
+            fontsize=13,
         )
-    ax.set_title(f"{name}  chi={result.chi}  #CC={result.n_components}")
-    ax.set_aspect("equal")
-    ax.legend(loc="best", fontsize=8, markerscale=1.2)
+    else:
+        ncols = len(PLOT_CHI_PROPS)
+        fig, axes = plt.subplots(nrows, ncols, figsize=(4.2 * ncols, 4.2 * nrows))
+        for ax, (k, chi_prop) in zip(axes.ravel(), setups):
+            panel_cfg = ClustConfig(
+                k=k,
+                x=cfg.x,
+                rho=cfg.rho,
+                chi_prop=chi_prop,
+                seed=cfg.seed,
+            )
+            result = fit_clust(X, panel_cfg)
+            _draw_cluster_ax(ax, X, result, legend=ax is axes[0, 0])
+            ax.set_title(
+                f"k={k}  χ_prop={chi_prop:.2f}  χ={result.chi}  "
+                f"(#CC={result.n_components})",
+                fontsize=9,
+            )
+        fig.suptitle(title or name, fontsize=13)
+
     fig.tight_layout()
     fig.savefig(out_path, dpi=140)
     plt.close(fig)
@@ -198,7 +296,7 @@ def plot_heatmap(df: pd.DataFrame, out_path: Path) -> None:
                 fontsize=7,
             )
     fig.colorbar(im, ax=ax, fraction=0.03, pad=0.02)
-    ax.set_title("Mean cluster-shape metrics (largest CC)")
+    ax.set_title("Mean cluster-shape metrics (all active observers)")
     fig.tight_layout()
     fig.savefig(out_path, dpi=140)
     plt.close(fig)
@@ -213,6 +311,17 @@ def main() -> None:
     parser.add_argument("--chi-prop", type=float, default=0.1)
     parser.add_argument("--seeds", type=int, nargs="+", default=[0, 1, 2])
     parser.add_argument("--datasets", nargs="+", default=list(DATASETS.keys()))
+    parser.add_argument(
+        "--cleanup",
+        action="store_true",
+        help="Reject close observers, resample, recompute scores; before|after plots",
+    )
+    parser.add_argument(
+        "--proximity",
+        type=float,
+        default=0.5,
+        help="Reject if within proximity·local_cutoff of a higher-score observer",
+    )
     parser.add_argument("--no-plots", action="store_true")
     args = parser.parse_args()
 
@@ -226,6 +335,8 @@ def main() -> None:
                 rho=args.rho,
                 chi_prop=args.chi_prop,
                 seed=seed,
+                cleanup=args.cleanup,
+                proximity=args.proximity,
             )
             rows.extend(run_one(name, args.n, data_seed=seed, cfg=cfg))
 
@@ -241,7 +352,7 @@ def main() -> None:
         .mean()
         .reindex([d for d in args.datasets if d in df["dataset"].unique()])
     )
-    print("\nMean scores (largest CC):")
+    print("\nMean scores (all active observers):")
     print(summary.round(3).to_string())
     summary.to_csv(RESULTS / "summary.csv")
 
@@ -253,8 +364,16 @@ def main() -> None:
                 rho=args.rho,
                 chi_prop=args.chi_prop,
                 seed=args.seeds[0],
+                cleanup=args.cleanup,
+                proximity=args.proximity,
             )
-            plot_cluster(name, args.n, data_seed=args.seeds[0], cfg=cfg, out_path=RESULTS / f"cluster_{name}.png")
+            plot_cluster(
+                name,
+                args.n,
+                data_seed=args.seeds[0],
+                cfg=cfg,
+                out_path=RESULTS / f"cluster_{name}.png",
+            )
         plot_heatmap(df, RESULTS / "heatmap.png")
         print(f"Plots written under {RESULTS}")
 

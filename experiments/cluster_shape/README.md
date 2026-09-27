@@ -8,9 +8,10 @@ rund/konvex und gleichmäßig flächenfüllend (keine Löcher, kein Ring).
 1. **Sample** `k` Observer (uniform, ohne IPW)
 2. **Observe** `+1` an die `x` nächsten Observer
 3. **Active** via `rho` (`n_active = k - floor(rho·k)`)
-4. **Cutoff** rein lokal: `chi = round(chi_prop · k)` (geklemmt), `local_i` = Distanz zum chi-ten aktiven Nachbarn
-5. **Graph** mutual: Kante wenn `d < local_i` und `d < local_j` → DFS Connected Components
-6. **Metriken** pro Komponente auf den aktiven Observer-Positionen (Alpha Shape)
+4. **Cutoff** rein lokal: `chi = round(chi_prop · k)` (geklemmt), `local_i` = Distanz zum chi-ten aktiven Nachbarn (auch für Idle)
+5. **Optional Cleanup** (`--cleanup`): Observer `i` verwerfen, wenn unter seinen `x` nächsten Observern ein höher bewerteter `j` mit `d(i,j) < proximity · local_cutoff_x[j]` liegt (`local_cutoff_x` = Distanz zum x-ten Observer-Nachbarn). Verworfene Slots neu samplen; Hits/Active/Cutoffs neu berechnen
+6. **Graph** mutual: Kante wenn `d < local_i` und `d < local_j` (chi-`local_cutoff`) → DFS Connected Components
+7. **Metriken** einmal über **alle aktiven Observer** (nicht nur größte CC); Alpha Shape auf deren Positionen. `n_components` / `lcc_ratio` bleiben Graph-Diagnostik.
 
 Kein Stream, kein Fading, kein zeta, keine Importance Weights.
 
@@ -19,10 +20,12 @@ Kein Stream, kein Fading, kein zeta, keine Importance Weights.
 | Param | Default | Bedeutung |
 |-------|---------|-----------|
 | `k` | 80 | Anzahl Observer |
-| `x` | 5 | Nachbarn beim Observing |
+| `x` | 5 | Nachbarn beim Observing **und** Cleanup-x-NN / `local_cutoff_x` |
 | `rho` | 0.1 | Idle-Anteil |
 | `chi_prop` | 0.1 | `chi ≈ chi_prop · k` |
 | `seed` | 0 | RNG |
+| `cleanup` | off | Reject/Resample zu naher Observer (via `local_cutoff_x`) |
+| `proximity` | 0.25 | Nähe-Schwelle relativ zu `local_cutoff_x` des Survivors |
 
 ## Setup
 
@@ -32,9 +35,80 @@ python -m venv .venv
 source .venv/bin/activate
 pip install -r requirements.txt
 python run_experiment.py
+
+# Mit Cleanup: Before|After-Plots (3×6) pro Dataset
+python run_experiment.py --cleanup --proximity 0.25
 ```
 
 Ergebnisse unter `results/`: `metrics.csv`, `summary.csv`, Scatter-Plots, Heatmap.
+Mit `--cleanup` zeigen die Scatter-Plots für jedes `(k, χ_prop)` **before** und **after** nebeneinander.
+
+## Random Search + Report
+
+Systematische Studie über zufällige Parametrisierungen (`n`, `k`, `chi_prop`, `rho`, Ring-`inner_ratio`):
+
+```bash
+# ~100 Trials × 3 Seeds × 7 Morphologien (kann einige Minuten dauern)
+python run_sweep.py --trials 100 --n-seeds 3 --seed 0
+
+# Illustrationen, Diskriminationsanalyse, REPORT.md
+python analyze_report.py --sweep results/sweep_metrics.csv
+```
+
+Ausgabe:
+
+| Datei | Inhalt |
+|-------|--------|
+| `results/sweep_metrics.csv` | alle Trial-/Seed-/Dataset-Zeilen inkl. Config |
+| `results/discrimination.csv` | Gaps, Win-Rates, Cohen's d |
+| `results/sweep_summary.csv` | Mittelwerte pro Morphologie |
+| `results/REPORT.md` | Report auf Deutsch |
+| `results/report/*.png` | Galerie, Alpha-Shapes, Rankings |
+
+Sampling-Ranges: `n∈[400,2500]`, `k∈[30,min(200,n/2)]`, `chi_prop∈[0.03,0.30]`, `rho∈[0,0.40]`, Ring-`inner_ratio∈[0.2,0.9]`. Linie mit Länge **L≈8** (Pfadlänge der Default-Spirale).
+
+Named Ringe: `ring_thick` (0.25), `ring_mid` (0.55), `ring_thin` (0.85).
+
+## Degree vs χ
+
+Random-Search-Studie: Graph-Degree jedes aktiven Observers relativ zu χ (`degree / χ`).
+
+```bash
+python run_degree_sweep.py --trials 100 --n-seeds 3 --seed 0
+python analyze_degree.py
+```
+
+| Datei | Inhalt |
+|-------|--------|
+| `results/degree_sweep_nodes.csv` | eine Zeile pro aktivem Observer (`degree`, `deg_over_chi`) |
+| `results/degree_sweep_summary.csv` | Aggregat pro Run (Mean/Median/Isolate-Anteil, …) |
+| `results/degree_by_dataset.csv` | Mittelwerte pro Morphologie |
+| `results/DEGREE_REPORT.md` | kurzer Report |
+| `results/degree/*.png` | Violin, ECDF, vs χ/Params, Heatmap |
+
+Gleiche Sampling-Ranges wie beim Form-Sweep. Datasets: alle Einträge in `DATASETS`.
+
+## Cleanup proximity
+
+Prä-Cleanup-Verteilung von `dist / local_cutoff_x[j]` zum r-ten Observer-Nachbarn
+(`r ∈ {1,3,7}`; Schwelle vom Survivor `j`) sowie Kandidaten-Probe gegen die
+`x` nächsten Survivors (`min d / local_cutoff_x`):
+
+```bash
+python run_cleanup_sweep.py --trials 100 --n-seeds 3 --seed 0
+python analyze_cleanup.py
+```
+
+| Datei | Inhalt |
+|-------|--------|
+| `results/cleanup_sweep_nodes.csv` | Observer × Rank: `dist_over_local`, Reject-Flags |
+| `results/cleanup_sweep_candidates.csv` | Datenkandidaten: `min_over_local`, `candidate_ok_*` |
+| `results/cleanup_sweep_summary.csv` | Aggregat pro Run × Rank (Quantile, frac_lt_*) |
+| `results/cleanup_by_dataset.csv` | Mittelwerte pro Morphologie × Rank |
+| `results/CLEANUP_REPORT.md` | kurzer Report + proximity-Hinweis |
+| `results/cleanup/*.png` | Violin, ECDF, Reject-Anteile, Candidate-Vergleich, Param-Facets |
+
+Eval-Ränge (`--nn-ranks`) sind Diagnostik; die Cleanup-Regel selbst nutzt die ersten `ClustConfig.x` NNs. Sweep mit `cleanup=False`.
 
 ## Metriken
 
