@@ -36,27 +36,50 @@ python run_experiment.py
 
 Ergebnisse unter `results/`: `metrics.csv`, `summary.csv`, Scatter-Plots, Heatmap.
 
-## Metriken (Minimalset)
+## Metriken
 
-| Dimension | Metrik | Ziel |
-|-----------|--------|------|
-| Konvexität | Solidity | hoch |
-| Rundheit | Circularity | hoch |
-| Isotropie | PCA Aspect Ratio | hoch |
-| lokal | `C_local = 1/(1+CV_kNN)` | hoch |
-| Coverage | Empty-Space Q95 → `C_coverage` | hoch |
-| Graph | LCC-Ratio, `#CC` | hoch / niedrig |
+### Form
 
-Aggregiert: `H_shape`, `H_distribution`, `H` (LCC multiplikativ).
+| Metrik | Ziel |
+|--------|------|
+| Solidity | hoch |
+| Circularity | hoch |
+| Perimeter Convexity | hoch |
+| PCA Aspect Ratio | hoch |
+| Hole Ratio / `n_holes` | niedrig |
+| Relative Thickness | hoch |
+
+### Verteilung
+
+| Metrik | Ziel |
+|--------|------|
+| `C_local` (kNN-CV) | hoch |
+| `C_coverage` (Empty-Space Q95 in S) | hoch |
+| `empty_skew` | niedrig (Ring: hoch) |
+| Voronoi-CV | niedrig |
+| `C_mst` | hoch |
+| `C_data_cov` (Daten→Observer) | hoch |
+| `C_hits` (Hit-Count-CV) | hoch |
+
+### Graph
+
+| Metrik | Ziel |
+|--------|------|
+| LCC-Ratio | hoch |
+| `#CC` | niedrig |
+| `C_degree` | hoch |
+| `C_tort` | hoch (Spirale: niedrig) |
+
+Aggregiert: `H_shape`, `H_distribution`, `H_graph`, `H` (LCC multiplikativ auf Shape+Dist).
 
 Alpha Shape: Radius `R = 0.75 · median(d_χ)`, `alphashape`-Parameter `alpha = 1/R`.
 
 ## Erwartetes Muster
 
-| Form | Solidity | Circularity | PCA | Coverage | Connectivity |
-|------|----------|-------------|-----|----------|--------------|
-| disk | hoch | hoch | hoch | hoch | hoch |
-| ring | mittel | mittel/hoch | hoch | niedrig | hoch |
-| spiral | niedrig | niedrig | mittel | niedrig | parameterabhängig |
-| line | niedrig | niedrig | sehr niedrig | niedrig | hoch |
-| two_blobs | — | — | — | — | `#CC ≈ 2` |
+| Form | Shape | Coverage / Holes | Thickness | Tortuosität | `#CC` |
+|------|-------|------------------|-----------|-------------|-------|
+| disk | hoch | hoch / kein Loch | hoch | hoch | 1 |
+| ring | mittel | niedrig / Loch | mittel | hoch | 1 |
+| spiral | niedrig | niedrig | niedrig | niedrig | var. |
+| line | niedrig | niedrig | niedrig | mittel | var. |
+| two_blobs | — | — | — | — | ≈2 |

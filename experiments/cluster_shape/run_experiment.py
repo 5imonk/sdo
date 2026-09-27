@@ -17,19 +17,66 @@ from sdo_batch import ClustConfig, fit_clust
 ROOT = Path(__file__).resolve().parent
 RESULTS = ROOT / "results"
 
-METRIC_COLS = [
+HEATMAP_COLS = [
     "solidity",
     "circularity",
+    "perimeter_convexity",
     "pca_iso",
+    "thickness",
     "c_local",
     "c_coverage",
-    "voronoi_cv",
-    "lcc_ratio",
-    "n_components",
+    "c_data_cov",
+    "c_mst",
+    "c_degree",
+    "c_tort",
     "h_shape",
     "h_distribution",
+    "h_graph",
     "h",
 ]
+
+SUMMARY_COLS = [
+    "h_shape",
+    "h_distribution",
+    "h_graph",
+    "h",
+    "solidity",
+    "circularity",
+    "thickness",
+    "hole_ratio",
+    "c_coverage",
+    "c_data_cov",
+    "c_degree",
+    "c_tort",
+    "n_components",
+]
+
+EMPTY_ROW_DEFAULTS = {
+    "n_observers": 0,
+    "component_size": 0,
+    "n_components": 0,
+    "lcc_ratio": 0.0,
+    "solidity": 0.0,
+    "circularity": 0.0,
+    "perimeter_convexity": 0.0,
+    "pca_iso": 0.0,
+    "hole_ratio": 0.0,
+    "n_holes": 0,
+    "thickness": 0.0,
+    "c_local": 0.0,
+    "c_coverage": 0.0,
+    "empty_skew": 0.0,
+    "voronoi_cv": np.nan,
+    "c_mst": 0.0,
+    "c_data_cov": 0.0,
+    "c_hits": 0.0,
+    "c_degree": 0.0,
+    "c_tort": 0.0,
+    "h_shape": 0.0,
+    "h_distribution": 0.0,
+    "h_graph": 0.0,
+    "h": 0.0,
+}
 
 
 def run_one(
@@ -40,7 +87,6 @@ def run_one(
     evaluate_all_components: bool = False,
 ) -> list[dict]:
     X = get_dataset(name, n=n, seed=data_seed)
-    # Keep clustering seed independent of data seed for clearer sweeps.
     result = fit_clust(X, cfg)
     n_active = int(result.active.sum())
     rows = []
@@ -55,19 +101,7 @@ def run_one(
                 "component_rank": -1,
                 "chi": result.chi,
                 "n_active": n_active,
-                "n_observers": 0,
-                "component_size": 0,
-                "n_components": 0,
-                "lcc_ratio": 0.0,
-                "solidity": 0.0,
-                "circularity": 0.0,
-                "pca_iso": 0.0,
-                "c_local": 0.0,
-                "c_coverage": 0.0,
-                "voronoi_cv": np.nan,
-                "h_shape": 0.0,
-                "h_distribution": 0.0,
-                "h": 0.0,
+                **EMPTY_ROW_DEFAULTS,
             }
         )
         return rows
@@ -75,12 +109,17 @@ def run_one(
     to_eval = components if (evaluate_all_components or name == "two_blobs") else [components[0]]
     for rank, comp in enumerate(to_eval):
         xy = result.obs_xy[comp]
+        adj = result.component_adjacency(comp)
         m = component_metrics(
             xy,
             chi=result.chi,
             n_active_total=n_active,
             n_components=result.n_components,
             component_size=len(comp),
+            adjacency=adj,
+            nodes=comp,
+            X_data=X,
+            counts=result.counts[comp],
             seed=cfg.seed + rank,
         )
         rows.append(
@@ -123,7 +162,6 @@ def plot_cluster(
             linewidths=0.4,
             label=f"CC{i} (n={len(comp)})",
         )
-    # Active but shown already via CCs; mark isolated actives if any missing.
     ax.set_title(f"{name}  chi={result.chi}  #CC={result.n_components}")
     ax.set_aspect("equal")
     ax.legend(loc="best", fontsize=8, markerscale=1.2)
@@ -133,26 +171,32 @@ def plot_cluster(
 
 
 def plot_heatmap(df: pd.DataFrame, out_path: Path) -> None:
-    # Average over seeds, largest component only.
     sub = df[df["component_rank"] == 0].copy()
     if sub.empty:
         return
-    score_cols = ["solidity", "circularity", "pca_iso", "c_local", "c_coverage", "h_shape", "h_distribution", "h"]
-    pivot = sub.groupby("dataset")[score_cols].mean()
-    # Stable row order matching DATASETS.
+    cols = [c for c in HEATMAP_COLS if c in sub.columns]
+    pivot = sub.groupby("dataset")[cols].mean()
     order = [d for d in DATASETS if d in pivot.index]
     pivot = pivot.loc[order]
 
-    fig, ax = plt.subplots(figsize=(10, 4.5))
+    fig, ax = plt.subplots(figsize=(14, 4.8))
     im = ax.imshow(pivot.values, aspect="auto", vmin=0, vmax=1, cmap="viridis")
-    ax.set_xticks(range(len(score_cols)))
-    ax.set_xticklabels(score_cols, rotation=45, ha="right")
+    ax.set_xticks(range(len(cols)))
+    ax.set_xticklabels(cols, rotation=45, ha="right")
     ax.set_yticks(range(len(pivot.index)))
     ax.set_yticklabels(list(pivot.index))
     for i in range(pivot.shape[0]):
         for j in range(pivot.shape[1]):
             val = pivot.values[i, j]
-            ax.text(j, i, f"{val:.2f}", ha="center", va="center", color="w" if val < 0.55 else "k", fontsize=8)
+            ax.text(
+                j,
+                i,
+                f"{val:.2f}",
+                ha="center",
+                va="center",
+                color="w" if val < 0.55 else "k",
+                fontsize=7,
+            )
     fig.colorbar(im, ax=ax, fraction=0.03, pad=0.02)
     ax.set_title("Mean cluster-shape metrics (largest CC)")
     fig.tight_layout()
@@ -190,10 +234,10 @@ def main() -> None:
     df.to_csv(csv_path, index=False)
     print(f"Wrote {csv_path}")
 
-    # Summary table: mean H / shape / distribution for largest CC.
+    cols = [c for c in SUMMARY_COLS if c in df.columns]
     summary = (
         df[df["component_rank"] == 0]
-        .groupby("dataset")[["h_shape", "h_distribution", "h", "solidity", "circularity", "c_coverage", "n_components"]]
+        .groupby("dataset")[cols]
         .mean()
         .reindex([d for d in args.datasets if d in df["dataset"].unique()])
     )

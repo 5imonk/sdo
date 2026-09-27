@@ -6,8 +6,8 @@ local cutoff (chi-th active neighbor distance) → mutual cutoff graph → DFS.
 
 from __future__ import annotations
 
-from dataclasses import dataclass
-from typing import List
+from dataclasses import dataclass, field
+from typing import Dict, List, Tuple
 
 import numpy as np
 from scipy.spatial import cKDTree
@@ -40,6 +40,8 @@ class ClustResult:
     local_cutoff: np.ndarray
     clusters: List[List[int]]
     """Each cluster is a list of indices into obs_xy (active observers only)."""
+    adjacency: Dict[int, List[int]] = field(default_factory=dict)
+    """Mutual-cutoff adjacency keyed by observer index into obs_xy."""
 
     @property
     def n_components(self) -> int:
@@ -59,6 +61,14 @@ class ClustResult:
             return np.empty((0, self.obs_xy.shape[1]))
         largest = max(self.clusters, key=len)
         return self.obs_xy[largest]
+
+    def component_adjacency(self, comp: List[int]) -> Dict[int, List[int]]:
+        """Adjacency restricted to one component (absolute obs indices)."""
+        members = set(comp)
+        return {
+            i: [j for j in self.adjacency.get(i, []) if j in members]
+            for i in comp
+        }
 
 
 def sample_observers(n_rows: int, k: int, rng: np.random.Generator) -> np.ndarray:
@@ -117,28 +127,34 @@ def mutual_cutoff_components(
     obs_xy: np.ndarray,
     active: np.ndarray,
     local: np.ndarray,
-) -> List[List[int]]:
-    """Mutual local-cutoff graph among actives → DFS connected components."""
+) -> Tuple[List[List[int]], Dict[int, List[int]]]:
+    """Mutual local-cutoff graph among actives → DFS CCs + adjacency map."""
     active_idx = np.flatnonzero(active)
     n = len(active_idx)
+    adjacency: Dict[int, List[int]] = {int(i): [] for i in active_idx}
+
     if n == 0:
-        return []
+        return [], adjacency
     if n == 1:
-        return [[int(active_idx[0])]]
+        oi = int(active_idx[0])
+        return [[oi]], adjacency
 
     act_xy = obs_xy[active_idx]
     act_local = local[active_idx]
-    # Pairwise distances.
     diff = act_xy[:, None, :] - act_xy[None, :, :]
     dist = np.sqrt(np.sum(diff * diff, axis=-1))
 
-    adj: List[List[int]] = [[] for _ in range(n)]
+    adj_local: List[List[int]] = [[] for _ in range(n)]
     for i in range(n):
         for j in range(i + 1, n):
             d = dist[i, j]
             if d < act_local[i] and d < act_local[j]:
-                adj[i].append(j)
-                adj[j].append(i)
+                adj_local[i].append(j)
+                adj_local[j].append(i)
+                oi = int(active_idx[i])
+                oj = int(active_idx[j])
+                adjacency[oi].append(oj)
+                adjacency[oj].append(oi)
 
     visited = np.zeros(n, dtype=bool)
     clusters: List[List[int]] = []
@@ -151,14 +167,14 @@ def mutual_cutoff_components(
         while stack:
             u = stack.pop()
             comp_local.append(u)
-            for v in adj[u]:
+            for v in adj_local[u]:
                 if not visited[v]:
                     visited[v] = True
                     stack.append(v)
         clusters.append([int(active_idx[i]) for i in comp_local])
 
     clusters.sort(key=len, reverse=True)
-    return clusters
+    return clusters, adjacency
 
 
 def fit_clust(X: np.ndarray, cfg: ClustConfig | None = None) -> ClustResult:
@@ -174,7 +190,6 @@ def fit_clust(X: np.ndarray, cfg: ClustConfig | None = None) -> ClustResult:
 
     rng = np.random.default_rng(cfg.seed)
     k = min(cfg.k, n_rows)
-    # Work with a config copy that respects available rows.
     cfg_eff = ClustConfig(
         k=k, x=cfg.x, rho=cfg.rho, chi_prop=cfg.chi_prop, seed=cfg.seed
     )
@@ -185,7 +200,7 @@ def fit_clust(X: np.ndarray, cfg: ClustConfig | None = None) -> ClustResult:
     active = active_mask(counts, cfg_eff.rho)
     chi = cfg_eff.resolve_chi()
     local = local_cutoffs(obs_xy, active, chi)
-    clusters = mutual_cutoff_components(obs_xy, active, local)
+    clusters, adjacency = mutual_cutoff_components(obs_xy, active, local)
 
     return ClustResult(
         obs_idx=obs_idx,
@@ -195,4 +210,5 @@ def fit_clust(X: np.ndarray, cfg: ClustConfig | None = None) -> ClustResult:
         chi=chi,
         local_cutoff=local,
         clusters=clusters,
+        adjacency=adjacency,
     )
