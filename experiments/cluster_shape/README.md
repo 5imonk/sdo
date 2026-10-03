@@ -6,10 +6,10 @@ rund/konvex und gleichmäßig flächenfüllend (keine Löcher, kein Ring).
 ## Pipeline
 
 1. **Sample** `k` Observer (uniform, ohne IPW)
-2. **Observe** `+1` an die `x` nächsten Observer
+2. **Observe** die `x` nächsten Observer: default `+1` je Nachbar; mit `--observe-decay p` Gewicht `p^r` für Rank `r` (0 = nächster)
 3. **Active** via `rho` (`n_active = k - floor(rho·k)`)
 4. **Cutoff** rein lokal: `chi = round(chi_prop · k)` (geklemmt), `local_i` = Distanz zum chi-ten aktiven Nachbarn (auch für Idle)
-5. **Optional Cleanup** (`--cleanup`): Observer `i` verwerfen, wenn unter seinen `x` nächsten Observern ein höher bewerteter `j` mit `d(i,j) < proximity · local_cutoff_x[j]` liegt (`local_cutoff_x` = Distanz zum x-ten Observer-Nachbarn). Verworfene Slots neu samplen: Candidate nur erlaubt, wenn nach Berechnung seiner `local_cutoff_x` und hypothetischem Update der `local_cutoff_x` seiner x-NN **weder** der Candidate **noch** einer dieser Nachbarn rejected würde. Unter den zulässigen Candidates wird der mit höchstem tanh-Sampling-Weight gewählt (`r = min_j d_j/local_x[j]` zu den x Survivor-NNs; bei `r = proximity` ist `w = weight_at_proximity`, default 0.5). Danach Hits/Active/Cutoffs neu (einmalig, kein weiteres Cleanup).
+5. **Optional Cleanup** (`--cleanup`): Observer `i` verwerfen, wenn unter seinen `x` nächsten Observern ein höher bewerteter `j` mit `d(i,j) < proximity · local_cutoff_x[j]` liegt (`local_cutoff_x` = Distanz zum x-ten Observer-Nachbarn). Verworfene Slots neu samplen: Candidate nur erlaubt, wenn nach Berechnung seiner `local_cutoff_x` und hypothetischem Update der `local_cutoff_x` seiner x-NN **weder** der Candidate **noch** einer dieser Nachbarn rejected würde. Unter den zulässigen Candidates wird der mit höchstem tanh-Sampling-Weight gewählt (`r = min_j d_j/local_x[j]` zu den x Survivor-NNs; bei `r = proximity` ist `w = weight_at_proximity`, default 0.5). Danach Hits/Active/Cutoffs neu (einmalig, kein weiteres Cleanup). Cleanup und `--observe-decay` sind kombinierbar.
 6. **Graph** mutual: Kante wenn `d < local_i` und `d < local_j` (chi-`local_cutoff`) → DFS Connected Components
 7. **Metriken** einmal über **alle aktiven Observer** (nicht nur größte CC); Alpha Shape auf deren Positionen. `n_components` / `lcc_ratio` bleiben Graph-Diagnostik.
 
@@ -28,6 +28,8 @@ Kein Stream, kein Fading, kein zeta, keine Importance Weights.
 | `proximity` | 0.25 | Nähe-Schwelle relativ zu `local_cutoff_x` des Survivors |
 | `weight_at_proximity` | 0.5 | tanh-Weight bei `r = proximity` (Cleanup-Resample) |
 | `weight_scale` | `proximity` | tanh-Skala `τ`; CLI `--weight-scale` |
+| `observe_decay` | off | Rank-Gewicht `p^r` beim Observe (statt einheitlich +1) |
+| `compare_modes` | off | Plots/Metriken für baseline \| decay \| cleanup \| both |
 
 ## Setup
 
@@ -42,7 +44,16 @@ python run_experiment.py
 python run_experiment.py --cleanup --proximity 0.25
 # Optional: tanh-Weight-Mittelpunkt / Skala für Resample-Auswahl
 python run_experiment.py --cleanup --proximity 0.25 --weight-at-proximity 0.5
+
+# Rank-Decay Observe (ohne Cleanup): Plots vergleichen uniform (+1) | decay (p^r)
+python run_experiment.py --observe-decay 0.5
+
+# Alle 4 Setups nebeneinander (3×4): baseline | decay | cleanup | both
+python run_experiment.py --compare-modes --observe-decay 0.5 --proximity 0.5
 ```
+
+Mit `--observe-decay` zeigen die Scatter-Plots für jedes `(k, χ_prop)` **uniform** und **decay** nebeneinander (gleiche Seeds → gleiche Observer-Menge, nur Score-Gewichtung unterscheidet sich).
+Mit `--compare-modes` ein **3×4**-Grid (Zeilen = `k`, Spalten = vier Modi) bei festem `--chi-prop`; Metriken für alle vier Modi in `metrics.csv` (`mode`-Spalte); Summary/Heatmap über `mode=both`.
 
 Cleanup-Resample-Weight: `r = min_j (d_j / local_x[j])` zu den `x` Survivor-Nachbarn;
 `z = tanh((r - proximity) / τ)` mit `τ = weight_scale` (default `proximity`);
@@ -51,14 +62,19 @@ Cleanup-Resample-Weight: `r = min_j (d_j / local_x[j])` zu den `x` Survivor-Nach
 Ergebnisse unter `results/`: `metrics.csv`, `summary.csv`, Scatter-Plots, Heatmap.
 Mit `--cleanup` zeigen die Scatter-Plots für jedes `(k, χ_prop)` **before** und **after** nebeneinander.
 Before markiert zur Rejection vorgesehene Observer (rote Ringe), After markiert neu gesampelte Slots (orange Ringe); jedes Before/After-Paar teilt dieselbe Achsenskala.
+Mit `--observe-decay` analog **uniform** | **decay** nebeneinander (gleiche Achsenskala).
+Mit `--compare-modes`: **baseline** | **decay** | **cleanup** | **both** (Cleanup-Spalten markieren neu gesampelte Slots orange).
 
 ## Random Search + Report
 
-Systematische Studie über zufällige Parametrisierungen (`n`, `k`, `chi_prop`, `rho`, Ring-`inner_ratio`, Spirale-`thickness`/`turns`). **Cleanup ist im Sweep immer an**; `proximity` pro Trial ∈ `{0.25, 0.5}`.
+Systematische Studie über zufällige Parametrisierungen (`n`, `k`, `chi_prop`, `rho`, Ring-`inner_ratio`, Spirale-`thickness`/`turns`). **Cleanup ist im Sweep standardmäßig an**; `proximity` pro Trial ∈ `{0.25, 0.5}`. Mit `--observe-decay p` läuft der Sweep ohne Cleanup und mit Rank-gewichteten Hits.
 
 ```bash
 # ~100 Trials × 3 Seeds × 6 Morphologien (kann einige Minuten dauern)
 python run_sweep.py --trials 100 --n-seeds 3 --seed 0
+
+# Alternativ: Rank-Decay statt Cleanup
+python run_sweep.py --trials 100 --n-seeds 3 --seed 0 --observe-decay 0.5
 
 # Illustrationen, Diskriminationsanalyse, REPORT.md
 python analyze_report.py --sweep results/sweep_metrics.csv

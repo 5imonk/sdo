@@ -1,8 +1,8 @@
 """Batch SDO clustering without stream, IPW, or zeta.
 
-Pipeline: sample k observers → observe (+1 to x-NN) → active via rho →
-local cutoff (chi-th active neighbor distance) → [optional cleanup via
-local_cutoff_x] → mutual cutoff graph → DFS.
+Pipeline: sample k observers → observe (+1 or rank-decay p^r to x-NN) →
+active via rho → local cutoff (chi-th active neighbor distance) →
+[optional cleanup via local_cutoff_x] → mutual cutoff graph → DFS.
 """
 
 from __future__ import annotations
@@ -28,6 +28,8 @@ class ClustConfig:
     """Sampling weight when min(d/local_x) equals proximity (tanh midpoint)."""
     weight_scale: Optional[float] = None
     """tanh scale ``tau``; None → use proximity (floored at 1e-6)."""
+    observe_decay: Optional[float] = None
+    """If set, rank-r neighbor among x-NN gets weight ``decay**r`` instead of +1."""
 
     def n_active(self) -> int:
         return self.k - int(np.floor(self.rho * self.k))
@@ -98,17 +100,32 @@ def sample_observers(n_rows: int, k: int, rng: np.random.Generator) -> np.ndarra
     return rng.choice(n_rows, size=k, replace=False)
 
 
-def accumulate_hits(X: np.ndarray, obs_xy: np.ndarray, x: int) -> np.ndarray:
-    """Each data point increments its x nearest observers by +1."""
+def accumulate_hits(
+    X: np.ndarray,
+    obs_xy: np.ndarray,
+    x: int,
+    decay: float | None = None,
+) -> np.ndarray:
+    """Each data point credits its x nearest observers.
+
+    With ``decay is None``, each of the x-NN gets +1. Otherwise rank ``r``
+    (0 = nearest) gets weight ``decay**r``.
+    """
     k_obs = obs_xy.shape[0]
     x_eff = min(x, k_obs)
     tree = cKDTree(obs_xy)
     _, nn = tree.query(X, k=x_eff)
     if x_eff == 1:
         nn = nn.reshape(-1, 1)
-    counts = np.zeros(k_obs, dtype=np.int64)
+    if decay is None:
+        counts = np.zeros(k_obs, dtype=np.int64)
+        for idxs in nn:
+            counts[idxs] += 1
+        return counts
+    weights = np.asarray(decay, dtype=np.float64) ** np.arange(x_eff, dtype=np.float64)
+    counts = np.zeros(k_obs, dtype=np.float64)
     for idxs in nn:
-        counts[idxs] += 1
+        counts[idxs] += weights
     return counts
 
 
@@ -208,8 +225,8 @@ def observer_local_cutoffs_x(
 
 def _higher_score(counts: np.ndarray, i: int, j: int) -> bool:
     """True if j outranks i under (-count, index) ordering."""
-    ci = int(counts[i])
-    cj = int(counts[j])
+    ci = float(counts[i])
+    cj = float(counts[j])
     if cj != ci:
         return cj > ci
     return j < i
@@ -383,12 +400,12 @@ def _candidate_ok(
     # Each x-NN vs other points in the local set (candidate never outranks).
     for ti in range(kn):
         i = int(idxs[ti])
-        ci = int(surv_counts[i])
+        ci = float(surv_counts[i])
         for tj in range(kn):
             if ti == tj:
                 continue
             j = int(idxs[tj])
-            cj = int(surv_counts[j])
+            cj = float(surv_counts[j])
             if cj != ci:
                 if cj <= ci:
                     continue
@@ -671,11 +688,12 @@ def fit_clust(X: np.ndarray, cfg: ClustConfig | None = None) -> ClustResult:
         cleanup_max_tries=cfg.cleanup_max_tries,
         weight_at_proximity=cfg.weight_at_proximity,
         weight_scale=cfg.weight_scale,
+        observe_decay=cfg.observe_decay,
     )
 
     obs_idx = sample_observers(n_rows, k, rng)
     obs_xy = X[obs_idx]
-    counts = accumulate_hits(X, obs_xy, cfg_eff.x)
+    counts = accumulate_hits(X, obs_xy, cfg_eff.x, decay=cfg_eff.observe_decay)
     active = active_mask(counts, cfg_eff.rho)
     chi = cfg_eff.resolve_chi()
     local = local_cutoffs(obs_xy, active, chi)
@@ -714,7 +732,7 @@ def fit_clust(X: np.ndarray, cfg: ClustConfig | None = None) -> ClustResult:
             weight_scale=cfg_eff.weight_scale,
         )
         obs_xy = X[obs_idx]
-        counts = accumulate_hits(X, obs_xy, cfg_eff.x)
+        counts = accumulate_hits(X, obs_xy, cfg_eff.x, decay=cfg_eff.observe_decay)
         active = active_mask(counts, cfg_eff.rho)
         local = local_cutoffs(obs_xy, active, chi)
         local_x, _, _ = observer_local_cutoffs_x(obs_xy, cfg_eff.x)

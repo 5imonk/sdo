@@ -58,10 +58,12 @@ def run_sweep(
     seed: int = 0,
     x: int = 5,
     datasets: list[str] | None = None,
+    observe_decay: float | None = None,
 ) -> pd.DataFrame:
     datasets = datasets or list(CORE_DATASETS)
     rng = np.random.default_rng(seed)
     rows: list[dict] = []
+    use_cleanup = observe_decay is None
 
     for trial_id in range(trials):
         params = sample_trial(rng, x=x)
@@ -71,6 +73,7 @@ def run_sweep(
             f"chi_prop={params['chi_prop']:.3f} ring_r={params['ring_inner_ratio']:.3f} "
             f"spiral_t={params['spiral_thickness']:.3f} spiral_turns={params['spiral_turns']:.2f} "
             f"proximity={params['proximity']}"
+            + (f" observe_decay={observe_decay}" if observe_decay is not None else "")
         )
         for s in range(n_seeds):
             data_seed = int(seed * 10_000 + trial_id * 100 + s)
@@ -81,8 +84,9 @@ def run_sweep(
                 rho=params["rho"],
                 chi_prop=params["chi_prop"],
                 seed=clust_seed,
-                cleanup=True,
+                cleanup=use_cleanup,
                 proximity=params["proximity"],
+                observe_decay=observe_decay,
             )
             extra = {
                 "trial_id": trial_id,
@@ -121,6 +125,12 @@ def main() -> None:
     parser.add_argument("--x", type=int, default=5)
     parser.add_argument("--datasets", nargs="+", default=None)
     parser.add_argument(
+        "--observe-decay",
+        type=float,
+        default=None,
+        help="Rank-decay p for observe (cleanup off); default keeps cleanup sweep",
+    )
+    parser.add_argument(
         "--out",
         type=Path,
         default=RESULTS / "sweep_metrics.csv",
@@ -134,6 +144,7 @@ def main() -> None:
         seed=args.seed,
         x=args.x,
         datasets=args.datasets,
+        observe_decay=args.observe_decay,
     )
     df.to_csv(args.out, index=False)
     print(f"Wrote {args.out} ({len(df)} rows)")

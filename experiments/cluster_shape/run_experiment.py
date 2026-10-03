@@ -106,6 +106,7 @@ def run_one(
         "chi_prop": cfg.chi_prop,
         "cleanup": cfg.cleanup,
         "proximity": cfg.proximity,
+        "observe_decay": cfg.observe_decay,
         "data_seed": data_seed,
         "clust_seed": cfg.seed,
         **(extra or {}),
@@ -234,6 +235,58 @@ def _setup_grid() -> list[tuple[int, float]]:
     return [(k, chi_prop) for k in PLOT_KS for chi_prop in PLOT_CHI_PROPS]
 
 
+def _sync_axes_limits(*axes) -> None:
+    """Share xlim/ylim across one or more matplotlib axes."""
+    if not axes:
+        return
+    x0 = min(ax.get_xlim()[0] for ax in axes)
+    x1 = max(ax.get_xlim()[1] for ax in axes)
+    y0 = min(ax.get_ylim()[0] for ax in axes)
+    y1 = max(ax.get_ylim()[1] for ax in axes)
+    for ax in axes:
+        ax.set_xlim(x0, x1)
+        ax.set_ylim(y0, y1)
+
+
+COMPARE_MODE_SPECS = (
+    ("baseline", False, None),
+    ("decay", False, "decay"),
+    ("cleanup", True, None),
+    ("both", True, "decay"),
+)
+
+
+def _mode_configs(
+    *,
+    k: int,
+    chi_prop: float,
+    cfg: ClustConfig,
+    decay: float,
+) -> list[tuple[str, ClustConfig]]:
+    """Named configs for baseline / decay / cleanup / both."""
+    out: list[tuple[str, ClustConfig]] = []
+    for name, cleanup, decay_flag in COMPARE_MODE_SPECS:
+        out.append(
+            (
+                name,
+                ClustConfig(
+                    k=k,
+                    x=cfg.x,
+                    rho=cfg.rho,
+                    chi_prop=chi_prop,
+                    seed=cfg.seed,
+                    cleanup=cleanup,
+                    proximity=cfg.proximity,
+                    cleanup_max_tries=cfg.cleanup_max_tries,
+                    weight_at_proximity=cfg.weight_at_proximity,
+                    weight_scale=cfg.weight_scale,
+                    observe_decay=decay if decay_flag == "decay" else None,
+                ),
+            )
+        )
+    return out
+
+
 def plot_cluster(
     name: str,
     n: int,
@@ -242,12 +295,51 @@ def plot_cluster(
     out_path: Path,
     dataset_kwargs: dict | None = None,
     title: str | None = None,
+    compare_modes: bool = False,
 ) -> None:
     X = get_dataset(name, n=n, seed=data_seed, **(dataset_kwargs or {}))
     setups = _setup_grid()
     nrows = len(PLOT_KS)
 
-    if cfg.cleanup:
+    if compare_modes:
+        # 3×4: rows = k, cols = baseline | decay | cleanup | both (cfg.chi_prop).
+        decay = float(cfg.observe_decay if cfg.observe_decay is not None else 0.5)
+        ncols = 4
+        fig, axes = plt.subplots(nrows, ncols, figsize=(3.4 * ncols, 4.2 * nrows))
+        for row, k in enumerate(PLOT_KS):
+            row_axes = []
+            for col, (mode_name, panel_cfg) in enumerate(
+                _mode_configs(k=k, chi_prop=cfg.chi_prop, cfg=cfg, decay=decay)
+            ):
+                result = fit_clust(X, panel_cfg)
+                ax = axes[row, col]
+                legend = row == 0 and col == 0
+                highlight = result.resampled_mask if panel_cfg.cleanup else None
+                _draw_cluster_ax(
+                    ax,
+                    X,
+                    result,
+                    legend=legend,
+                    highlight_mask=highlight,
+                    highlight_label="new",
+                    highlight_color="#ff7f0e",
+                )
+                ax.set_title(
+                    f"{mode_name}  k={k}  χ_prop={cfg.chi_prop:.2f}  "
+                    f"χ={result.chi}  (#CC={result.n_components})",
+                    fontsize=8,
+                )
+                row_axes.append(ax)
+            _sync_axes_limits(*row_axes)
+        fig.suptitle(
+            title
+            or (
+                f"{name} (baseline | decay p={decay:g} | cleanup "
+                f"prox={cfg.proximity:g} | both)"
+            ),
+            fontsize=13,
+        )
+    elif cfg.cleanup and cfg.observe_decay is None:
         # 3×6: for each chi_prop, columns before|after side by side.
         ncols = len(PLOT_CHI_PROPS) * 2
         fig, axes = plt.subplots(nrows, ncols, figsize=(3.4 * ncols, 4.2 * nrows))
@@ -262,6 +354,8 @@ def plot_cluster(
                     cleanup=True,
                     proximity=cfg.proximity,
                     cleanup_max_tries=cfg.cleanup_max_tries,
+                    weight_at_proximity=cfg.weight_at_proximity,
+                    weight_scale=cfg.weight_scale,
                 )
                 result = fit_clust(X, panel_cfg)
                 before = result.before if result.before is not None else result
@@ -296,20 +390,46 @@ def plot_cluster(
                     f"χ={result.chi}  (#CC={result.n_components})",
                     fontsize=8,
                 )
-                xlim = (
-                    min(ax_before.get_xlim()[0], ax_after.get_xlim()[0]),
-                    max(ax_before.get_xlim()[1], ax_after.get_xlim()[1]),
-                )
-                ylim = (
-                    min(ax_before.get_ylim()[0], ax_after.get_ylim()[0]),
-                    max(ax_before.get_ylim()[1], ax_after.get_ylim()[1]),
-                )
-                ax_before.set_xlim(xlim)
-                ax_after.set_xlim(xlim)
-                ax_before.set_ylim(ylim)
-                ax_after.set_ylim(ylim)
+                _sync_axes_limits(ax_before, ax_after)
         fig.suptitle(
             title or f"{name} (cleanup, proximity={cfg.proximity})",
+            fontsize=13,
+        )
+    elif cfg.observe_decay is not None and not cfg.cleanup:
+        # 3×6: for each chi_prop, columns uniform (+1) | decay (p^r).
+        decay = float(cfg.observe_decay)
+        ncols = len(PLOT_CHI_PROPS) * 2
+        fig, axes = plt.subplots(nrows, ncols, figsize=(3.4 * ncols, 4.2 * nrows))
+        for row, k in enumerate(PLOT_KS):
+            for col_chi, chi_prop in enumerate(PLOT_CHI_PROPS):
+                base_kw = dict(
+                    k=k,
+                    x=cfg.x,
+                    rho=cfg.rho,
+                    chi_prop=chi_prop,
+                    seed=cfg.seed,
+                    cleanup=False,
+                )
+                result_uniform = fit_clust(X, ClustConfig(**base_kw, observe_decay=None))
+                result_decay = fit_clust(X, ClustConfig(**base_kw, observe_decay=decay))
+                ax_u = axes[row, col_chi * 2]
+                ax_d = axes[row, col_chi * 2 + 1]
+                legend = row == 0 and col_chi == 0
+                _draw_cluster_ax(ax_u, X, result_uniform, legend=legend)
+                ax_u.set_title(
+                    f"uniform  k={k}  χ_prop={chi_prop:.2f}  "
+                    f"χ={result_uniform.chi}  (#CC={result_uniform.n_components})",
+                    fontsize=8,
+                )
+                _draw_cluster_ax(ax_d, X, result_decay, legend=legend)
+                ax_d.set_title(
+                    f"decay p={decay:g}  k={k}  χ_prop={chi_prop:.2f}  "
+                    f"χ={result_decay.chi}  (#CC={result_decay.n_components})",
+                    fontsize=8,
+                )
+                _sync_axes_limits(ax_u, ax_d)
+        fig.suptitle(
+            title or f"{name} (observe: uniform vs decay p={decay:g})",
             fontsize=13,
         )
     else:
@@ -322,9 +442,24 @@ def plot_cluster(
                 rho=cfg.rho,
                 chi_prop=chi_prop,
                 seed=cfg.seed,
+                cleanup=cfg.cleanup,
+                proximity=cfg.proximity,
+                cleanup_max_tries=cfg.cleanup_max_tries,
+                weight_at_proximity=cfg.weight_at_proximity,
+                weight_scale=cfg.weight_scale,
+                observe_decay=cfg.observe_decay,
             )
             result = fit_clust(X, panel_cfg)
-            _draw_cluster_ax(ax, X, result, legend=ax is axes[0, 0])
+            highlight = result.resampled_mask if cfg.cleanup else None
+            _draw_cluster_ax(
+                ax,
+                X,
+                result,
+                legend=ax is axes[0, 0],
+                highlight_mask=highlight,
+                highlight_label="new",
+                highlight_color="#ff7f0e",
+            )
             ax.set_title(
                 f"k={k}  χ_prop={chi_prop:.2f}  χ={result.chi}  "
                 f"(#CC={result.n_components})",
@@ -339,6 +474,11 @@ def plot_cluster(
 
 def plot_heatmap(df: pd.DataFrame, out_path: Path) -> None:
     sub = df[df["component_rank"] == 0].copy()
+    if "mode" in sub.columns and sub["mode"].notna().any():
+        # Prefer combined mode when compare-modes wrote multiple rows.
+        both = sub[sub["mode"] == "both"]
+        if not both.empty:
+            sub = both
     if sub.empty:
         return
     cols = [c for c in HEATMAP_COLS if c in sub.columns]
@@ -403,37 +543,84 @@ def main() -> None:
         default=None,
         help="tanh scale tau for resample weights (default: proximity)",
     )
+    parser.add_argument(
+        "--observe-decay",
+        type=float,
+        default=None,
+        help="Rank-r among x-NN gets weight p^r (e.g. 0.5); plots uniform|decay",
+    )
+    parser.add_argument(
+        "--compare-modes",
+        action="store_true",
+        help="Plot/metric all 4 setups: baseline|decay|cleanup|both (3×4)",
+    )
     parser.add_argument("--no-plots", action="store_true")
     args = parser.parse_args()
+
+    observe_decay = args.observe_decay
+    if args.compare_modes and observe_decay is None:
+        observe_decay = 0.5
 
     RESULTS.mkdir(parents=True, exist_ok=True)
     rows: list[dict] = []
     for name in args.datasets:
         for seed in args.seeds:
-            cfg = ClustConfig(
-                k=args.k,
-                x=args.x,
-                rho=args.rho,
-                chi_prop=args.chi_prop,
-                seed=seed,
-                cleanup=args.cleanup,
-                proximity=args.proximity,
-                weight_at_proximity=args.weight_at_proximity,
-                weight_scale=args.weight_scale,
-            )
-            rows.extend(run_one(name, args.n, data_seed=seed, cfg=cfg))
+            if args.compare_modes:
+                decay = float(observe_decay)
+                base_cfg = ClustConfig(
+                    k=args.k,
+                    x=args.x,
+                    rho=args.rho,
+                    chi_prop=args.chi_prop,
+                    seed=seed,
+                    proximity=args.proximity,
+                    weight_at_proximity=args.weight_at_proximity,
+                    weight_scale=args.weight_scale,
+                    observe_decay=decay,
+                )
+                for mode_name, mode_cfg in _mode_configs(
+                    k=args.k,
+                    chi_prop=args.chi_prop,
+                    cfg=base_cfg,
+                    decay=decay,
+                ):
+                    rows.extend(
+                        run_one(
+                            name,
+                            args.n,
+                            data_seed=seed,
+                            cfg=mode_cfg,
+                            extra={"mode": mode_name},
+                        )
+                    )
+            else:
+                cfg = ClustConfig(
+                    k=args.k,
+                    x=args.x,
+                    rho=args.rho,
+                    chi_prop=args.chi_prop,
+                    seed=seed,
+                    cleanup=args.cleanup,
+                    proximity=args.proximity,
+                    weight_at_proximity=args.weight_at_proximity,
+                    weight_scale=args.weight_scale,
+                    observe_decay=observe_decay,
+                )
+                rows.extend(run_one(name, args.n, data_seed=seed, cfg=cfg))
 
     df = pd.DataFrame(rows)
     csv_path = RESULTS / "metrics.csv"
     df.to_csv(csv_path, index=False)
     print(f"Wrote {csv_path}")
 
-    cols = [c for c in SUMMARY_COLS if c in df.columns]
+    summary_df = df[df["component_rank"] == 0]
+    if args.compare_modes and "mode" in summary_df.columns:
+        summary_df = summary_df[summary_df["mode"] == "both"]
+    cols = [c for c in SUMMARY_COLS if c in summary_df.columns]
     summary = (
-        df[df["component_rank"] == 0]
-        .groupby("dataset")[cols]
+        summary_df.groupby("dataset")[cols]
         .mean()
-        .reindex([d for d in args.datasets if d in df["dataset"].unique()])
+        .reindex([d for d in args.datasets if d in summary_df["dataset"].unique()])
     )
     print("\nMean scores (all active observers):")
     print(summary.round(3).to_string())
@@ -447,10 +634,11 @@ def main() -> None:
                 rho=args.rho,
                 chi_prop=args.chi_prop,
                 seed=args.seeds[0],
-                cleanup=args.cleanup,
+                cleanup=args.cleanup if not args.compare_modes else False,
                 proximity=args.proximity,
                 weight_at_proximity=args.weight_at_proximity,
                 weight_scale=args.weight_scale,
+                observe_decay=observe_decay,
             )
             plot_cluster(
                 name,
@@ -458,6 +646,7 @@ def main() -> None:
                 data_seed=args.seeds[0],
                 cfg=cfg,
                 out_path=RESULTS / f"cluster_{name}.png",
+                compare_modes=args.compare_modes,
             )
         plot_heatmap(df, RESULTS / "heatmap.png")
         print(f"Plots written under {RESULTS}")
