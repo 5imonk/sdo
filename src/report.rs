@@ -58,6 +58,14 @@ pub struct SearchMeta {
     pub e: usize,
     pub weighted_sampling: bool,
     pub weighted_observe: bool,
+    /// Display path for `--data-dir` in generated run commands.
+    pub data_dir: String,
+    /// Display path for `--out-dir` in generated run commands.
+    pub out_dir: String,
+    /// Relative/absolute `--file` selector used for the search (mutually exclusive with `glob`).
+    pub file: Option<String>,
+    /// `--glob` selector used for the search (mutually exclusive with `file`).
+    pub glob: Option<String>,
 }
 
 pub fn plot_label_hist(path: &Path, y_pred: &[i64]) -> Result<()> {
@@ -323,6 +331,61 @@ fn hparam_csv(h: &HParams) -> String {
     )
 }
 
+/// One-line `cargo run` for a trial (easy to copy from `search.md`).
+fn trial_run_command(meta: &SearchMeta, hp: &HParams) -> String {
+    let mut cmd = format!(
+        "cargo run --release -- --data-dir {} --out-dir {}",
+        meta.data_dir, meta.out_dir
+    );
+    match (&meta.file, &meta.glob) {
+        (Some(file), _) => {
+            cmd.push_str(" --file ");
+            cmd.push_str(file);
+        }
+        (None, Some(glob)) => {
+            cmd.push_str(" --glob ");
+            cmd.push_str(glob);
+        }
+        (None, None) => {}
+    }
+    if !meta.weighted_sampling && !meta.weighted_observe {
+        cmd.push_str(" --no-importance-weighted");
+    } else {
+        if !meta.weighted_sampling {
+            cmd.push_str(" --no-weighted-sampling");
+        }
+        if meta.weighted_observe {
+            cmd.push_str(" --weighted-observe");
+        }
+    }
+    if meta.batch_mode != "parallel" {
+        cmd.push_str(" --batch-mode ");
+        cmd.push_str(&meta.batch_mode);
+    }
+    if meta.chunk_size != 16 {
+        cmd.push_str(&format!(" --chunk-size {}", meta.chunk_size));
+    }
+    if meta.window != 1000 {
+        cmd.push_str(&format!(" --window {}", meta.window));
+    }
+    if meta.e != 3 {
+        cmd.push_str(&format!(" --e {}", meta.e));
+    }
+    cmd.push_str(&format!(
+        " --k {} --x {} --t {} --chi {} --zeta {} --rho {} --target-sampling-rate {} --neutral-ratio {} --max-weight {}",
+        hp.k,
+        hp.x,
+        hp.t,
+        hp.chi,
+        hp.zeta,
+        hp.rho,
+        hp.target_sampling_rate,
+        hp.neutral_ratio,
+        hp.max_weight
+    ));
+    cmd
+}
+
 pub fn write_search_reports(
     out_dir: &Path,
     trials: &[SearchTrialRow],
@@ -425,7 +488,28 @@ th { background: #f4f4f4; }
             fmt_score(t.mean_purity),
         ));
     }
-    html.push_str("</tbody></table></body></html>");
+    html.push_str("</tbody></table>");
+
+    // Collapsed by default: keeps the table readable; expand to copy a one-line run.
+    md.push_str("\n<details>\n<summary>Run commands (copy-paste)</summary>\n\n");
+    md.push_str("```text\n");
+    for t in trials {
+        md.push_str(&format!("# trial {}\n", t.trial));
+        md.push_str(&trial_run_command(meta, &t.hparams));
+        md.push('\n');
+        md.push('\n');
+    }
+    md.push_str("```\n\n</details>\n");
+
+    html.push_str("<details><summary>Run commands (copy-paste)</summary><pre>");
+    for t in trials {
+        html.push_str(&format!(
+            "# trial {}\n{}\n\n",
+            t.trial,
+            escape(&trial_run_command(meta, &t.hparams))
+        ));
+    }
+    html.push_str("</pre></details></body></html>");
 
     let mut detail = String::from(
         "trial,k,x,t,chi,zeta,rho,target_sampling_rate,neutral_ratio,max_weight,file,n_rows,n_features,n_eval,n_noise_true,n_unassigned,n_true_clusters,n_pred_clusters,ari,nmi,purity,window_ari,window_nmi,window_purity,elapsed_s\n",

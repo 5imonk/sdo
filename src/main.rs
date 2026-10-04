@@ -579,6 +579,7 @@ fn run_search(args: &Args, files: &[PathBuf], report_root: &Path) -> Result<()> 
         better_metric(va, vb)
     });
 
+    let (weighted_sampling, weighted_observe) = args.ipw_flags();
     write_search_reports(
         report_root,
         &trial_rows,
@@ -592,8 +593,22 @@ fn run_search(args: &Args, files: &[PathBuf], report_root: &Path) -> Result<()> 
             batch_mode: args.batch_mode.clone(),
             chunk_size: args.chunk_size,
             e: args.e,
-            weighted_sampling: args.ipw_flags().0,
-            weighted_observe: args.ipw_flags().1,
+            weighted_sampling,
+            weighted_observe,
+            data_dir: args.data_dir.display().to_string(),
+            out_dir: args.out_dir.display().to_string(),
+            file: args
+                .file
+                .as_ref()
+                .map(|p| p.display().to_string())
+                .or_else(|| {
+                    if args.glob.is_none() {
+                        Some(DEFAULT_FILE.to_string())
+                    } else {
+                        None
+                    }
+                }),
+            glob: args.glob.clone(),
         },
     )?;
 
