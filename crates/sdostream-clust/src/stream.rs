@@ -172,6 +172,134 @@ impl SdoStreamClust {
         Ok(outcomes)
     }
 
+    /// Like [`Self::learn`], plus a per-row observer snapshot for scatter viz.
+    ///
+    /// Parallel chunks share one snapshot (copied onto every row of the chunk).
+    /// `y_idx = None` uses the row index as y (1-D feature vs time).
+    pub fn learn_with_observer_scatter(
+        &mut self,
+        data: &[f64],
+        n_rows: usize,
+        times: Option<&[f64]>,
+        x_idx: usize,
+        y_idx: Option<usize>,
+    ) -> Result<(Vec<ClustStepOutcome>, Vec<Vec<(f64, f64, bool, i64)>>)> {
+        if n_rows == 0 {
+            return Ok((Vec::new(), Vec::new()));
+        }
+        let n_cols = data.len() / n_rows;
+        let n_features = self.config.stream.n_features();
+        if n_cols != n_features {
+            return Err(SdoStreamClustError::Stream(
+                sdostream::SdoStreamError::DimensionMismatch {
+                    got: n_cols,
+                    expected: n_features,
+                },
+            ));
+        }
+        if data.len() != n_rows * n_features {
+            return Err(SdoStreamClustError::Stream(
+                sdostream::SdoStreamError::InvalidShape {
+                    len: data.len(),
+                    rows: n_rows,
+                    cols: n_features,
+                },
+            ));
+        }
+        if let Some(ts) = times {
+            if ts.len() != n_rows {
+                return Err(SdoStreamClustError::Stream(
+                    sdostream::SdoStreamError::TimesLengthMismatch {
+                        got: ts.len(),
+                        rows: n_rows,
+                    },
+                ));
+            }
+        }
+
+        let times_vec: Vec<f64> = match times {
+            Some(ts) => ts.to_vec(),
+            None => (0..n_rows).map(|i| i as f64).collect(),
+        };
+
+        let mut frames = vec![Vec::new(); n_rows];
+        let y_for = |i: usize| i as f64;
+
+        let outcomes = match self.config.stream.batch_mode {
+            StreamBatchMode::Incremental => {
+                let mut outcomes = Vec::with_capacity(n_rows);
+                for i in 0..n_rows {
+                    let start = i * n_features;
+                    let row = &data[start..start + n_features];
+                    outcomes.push(learn_point(
+                        &mut self.model,
+                        &self.config,
+                        row,
+                        times_vec[i],
+                        &mut self.rng,
+                        &mut self.session,
+                    ));
+                    frames[i] = self.model.observer_scatter_snapshot(x_idx, y_idx, y_for(i));
+                }
+                outcomes
+            }
+            StreamBatchMode::Parallel { chunk_size } => {
+                let mut outcomes = vec![
+                    ClustStepOutcome {
+                        score: 0.0,
+                        sampled: false,
+                        label: crate::batch::UNASSIGNED_LABEL,
+                    };
+                    n_rows
+                ];
+                let mut row = 0usize;
+                while row < n_rows {
+                    let chunk_end = (row + chunk_size).min(n_rows);
+                    let indices: Vec<usize> = (row..chunk_end).collect();
+                    if indices.is_empty() {
+                        break;
+                    }
+                    let rows: Vec<&[f64]> = indices
+                        .iter()
+                        .map(|&i| {
+                            let start = i * n_features;
+                            &data[start..start + n_features]
+                        })
+                        .collect();
+                    let ts: Vec<f64> = indices.iter().map(|&i| times_vec[i]).collect();
+                    let batch = crate::pipeline::process(
+                        &mut self.model,
+                        &self.config,
+                        &rows,
+                        &ts,
+                        false,
+                        &mut self.rng,
+                        self.session.last_batch_end_time,
+                        None,
+                    );
+                    for (idx, (score, sampled, label)) in indices.iter().zip(batch.iter()) {
+                        outcomes[*idx] = ClustStepOutcome {
+                            score: *score,
+                            sampled: *sampled,
+                            label: *label,
+                        };
+                    }
+                    if let Some(&last_i) = indices.last() {
+                        self.session.advance(times_vec[last_i], indices.len());
+                    }
+                    for &i in &indices {
+                        frames[i] =
+                            self.model
+                                .observer_scatter_snapshot(x_idx, y_idx, y_for(i));
+                    }
+                    row = chunk_end;
+                }
+                outcomes
+            }
+        };
+        Ok((outcomes, frames))
+    }
+
     pub fn predict(&mut self, point: &[f64]) -> Result<f64> {
         self.validate_point(point)?;
         self.model.stream.fit(self.session.last_batch_end_time);

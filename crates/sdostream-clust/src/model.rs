@@ -133,6 +133,41 @@ impl SdoStreamClustModel {
         self.labels.cluster_of(obs)
     }
 
+    /// Argmax of historical L_ω for an observer (active or idle).
+    pub fn observer_hard_label(&self, obs: ObserverIndex) -> Option<i64> {
+        self.labels.hard_label(obs)
+    }
+
+    /// Live observers as `(x, y, is_active, hard_label)` for scatter viz.
+    ///
+    /// `y_idx = None` uses `fallback_y` (stream index on a 1-D plot).
+    pub fn observer_scatter_snapshot(
+        &self,
+        x_idx: usize,
+        y_idx: Option<usize>,
+        fallback_y: f64,
+    ) -> Vec<(f64, f64, bool, i64)> {
+        use crate::batch::UNASSIGNED_LABEL;
+        let mut out = Vec::new();
+        for obs in self.stream.observer_indices() {
+            let Some(coords) = self.stream.coords(obs) else {
+                continue;
+            };
+            if x_idx >= coords.len() {
+                continue;
+            }
+            let x = coords[x_idx];
+            let y = match y_idx {
+                Some(yi) if yi < coords.len() => coords[yi],
+                _ => fallback_y,
+            };
+            let active = self.stream.is_active(obs);
+            let label = self.labels.hard_label(obs).unwrap_or(UNASSIGNED_LABEL);
+            out.push((x, y, active, label));
+        }
+        out
+    }
+
     /// Number of distinct hard observer labels (active + idle) for IPW `y`.
     pub fn ipw_y(&self) -> usize {
         IpwState::y(&self.labels, self.stream.observer_indices())
@@ -289,6 +324,17 @@ mod tests {
         model.fit(0.0, &[]);
         assert_eq!(model.ipw_y(), model.cluster_labels().len());
         assert!(model.ipw_y() >= 1);
+    }
+
+    #[test]
+    fn observer_scatter_snapshot_covers_k() {
+        let mut model = two_blob();
+        model.fit(0.0, &[]);
+        let k = model.stream.len();
+        let snap = model.observer_scatter_snapshot(0, None, 0.0);
+        assert_eq!(snap.len(), k);
+        let n_active = snap.iter().filter(|&&(_, _, a, _)| a).count();
+        assert!(n_active > 0 && n_active <= k);
     }
 
     #[test]
