@@ -19,11 +19,16 @@ pub fn write_scatter_html(
     window: usize,
     // Stream rows per model update (`chunk_size` in parallel, `1` in incremental).
     step: usize,
+    // Leading reverse-warmup rows in this stream (`0` if none).
+    warmup_n: usize,
     observer_frames: Option<&[Vec<ObserverScatterPoint>]>,
 ) -> Result<()> {
     let n = y_true.len();
     if n_features == 0 {
         bail!("scatter viz needs at least one feature");
+    }
+    if warmup_n > n {
+        bail!("warmup_n {warmup_n} > stream length {n}");
     }
     if features.len() != n * n_features {
         bail!(
@@ -78,6 +83,8 @@ pub fn write_scatter_html(
     });
     json.push_str(",\"y_is_time\":");
     json.push_str(if y_is_time { "true" } else { "false" });
+    json.push_str(",\"warmup_n\":");
+    json.push_str(&warmup_n.to_string());
     json.push_str(",\"x\":");
     write_f64_array(&mut json, &xs);
     json.push_str(",\"y\":");
@@ -130,7 +137,8 @@ pub fn write_scatter_html(
             }
             for p in frame {
                 obs_x.push(p.x);
-                obs_y.push(p.y);
+                // 1-D: align observers to stream index (important with reverse warmup concat).
+                obs_y.push(if y_is_time { i as f64 } else { p.y });
                 obs_active.push(i64::from(p.active));
                 obs_label.push(p.hard_label);
                 obs_index.push(p.observer_index as i64);
@@ -265,9 +273,10 @@ button {{ padding: 0.3rem 0.7rem; }}
   <input type="range" id="slider" min="0" max="0" value="0" step="1">
   <span id="tlabel">0 / 0</span>
   <label><input type="checkbox" id="all"> show all points</label>
+  <label id="warmup-label" style="display:none"><input type="checkbox" id="showwarmup"> show warmup</label>
   <button type="button" id="resetview">Reset view</button>
 </div>
-<p class="hint">Predicted: small dots = stream points; large filled = active observers; large hollow = idle. Colour = hard_label. Hover observers for a tooltip; click for the sidebar. « / » step by batch size (model update); «« / »» jump 5× that. Drag to pan, wheel to zoom, Shift+drag to brush-zoom. Escape clears selection / brush.</p>
+<p class="hint">Predicted: small dots = stream points; large filled = active observers; large hollow = idle. Colour = hard_label. Hover observers for a tooltip; click for the sidebar. « / » step by batch size (model update); «« / »» jump 5× that. Drag to pan, wheel to zoom, Shift+drag to brush-zoom. Escape clears selection / brush. With reverse warmup, uncheck <em>show warmup</em> (default) to scrub only the forward eval pass.</p>
 <div class="legend" id="obscounts"></div>
 <div id="tooltip"></div>
 <script type="application/json" id="data">{json}</script>
@@ -275,6 +284,7 @@ button {{ padding: 0.3rem 0.7rem; }}
 (function () {{
   const D = JSON.parse(document.getElementById("data").textContent);
   const n = D.n;
+  const warmupN = D.warmup_n || 0;
   const win = D.window > 0 ? D.window : n;
   const step = Math.max(1, D.step || 1);
   const fastStep = Math.max(step, D.fast_step || step * 5);
@@ -289,13 +299,25 @@ button {{ padding: 0.3rem 0.7rem; }}
   const speedSel = document.getElementById("speed");
   const tlabel = document.getElementById("tlabel");
   const allBox = document.getElementById("all");
+  const showWarmupBox = document.getElementById("showwarmup");
+  const warmupLabel = document.getElementById("warmup-label");
   const resetBtn = document.getElementById("resetview");
   const tooltip = document.getElementById("tooltip");
   const detailEmpty = document.getElementById("detail-empty");
   const detailBody = document.getElementById("detail-body");
   const detailMissing = document.getElementById("detail-missing");
-  slider.max = Math.max(0, n - 1);
-  slider.value = n > 0 ? n - 1 : 0;
+  if (warmupN > 0) warmupLabel.style.display = "";
+  function showWarmup() {{ return warmupN > 0 && showWarmupBox.checked; }}
+  function tMin() {{ return showWarmup() ? 0 : warmupN; }}
+  function tMax() {{ return Math.max(tMin(), n - 1); }}
+  function visibleLen() {{ return Math.max(0, tMax() - tMin() + 1); }}
+  function syncSliderRange() {{
+    const lo = tMin(), hi = tMax();
+    slider.min = String(lo);
+    slider.max = String(Math.max(lo, hi));
+  }}
+  syncSliderRange();
+  slider.value = String(tMax());
   stepBack.title = "Jump back by one batch (" + step + ")";
   stepFwd.title = "Jump forward by one batch (" + step + ")";
   fastBack.title = "Jump back by 5× batch (" + fastStep + ")";
@@ -308,31 +330,37 @@ button {{ padding: 0.3rem 0.7rem; }}
       "x: feature " + D.x_idx + " · y: " + yAxis +
       " · step: " + step + " · fast: " + fastStep +
       (D.window > 0 ? " · default window: last " + D.window + " points" : "") +
+      (warmupN > 0 ? (showWarmup() ? " · warmup shown" : " · warmup hidden") : "") +
       (zoomed ? " · zoomed" : "");
   }}
   setAxesMeta(false);
 
-  let xmin = Infinity, xmax = -Infinity, ymin = Infinity, ymax = -Infinity;
-  for (let i = 0; i < n; i++) {{
-    const x = D.x[i], y = D.y[i];
-    if (x < xmin) xmin = x; if (x > xmax) xmax = x;
-    if (y < ymin) ymin = y; if (y > ymax) ymax = y;
-  }}
   const ok = D.obs_k || 0;
-  if (ok > 0) {{
-    for (let i = 0; i < D.obs_x.length; i++) {{
-      const x = D.obs_x[i], y = D.obs_y[i];
-      if (x == null || y == null) continue;
+  function computeBounds(fromIdx) {{
+    let xmin = Infinity, xmax = -Infinity, ymin = Infinity, ymax = -Infinity;
+    for (let i = fromIdx; i < n; i++) {{
+      const x = D.x[i], y = D.y[i];
       if (x < xmin) xmin = x; if (x > xmax) xmax = x;
       if (y < ymin) ymin = y; if (y > ymax) ymax = y;
     }}
+    if (ok > 0) {{
+      for (let i = fromIdx; i < n; i++) {{
+        const base = i * ok;
+        for (let j = 0; j < ok; j++) {{
+          const x = D.obs_x[base + j], y = D.obs_y[base + j];
+          if (x == null || y == null) continue;
+          if (x < xmin) xmin = x; if (x > xmax) xmax = x;
+          if (y < ymin) ymin = y; if (y > ymax) ymax = y;
+        }}
+      }}
+    }}
+    if (!(xmax > xmin)) {{ xmax = xmin + 1; xmin -= 1; }}
+    if (!(ymax > ymin)) {{ ymax = ymin + 1; ymin -= 1; }}
+    const padx = (xmax - xmin) * 0.05, pady = (ymax - ymin) * 0.05;
+    return {{ xmin: xmin - padx, xmax: xmax + padx, ymin: ymin - pady, ymax: ymax + pady }};
   }}
-  if (!(xmax > xmin)) {{ xmax = xmin + 1; xmin -= 1; }}
-  if (!(ymax > ymin)) {{ ymax = ymin + 1; ymin -= 1; }}
-  const padx = (xmax - xmin) * 0.05, pady = (ymax - ymin) * 0.05;
-  xmin -= padx; xmax += padx; ymin -= pady; ymax += pady;
-  const dataBounds = {{ xmin: xmin, xmax: xmax, ymin: ymin, ymax: ymax }};
-  let view = {{ xmin: xmin, xmax: xmax, ymin: ymin, ymax: ymax }};
+  let dataBounds = computeBounds(tMin());
+  let view = {{ xmin: dataBounds.xmin, xmax: dataBounds.xmax, ymin: dataBounds.ymin, ymax: dataBounds.ymax }};
 
   function viewIsZoomed() {{
     return view.xmin !== dataBounds.xmin || view.xmax !== dataBounds.xmax ||
@@ -543,8 +571,9 @@ button {{ padding: 0.3rem 0.7rem; }}
     ctx.clearRect(0, 0, w, h);
     ctx.fillStyle = "#fafafa";
     ctx.fillRect(0, 0, w, h);
+    const lo = tMin();
     const showAll = allBox.checked;
-    const start = showAll ? 0 : Math.max(0, t + 1 - win);
+    const start = showAll ? lo : Math.max(lo, t + 1 - win);
     const r = Math.max(2.2, Math.min(4.5, 220 / Math.sqrt(Math.max(1, t - start + 1))));
     const rp = r * 0.45;
     for (let i = start; i <= t && i < n; i++) {{
@@ -553,7 +582,7 @@ button {{ padding: 0.3rem 0.7rem; }}
       marker(ctx, p.px, p.py, withObs ? rp : r, shapeFor(lab), colorFor(lab));
     }}
     let obsR = Math.max(6, r * 1.8);
-    if (withObs && ok > 0 && t >= 0) {{
+    if (withObs && ok > 0 && t >= lo) {{
       for (let j = 0; j < ok; j++) {{
         const o = obsAt(t, j);
         if (o.x == null || o.y == null) continue;
@@ -614,7 +643,7 @@ button {{ padding: 0.3rem 0.7rem; }}
     el.innerHTML = html;
   }}
 
-  let t = n > 0 ? n - 1 : 0;
+  let t = tMax();
   let playing = false;
   let raf = 0;
   let lastTs = 0;
@@ -627,7 +656,12 @@ button {{ padding: 0.3rem 0.7rem; }}
   }}
 
   function render() {{
-    tlabel.textContent = (n === 0 ? "0 / 0" : (t + 1) + " / " + n);
+    const lo = tMin(), len = visibleLen();
+    if (warmupN > 0 && !showWarmup()) {{
+      tlabel.textContent = (len === 0 ? "0 / 0" : (t - lo + 1) + " / " + len + " (forward)");
+    }} else {{
+      tlabel.textContent = (n === 0 ? "0 / 0" : (t + 1) + " / " + n);
+    }}
     slider.value = String(t);
     draw(gt, D.y_true, t, false);
     lastObsR = draw(pred, D.y_pred, t, true);
@@ -640,15 +674,16 @@ button {{ padding: 0.3rem 0.7rem; }}
     if (!playing) return;
     if (lastTs === 0) lastTs = ts;
     const durationMs = baseDurationMs / speedFactor();
-    acc += (ts - lastTs) / durationMs * n;
+    const len = Math.max(1, visibleLen());
+    acc += (ts - lastTs) / durationMs * len;
     lastTs = ts;
     const add = Math.floor(acc);
     if (add >= 1) {{
       acc -= add;
-      t = Math.min(n - 1, t + add);
+      t = Math.min(tMax(), t + add);
       render();
     }}
-    if (t >= n - 1) {{
+    if (t >= tMax()) {{
       playing = false;
       playBtn.textContent = "Play";
       lastTs = 0;
@@ -669,7 +704,7 @@ button {{ padding: 0.3rem 0.7rem; }}
 
   playBtn.addEventListener("click", function () {{
     if (playing) {{ stopPlay(); return; }}
-    if (t >= n - 1) t = 0;
+    if (t >= tMax()) t = tMin();
     playing = true;
     playBtn.textContent = "Pause";
     lastTs = 0;
@@ -679,7 +714,7 @@ button {{ padding: 0.3rem 0.7rem; }}
   function jumpBy(delta) {{
     stopPlay();
     if (n === 0) return;
-    t = Math.max(0, Math.min(n - 1, t + delta));
+    t = Math.max(tMin(), Math.min(tMax(), t + delta));
     render();
   }}
   stepBack.addEventListener("click", function () {{ jumpBy(-step); }});
@@ -692,6 +727,15 @@ button {{ padding: 0.3rem 0.7rem; }}
     render();
   }});
   allBox.addEventListener("change", render);
+  showWarmupBox.addEventListener("change", function () {{
+    stopPlay();
+    syncSliderRange();
+    dataBounds = computeBounds(tMin());
+    view = {{ xmin: dataBounds.xmin, xmax: dataBounds.xmax, ymin: dataBounds.ymin, ymax: dataBounds.ymax }};
+    t = Math.max(tMin(), Math.min(tMax(), t));
+    if (!showWarmup() && t < warmupN) t = tMax();
+    render();
+  }});
   speedSel.addEventListener("change", function () {{
     if (playing) {{ lastTs = 0; acc = 0; }}
   }});

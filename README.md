@@ -163,6 +163,7 @@ Defaults match a first clustering pass, not a paper grid search.
 | `--no-weighted-sampling` | off | Disable complementarity-weighted sampling (default on); alias `--no-ipw-sampling` |
 | `--weighted-observe` | off | Enable complementarity-weighted observe hits (default off); alias `--ipw-observe` |
 | `--no-importance-weighted` | off | Shorthand: both off (`w=1`); alias `--no-ipw`. Overrides the two flags above |
+| `--reverse-warmup` | off | Same model: learn the stream reversed first, then forward. ARI/NMI/purity, SVGs, and `predictions.csv` use **forward only**. Scatter embeds both passes; **show warmup** is off by default |
 
 Example: exact incremental learn + predictions dump:
 
@@ -204,7 +205,7 @@ Without `--search`, `--k` / `--x` / `--t` / `--chi` / `--zeta` / `--rho` / `--ta
 
 `tpe` uses multivariate Tree-structured Parzen Estimators ([`optimizer`](https://crates.io/crates/optimizer)) and **maximizes** `--metric`. After suggesting `k`, `x` is capped to `≤ k`. Invalid combos are skipped (grid), redrawn (random, up to 100 attempts per trial), or failed-and-retried without counting toward the budget (TPE). `--seed` is the model RNG; `--search-seed` (default `0`) seeds random draws / the TPE sampler. `--n-trials` is required for `random` and `tpe`, forbidden for `grid`.
 
-Output under the usual report root (`index.html`, `search.csv`, `search_detail.csv`, `search.md`). `search.csv` is one row per trial (best first); `search_detail.csv` is one row per trial × dataset. Both include `target_sampling_rate`, `neutral_ratio`, and `max_weight`; Markdown/HTML show the rate as `rate`. Evaluation summaries (`summary.csv` / `summary.md` / `index.html`) record the same hyperparameters plus `batch_mode`, `e`, `weighted_sampling`, and `weighted_observe`. `--batch-mode` / `--chunk-size` / `--e` apply to search as well as a single evaluation.
+Output under the usual report root (`index.html`, `search.csv`, `search_detail.csv`, `search.md`). `search.csv` is one row per trial (best first); `search_detail.csv` is one row per trial × dataset. Both include `target_sampling_rate`, `neutral_ratio`, and `max_weight`; Markdown/HTML show the rate as `rate`. Evaluation summaries (`summary.csv` / `summary.md` / `index.html`) record the same hyperparameters plus `batch_mode`, `e`, `weighted_sampling`, `weighted_observe`, and `reverse_warmup`. `--batch-mode` / `--chunk-size` / `--e` / `--reverse-warmup` apply to search as well as a single evaluation.
 
 Grid:
 

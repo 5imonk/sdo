@@ -58,6 +58,7 @@ pub struct SearchMeta {
     pub e: usize,
     pub weighted_sampling: bool,
     pub weighted_observe: bool,
+    pub reverse_warmup: bool,
     /// Display path for `--data-dir` in generated run commands.
     pub data_dir: String,
     /// Display path for `--out-dir` in generated run commands.
@@ -202,13 +203,14 @@ pub fn write_summaries(
     e: usize,
     weighted_sampling: bool,
     weighted_observe: bool,
+    reverse_warmup: bool,
 ) -> Result<()> {
     let mut csv = String::from(
-        "file,n_rows,n_features,n_eval,n_noise_true,n_unassigned,n_true_clusters,n_pred_clusters,ari,nmi,purity,window_ari,window_nmi,window_purity,k,x,t,chi,zeta,rho,target_sampling_rate,neutral_ratio,max_weight,batch_mode,chunk_size,e,weighted_sampling,weighted_observe\n",
+        "file,n_rows,n_features,n_eval,n_noise_true,n_unassigned,n_true_clusters,n_pred_clusters,ari,nmi,purity,window_ari,window_nmi,window_purity,k,x,t,chi,zeta,rho,target_sampling_rate,neutral_ratio,max_weight,batch_mode,chunk_size,e,weighted_sampling,weighted_observe,reverse_warmup\n",
     );
     let mut md = String::from("# SDOstream-clust evaluation\n\n");
     md.push_str(&format!(
-        "Window size: `{window}` · batch-mode: `{}` · chunk-size: `{chunk_size}` · e: `{e}` · weighted_sampling: `{weighted_sampling}` · weighted_observe: `{weighted_observe}`\n\n",
+        "Window size: `{window}` · batch-mode: `{}` · chunk-size: `{chunk_size}` · e: `{e}` · weighted_sampling: `{weighted_sampling}` · weighted_observe: `{weighted_observe}` · reverse_warmup: `{reverse_warmup}`\n\n",
         batch_mode
     ));
     md.push_str(&format!("{hp}\n\n"));
@@ -230,7 +232,7 @@ h2 { margin-top: 2rem; }
 "#,
     );
     html.push_str(&format!(
-        "<p>Window size: <code>{window}</code> · batch-mode: <code>{}</code> · chunk-size: <code>{chunk_size}</code> · e: <code>{e}</code> · weighted_sampling: <code>{weighted_sampling}</code> · weighted_observe: <code>{weighted_observe}</code></p>",
+        "<p>Window size: <code>{window}</code> · batch-mode: <code>{}</code> · chunk-size: <code>{chunk_size}</code> · e: <code>{e}</code> · weighted_sampling: <code>{weighted_sampling}</code> · weighted_observe: <code>{weighted_observe}</code> · reverse_warmup: <code>{reverse_warmup}</code></p>",
         escape(batch_mode)
     ));
     html.push_str(&format!("<p><code>{}</code></p>", escape(&hp.to_string())));
@@ -239,7 +241,7 @@ h2 { margin-top: 2rem; }
     for r in results {
         let ev = &r.eval;
         csv.push_str(&format!(
-            "{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{}\n",
+            "{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{}\n",
             ev.rel_path,
             ev.n_rows,
             ev.n_features,
@@ -260,6 +262,7 @@ h2 { margin-top: 2rem; }
             e,
             weighted_sampling,
             weighted_observe,
+            reverse_warmup,
         ));
         md.push_str(&format!(
             "| {} | {} | {} | {} | {} | {} |\n",
@@ -371,6 +374,9 @@ fn trial_run_command(meta: &SearchMeta, hp: &HParams) -> String {
     if meta.e != 3 {
         cmd.push_str(&format!(" --e {}", meta.e));
     }
+    if meta.reverse_warmup {
+        cmd.push_str(" --reverse-warmup");
+    }
     cmd.push_str(&format!(
         " --k {} --x {} --t {} --chi {} --zeta {} --rho {} --target-sampling-rate {} --neutral-ratio {} --max-weight {}",
         hp.k,
@@ -397,7 +403,7 @@ pub fn write_search_reports(
     );
     let mut md = String::from("# SDOstream-clust hyperparameter search\n\n");
     md.push_str(&format!(
-        "Mode: `{}` · metric: `{}` · trials: `{}` · search-seed: `{}` · window: `{}` · batch-mode: `{}` · chunk-size: `{}` · e: `{}` · weighted_sampling: `{}` · weighted_observe: `{}`\n\n",
+        "Mode: `{}` · metric: `{}` · trials: `{}` · search-seed: `{}` · window: `{}` · batch-mode: `{}` · chunk-size: `{}` · e: `{}` · weighted_sampling: `{}` · weighted_observe: `{}` · reverse_warmup: `{}`\n\n",
         meta.mode.as_str(),
         meta.metric.as_str(),
         meta.n_trials,
@@ -408,6 +414,7 @@ pub fn write_search_reports(
         meta.e,
         meta.weighted_sampling,
         meta.weighted_observe,
+        meta.reverse_warmup,
     ));
     md.push_str("| trial | k | x | t | chi | zeta | rho | rate | neutral | max_w | mean ARI | mean NMI | mean purity |\n");
     md.push_str("|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|\n");
@@ -425,7 +432,7 @@ th { background: #f4f4f4; }
 "#,
     );
     html.push_str(&format!(
-        "<p>Mode: <code>{}</code> · metric: <code>{}</code> · trials: <code>{}</code> · search-seed: <code>{}</code> · window: <code>{}</code> · batch-mode: <code>{}</code> · chunk-size: <code>{}</code> · e: <code>{}</code> · weighted_sampling: <code>{}</code> · weighted_observe: <code>{}</code></p>",
+        "<p>Mode: <code>{}</code> · metric: <code>{}</code> · trials: <code>{}</code> · search-seed: <code>{}</code> · window: <code>{}</code> · batch-mode: <code>{}</code> · chunk-size: <code>{}</code> · e: <code>{}</code> · weighted_sampling: <code>{}</code> · weighted_observe: <code>{}</code> · reverse_warmup: <code>{}</code></p>",
         meta.mode.as_str(),
         meta.metric.as_str(),
         meta.n_trials,
@@ -436,6 +443,7 @@ th { background: #f4f4f4; }
         meta.e,
         meta.weighted_sampling,
         meta.weighted_observe,
+        meta.reverse_warmup,
     ));
     html.push_str("<p><a href=\"search.csv\">search.csv</a> · <a href=\"search_detail.csv\">search_detail.csv</a></p>");
     html.push_str("<table><thead><tr><th>trial</th><th>k</th><th>x</th><th>t</th><th>chi</th><th>zeta</th><th>rho</th><th>rate</th><th>neutral</th><th>max_w</th><th>mean ARI</th><th>mean NMI</th><th>mean purity</th></tr></thead><tbody>");
