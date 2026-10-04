@@ -98,6 +98,44 @@
       ],
       "cwd": "${workspaceFolder}",
       "sourceLanguages": ["rust"]
+    },
+    {
+      "type": "lldb",
+      "request": "launch",
+      "name": "Debug: small TPE search (one file)",
+      "cargo": {
+        "args": ["build", "--bin=sdostream-clust-eval"],
+        "filter": {
+          "name": "sdostream-clust-eval",
+          "kind": "bin"
+        }
+      },
+      "args": [
+        "--data-dir",
+        "../data",
+        "--out-dir",
+        "out",
+        "--file",
+        "example/concept_drift.arff",
+        "--search",
+        "tpe",
+        "--n-trials",
+        "5",
+        "--search-seed",
+        "1",
+        "--k",
+        "50:100",
+        "--x",
+        "3:8",
+        "--t",
+        "100:250",
+        "--chi",
+        "0.1:0.2",
+        "--zeta",
+        "0.3:0.7"
+      ],
+      "cwd": "${workspaceFolder}",
+      "sourceLanguages": ["rust"]
     }
   ]
 }

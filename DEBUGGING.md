@@ -31,6 +31,7 @@ Debug-Läufe sind deutlich langsamer — für Breakpoints daher möglichst **ein
 | **Debug: one file (concept_drift)** | Einzelne ARFF, schnell genug fürs Steppen |
 | **Debug: glob family (sequential_clean)** | Eine Familie — länger, gut für Batch-/Report-Pfade |
 | **Debug: small grid search (one file)** | Kleiner `--search grid` über `concept_drift` |
+| **Debug: small TPE search (one file)** | Kleiner `--search tpe` über `concept_drift` |
 
 Args in `.vscode/launch.json` anpassen (`--file`, `--k`, …). `cwd` ist der Repo-Root; `--data-dir ../data` und `--out-dir out` entsprechen dem üblichen Setup.
 
@@ -113,7 +114,8 @@ Kein Breakpoint-Setup, aber bei Streams/Grids oft schon genug. Ausgabe erscheint
 ## Tipps für dieses Repo
 
 - **Kleine Inputs:** `--file …` statt `--glob …` und statt `./scripts/run_synthetic.sh`
-- **Search debuggen:** kleine Listen (`--k 50,100`), nicht den großen Random-Search
+- **Search debuggen:** kleine Listen (`--k 50,100`) oder wenige TPE-Trials (`--search tpe --n-trials 5`), nicht den großen Random-/TPE-Search
+- **TPE-Pfad:** Ask/Tell liegt in `src/tpe_search.rs`; Breakpoints dort + in `eval_trial_across_files` / `run_search`
 - **Library:** mit lokalem `path = "../sdo/crates/sdostream-clust"` in die Clustering-Logik steppen; bei Git-Dependency ggf. nur Source-Map / checkout lokal spiegeln
 - **Viz/Search:** `--no-viz` oder `--search` ändern, was geschrieben wird — Breakpoints in `report.rs` / `scatter.rs` nur treffen, wenn der Pfad auch ausgeführt wird
 - **Geschwindigkeit vs. Sichtbarkeit:** einmal mit Debug-Build steppen, danach wieder `--release` für volle Läufe
