@@ -4,8 +4,6 @@
 
 Diese Tests prüfen die **öffentliche Batch-API** von `sdo` End-to-End: `fit`, `score_samples`, `SdoConfig` und `SdoModel`. Sie ergänzen die **Unit-Tests** in `src/` (z. B. in `train.rs`, `search.rs`), die einzelne Module isoliert testen.
 
-Integrationstests sind kein Ersatz für `pytest` unter [`tests/`](../../tests/) (Python-Bindings), decken aber die reine Rust-Bibliothek ohne PyO3 ab.
-
 ## Inhalt (`integration.rs`)
 
 | Test | Beschreibung |

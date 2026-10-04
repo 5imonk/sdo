@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/sdo", "crates/sdostream", "crates/sdostream-clust", "crates/sdo-python"]
+members = ["crates/sdo", "crates/sdostream", "crates/sdostream-clust"]
 
 [workspace.package]
 version = "0.1.0"

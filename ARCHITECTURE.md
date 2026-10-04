@@ -8,9 +8,7 @@ Dieses Dokument beschreibt die Struktur der Rust-Crates `sdo` (Batch), `sdostrea
 sdo/                          # Workspace
 ├── crates/sdo/               # Batch-SDO + gemeinsames SdoModel
 ├── crates/sdostream/         # Streaming (hängt von sdo ab)
-├── crates/sdostream-clust/   # Streaming-Clustering (hängt von sdostream ab)
-├── crates/sdo-python/        # PyO3-Bindings (_sdo_native)
-└── python/sdo/               # Python-Paket-Wrapper
+└── crates/sdostream-clust/   # Streaming-Clustering (hängt von sdostream ab)
 ```
 
 
@@ -19,7 +17,6 @@ sdo/                          # Workspace
 | `sdo`              | Eager Learning: einmal `fit`, dann `score_samples` gegen kompaktes Observer-Modell (M-Tree) |
 | `sdostream`        | Online-Variante: fest `k` Observer, Replace des schlechtesten, exponentielles Fading        |
 | `sdostream-clust`  | SDOclust: Distanz-Cutoffs, DFS-Komponenten, semantische Labels auf dem Stream-Modell         |
-| `sdo-python`       | `SDO` / `SDOstream` für Python (gleiche Semantik; kein Clust-Binding)                       |
 
 
 `sdostream` nutzt `SdoModel` / `SdoConfig` aus `sdo` und erweitert sie um Zeit, Age und Sampling. `sdostream-clust` hält pro Observer eine **Nearest-Liste** (aktiv und idle) und mischt lokale/globale Cutoffs.
@@ -34,7 +31,6 @@ sdo/                          # Workspace
 ┌─────────────────────────────────────────────────────────┐
 │  API          SdoStream / SdoStreamClust /              │
 │               fit+score_samples (sdo)                   │
-│               (+ Python: SDO, SDOstream)                │
 ├─────────────────────────────────────────────────────────┤
 │  Orchestrierung   learn, pipeline, StreamSession        │
 ├─────────────────────────────────────────────────────────┤

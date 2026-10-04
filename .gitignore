@@ -1,12 +1,4 @@
 /target/
-**/__pycache__/
-*.pyc
-.pytest_cache/
-*.so
-*.pyd
-dist/
-*.egg-info/
-.mypy_cache/
 crates/sdostream/benches/phase_profile_*.txt
 crates/sdostream/benches/flamegraph_*.svg
 crates/sdostream/benches/learn_chunk_tree_results.tsv
@@ -30,11 +22,3 @@ flamegraph.svg
 
 # Eval results
 eval/**
-
-# Python virtual environments
-.venv/
-.venv/**
-venv/
-venv/**
-env/
-env/**
