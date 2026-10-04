@@ -1,6 +1,6 @@
 use rand_chacha::rand_core::SeedableRng;
 use rand_chacha::ChaCha8Rng;
-use sdostream::{batch_age, InitialCounts, InitialModelSpec, InitialPoints, StreamBatchMode};
+use sdostream::{InitialCounts, InitialModelSpec, InitialPoints, StreamBatchMode};
 
 use sdostream_clust::{
     process_point, SdoStreamClust, SdoStreamClustConfig, StreamSession, UNASSIGNED_LABEL,
@@ -125,21 +125,20 @@ fn point_near_blob_gets_blob_label() {
 }
 
 #[test]
-fn learn_records_ipw_prior_predictions() {
+fn learn_with_complementarity_keeps_density_cutoffs() {
     let mut clust = SdoStreamClust::new(two_blob_config()).unwrap();
     clust.model_mut().fit(0.0, &[]);
-    assert_eq!(clust.model().ipw_prediction_total(), 0.0);
-
     let data = vec![0.05, 0.15, 10.05, 10.15];
     let times = [0.0, 1.0, 2.0, 3.0];
     let _ = clust.learn(&data, 4, Some(&times)).unwrap();
-    let expected = batch_age(clust.model().stream().fading(), &times, 3.0);
-    let total = clust.model().ipw_prediction_total();
-    assert!(
-        (total - expected).abs() < 1e-9,
-        "faded active-label prediction mass {total} vs {expected}"
-    );
-    assert!(clust.model().ipw_y() >= 2);
+    let mut saw = false;
+    for obs in clust.model().stream().observer_indices() {
+        if let Some(c) = clust.model().model_density(obs) {
+            assert!(c.is_finite() && c > 0.0, "model_density={c}");
+            saw = true;
+        }
+    }
+    assert!(saw, "expected model_density after complementarity learn");
 }
 
 #[test]
@@ -147,6 +146,43 @@ fn learn_without_importance_weights_skips_ipw_tracking() {
     let mut clust = SdoStreamClust::new(two_blob_config().with_importance_weighted(false)).unwrap();
     let data = vec![0.05, 0.15, 10.05, 10.15];
     let times = [0.0, 1.0, 2.0, 3.0];
-    let _ = clust.learn(&data, 4, Some(&times)).unwrap();
-    assert_eq!(clust.model().ipw_prediction_total(), 0.0);
+    let outs = clust.learn(&data, 4, Some(&times)).unwrap();
+    assert_eq!(outs.len(), 4);
+    for out in outs {
+        assert!(out.score.is_finite());
+        assert!(out.label >= 1 || out.label == UNASSIGNED_LABEL);
+    }
+}
+
+#[test]
+fn complementarity_point_weight_prefers_gap_over_blob() {
+    let mut clust = SdoStreamClust::new(two_blob_config()).unwrap();
+    clust.model_mut().fit(0.0, &[]);
+    let near = clust
+        .model()
+        .point_complementarity_weights(&[&[0.05]], 1.0, 2.0)[0];
+    let gap = clust
+        .model()
+        .point_complementarity_weights(&[&[5.0]], 1.0, 2.0)[0];
+    assert!(near < gap, "near={near} gap={gap}");
+}
+
+#[test]
+fn invalid_complementarity_params_rejected() {
+    let err = two_blob_config()
+        .with_neutral_ratio(0.0)
+        .validate()
+        .unwrap_err();
+    assert!(matches!(
+        err,
+        sdostream_clust::SdoStreamClustError::InvalidNeutralRatio { .. }
+    ));
+    let err = two_blob_config()
+        .with_max_weight(1.0)
+        .validate()
+        .unwrap_err();
+    assert!(matches!(
+        err,
+        sdostream_clust::SdoStreamClustError::InvalidMaxWeight { .. }
+    ));
 }

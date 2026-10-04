@@ -41,33 +41,33 @@ fn final_cutoff_matches_zeta_mix() {
     let actives = active_sorted(&mut clust);
     assert!(!actives.is_empty());
     let obs = actives[0];
-    let local = clust.local_cutoff(obs).expect("active local");
+    let graph = clust.graph_cutoff(obs).expect("active graph");
     let global = clust.global_cutoff();
     let final_c = clust.final_cutoff(obs).expect("active final");
-    let expected = 0.6 * local + 0.4 * global;
+    let expected = 0.6 * graph + 0.4 * global;
     assert_abs_diff_eq!(final_c, expected, epsilon = 1e-12);
 }
 
 #[test]
-fn global_is_median_of_active_locals() {
+fn global_is_median_of_active_graph_cutoffs() {
     let mut clust = SdoStreamClust::new(config()).unwrap();
     let actives = active_sorted(&mut clust);
-    let mut locals: Vec<f64> = actives
+    let mut graphs: Vec<f64> = actives
         .iter()
-        .map(|&obs| clust.local_cutoff(obs).expect("active"))
+        .map(|&obs| clust.graph_cutoff(obs).expect("active"))
         .collect();
-    locals.sort_by(|a, b| a.partial_cmp(b).unwrap());
-    let n = locals.len();
+    graphs.sort_by(|a, b| a.partial_cmp(b).unwrap());
+    let n = graphs.len();
     let expected = if n % 2 == 1 {
-        locals[n / 2]
+        graphs[n / 2]
     } else {
-        (locals[n / 2 - 1] + locals[n / 2]) / 2.0
+        (graphs[n / 2 - 1] + graphs[n / 2]) / 2.0
     };
     assert_abs_diff_eq!(clust.global_cutoff(), expected, epsilon = 1e-12);
 }
 
 #[test]
-fn idle_observer_has_no_local_cutoff() {
+fn idle_observer_has_no_graph_cutoff() {
     let mut clust = SdoStreamClust::new(config()).unwrap();
     let t0 = clust.config().stream().initial.t0;
     clust.model_mut().fit(t0, &[]);
@@ -78,20 +78,22 @@ fn idle_observer_has_no_local_cutoff() {
         .into_iter()
         .find(|&obs| !clust.model().stream().is_active(obs))
         .expect("idle observer");
-    assert!(clust.local_cutoff(idle).is_none());
+    assert!(clust.graph_cutoff(idle).is_none());
     assert!(clust.final_cutoff(idle).is_none());
     assert!(clust.cluster_of(idle).is_none());
+    // Idle still has a model-density scale from nearest (active + idle).
+    assert!(clust.model().model_density(idle).is_some());
 }
 
 #[test]
-fn local_cutoff_is_stable_after_fit() {
+fn graph_cutoff_is_stable_after_fit() {
     let mut clust = SdoStreamClust::new(config()).unwrap();
     let actives = active_sorted(&mut clust);
     let obs = actives[0];
     let epoch0 = clust.model().stream().active_epoch();
-    let a = clust.local_cutoff(obs).unwrap();
+    let a = clust.graph_cutoff(obs).unwrap();
     let epoch1 = clust.model().stream().active_epoch();
-    let b = clust.local_cutoff(obs).unwrap();
+    let b = clust.graph_cutoff(obs).unwrap();
     assert_eq!(epoch0, epoch1);
     assert_abs_diff_eq!(a, b, epsilon = 1e-12);
 }
@@ -101,7 +103,7 @@ fn set_count_dirties_cutoffs_via_epoch() {
     let mut clust = SdoStreamClust::new(config()).unwrap();
     let actives = active_sorted(&mut clust);
     let obs = actives[0];
-    let before = clust.local_cutoff(obs).unwrap();
+    let before = clust.graph_cutoff(obs).unwrap();
     let epoch_before = clust.model().stream().active_epoch();
 
     // Promote an idle observer so the active set / threshold changes.
@@ -117,7 +119,7 @@ fn set_count_dirties_cutoffs_via_epoch() {
     assert!(epoch_after > epoch_before);
 
     // Recompute after dirty — may or may not equal previous, but must succeed and use new epoch.
-    let after = clust.local_cutoff(obs);
+    let after = clust.graph_cutoff(obs);
     assert!(after.is_some() || !clust.model().stream().is_active(obs));
     let _ = before;
 }

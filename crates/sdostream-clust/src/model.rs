@@ -1,12 +1,12 @@
-use std::collections::HashSet;
+use std::collections::HashMap;
 
 use rand_chacha::ChaCha8Rng;
 use sdostream::{batch_age, ObserverIndex, SdoStreamModel};
 
+use crate::complementarity::{complementarity_weight, ComplementarityParams, NEUTRAL_WEIGHT};
 use crate::config::SdoStreamClustConfig;
 use crate::cutoff::CutoffCache;
 use crate::error::Result;
-use crate::ipw::IpwState;
 use crate::label::ClusterLabelState;
 
 /// Clustering stream model: [`SdoStreamModel`] plus cutoffs, DFS components, and labels.
@@ -14,7 +14,6 @@ pub struct SdoStreamClustModel {
     pub(crate) stream: SdoStreamModel,
     cutoffs: CutoffCache,
     labels: ClusterLabelState,
-    ipw: IpwState,
     chi: usize,
     zeta: f64,
     nearest_radius_safeguard: f64,
@@ -29,7 +28,6 @@ impl SdoStreamClustModel {
             stream,
             cutoffs: CutoffCache::new(),
             labels: ClusterLabelState::new(),
-            ipw: IpwState::new(),
             chi: config.chi,
             zeta: config.zeta,
             nearest_radius_safeguard: config.nearest_radius_safeguard,
@@ -56,9 +54,11 @@ impl SdoStreamClustModel {
     /// Warm active cutoff, DFS components, assign semantic labels, update L_ω with batch age.
     pub fn fit(&mut self, now: f64, timestamps: &[f64]) {
         self.stream.fit(now);
+        let x = self.stream.x();
         self.cutoffs.refresh_clusters(
             &mut self.stream,
             self.chi,
+            x,
             self.zeta,
             self.nearest_radius_safeguard,
             self.nearest_chi_safeguard,
@@ -70,7 +70,8 @@ impl SdoStreamClustModel {
         } else {
             batch_age(self.stream.fading(), timestamps, now)
         };
-        let live: HashSet<ObserverIndex> = self.stream.observer_indices().into_iter().collect();
+        let live: std::collections::HashSet<ObserverIndex> =
+            self.stream.observer_indices().into_iter().collect();
         self.labels.assign_and_update(
             self.cutoffs.clusters(),
             &live,
@@ -80,12 +81,27 @@ impl SdoStreamClustModel {
         );
     }
 
-    /// Local cutoff for an active observer (`None` if idle / missing).
-    pub fn local_cutoff(&mut self, obs: ObserverIndex, now: f64) -> Option<f64> {
-        self.cutoffs.local_cutoff(
+    /// Repair density-neighbor lists after sample/replace (active + idle) for complementarity.
+    pub fn refresh_density_neighbors(&mut self, now: f64) {
+        let x = self.stream.x();
+        self.cutoffs.refresh_density_neighbors(
+            &mut self.stream,
+            self.chi,
+            x,
+            self.nearest_radius_safeguard,
+            self.nearest_chi_safeguard,
+            now,
+        );
+    }
+
+    /// Graph cutoff for an active observer (`None` if idle / missing).
+    pub fn graph_cutoff(&mut self, obs: ObserverIndex, now: f64) -> Option<f64> {
+        let x = self.stream.x();
+        self.cutoffs.graph_cutoff(
             &mut self.stream,
             obs,
             self.chi,
+            x,
             self.zeta,
             self.nearest_radius_safeguard,
             self.nearest_chi_safeguard,
@@ -93,11 +109,13 @@ impl SdoStreamClustModel {
         )
     }
 
-    /// Lagged global cutoff (median of locals from the last cluster refresh).
+    /// Lagged global cutoff (median of graph cutoffs from the last cluster refresh).
     pub fn global_cutoff(&mut self, now: f64) -> f64 {
+        let x = self.stream.x();
         self.cutoffs.global_cutoff(
             &mut self.stream,
             self.chi,
+            x,
             self.zeta,
             self.nearest_radius_safeguard,
             self.nearest_chi_safeguard,
@@ -105,12 +123,14 @@ impl SdoStreamClustModel {
         )
     }
 
-    /// Weighted cutoff: `ζ · local + (1 − ζ) · global`.
+    /// Weighted cutoff: `ζ · graph_cutoff + (1 − ζ) · global`.
     pub fn final_cutoff(&mut self, obs: ObserverIndex, now: f64) -> Option<f64> {
+        let x = self.stream.x();
         self.cutoffs.final_cutoff(
             &mut self.stream,
             obs,
             self.chi,
+            x,
             self.zeta,
             self.nearest_radius_safeguard,
             self.nearest_chi_safeguard,
@@ -168,22 +188,74 @@ impl SdoStreamClustModel {
         out
     }
 
-    /// Number of distinct hard observer labels (active + idle) for IPW `y`.
-    pub fn ipw_y(&self) -> usize {
-        IpwState::y(&self.labels, self.stream.observer_indices())
+    /// Sampling weights `w(p)` from current density cutoffs (active + idle kNN).
+    pub fn point_complementarity_weights(
+        &self,
+        points: &[&[f64]],
+        neutral_ratio: f64,
+        max_weight: f64,
+    ) -> Vec<f64> {
+        let x = self.stream.x();
+        let params = ComplementarityParams::new(neutral_ratio, max_weight);
+        points
+            .iter()
+            .map(|point| {
+                let neighbors = self.stream.knn(point, x);
+                complementarity_weight(
+                    &neighbors,
+                    |obs| self.cutoffs.model_density(obs),
+                    params,
+                )
+            })
+            .collect()
     }
 
-    fn ipw_active_labels(&self) -> HashSet<i64> {
-        IpwState::active_labels(
-            &self.labels,
-            self.stream.observer_indices(),
-            |obs| self.stream.is_active(obs),
+    /// Observe/hit weight `w(o)` for one observer from cached density neighbors.
+    pub fn observer_complementarity_weight(
+        &self,
+        obs: ObserverIndex,
+        neutral_ratio: f64,
+        max_weight: f64,
+    ) -> f64 {
+        let x = self.stream.x();
+        let Some(neighbors) = self.cutoffs.nearest_x(obs, x) else {
+            return NEUTRAL_WEIGHT;
+        };
+        complementarity_weight(
+            neighbors,
+            |other| self.cutoffs.model_density(other),
+            ComplementarityParams::new(neutral_ratio, max_weight),
         )
     }
 
-    /// Faded a-priori prediction mass over labels held by active observers.
-    pub fn ipw_prediction_total(&self) -> f64 {
-        self.ipw.total_predictions(&self.ipw_active_labels())
+    /// Precompute `w(o)` for every live observer.
+    pub fn observer_complementarity_weights(
+        &self,
+        neutral_ratio: f64,
+        max_weight: f64,
+    ) -> HashMap<ObserverIndex, f64> {
+        let x = self.stream.x();
+        let params = ComplementarityParams::new(neutral_ratio, max_weight);
+        self.stream
+            .observer_indices()
+            .into_iter()
+            .map(|obs| {
+                let w = match self.cutoffs.nearest_x(obs, x) {
+                    Some(neighbors) => complementarity_weight(
+                        neighbors,
+                        |other| self.cutoffs.model_density(other),
+                        params,
+                    ),
+                    None => NEUTRAL_WEIGHT,
+                };
+                (obs, w)
+            })
+            .collect()
+    }
+
+    /// Model-density cutoff (x-th other live observer) from the last refresh / fit.
+    pub fn model_density(&self, obs: ObserverIndex) -> Option<f64> {
+        self.cutoffs.model_density(obs)
     }
 
     /// A-priori point label from repaired `nearest` (same soft L_ω aggregation as
@@ -196,43 +268,6 @@ impl SdoStreamClustModel {
         let x = self.stream.x();
         self.labels
             .label_from_nearest(nearest, |obs| self.stream.is_active(obs), x, skip)
-    }
-
-    /// IPW weight for an a-priori label given current `y` and prediction frequencies.
-    ///
-    /// Uses faded counts **before** recording this prediction. Cold / unassigned /
-    /// label not on any active observer → `1.0`.
-    pub fn ipw_weight(&self, prior_label: i64, y: usize) -> f64 {
-        self.ipw
-            .weight(prior_label, y, &self.ipw_active_labels())
-    }
-
-    /// Fade prediction counts to `now` then record an a-priori prediction.
-    pub fn record_prior_prediction(&mut self, prior_label: i64, now: f64) {
-        self.ipw.fade_to(self.stream.fading(), now);
-        self.ipw.record_prediction(prior_label);
-    }
-
-    /// Per-row a-priori labels and IPW weights (records each prediction into IPW state).
-    pub fn prior_labels_and_weights(
-        &mut self,
-        nearest: &[Vec<(ObserverIndex, f64)>],
-        timestamps: &[f64],
-    ) -> (Vec<i64>, Vec<f64>) {
-        assert_eq!(nearest.len(), timestamps.len());
-        let y = self.ipw_y();
-        let fading = self.stream.fading();
-        let mut priors = Vec::with_capacity(nearest.len());
-        let mut weights = Vec::with_capacity(nearest.len());
-        for (nearest_row, &now) in nearest.iter().zip(timestamps.iter()) {
-            self.ipw.fade_to(fading, now);
-            let prior = self.prior_label_from_nearest(nearest_row, None);
-            let w = self.ipw_weight(prior, y);
-            self.ipw.record_prediction(prior);
-            priors.push(prior);
-            weights.push(w);
-        }
-        (priors, weights)
     }
 
     /// Label a point from repaired `nearest` (up to `x` actives); fallback kNN if short.
@@ -271,9 +306,7 @@ mod tests {
     use super::*;
     use approx::assert_abs_diff_eq;
     use rand_chacha::rand_core::SeedableRng;
-    use sdostream::{batch_age, InitialCounts, InitialModelSpec, InitialPoints};
-
-    use crate::batch::UNASSIGNED_LABEL;
+    use sdostream::{InitialCounts, InitialModelSpec, InitialPoints};
 
     fn two_blob() -> SdoStreamClustModel {
         let initial = InitialModelSpec {
@@ -319,11 +352,44 @@ mod tests {
     }
 
     #[test]
-    fn ipw_y_counts_distinct_hard_labels() {
+    fn point_near_blob_has_lower_complementarity_than_gap() {
         let mut model = two_blob();
         model.fit(0.0, &[]);
-        assert_eq!(model.ipw_y(), model.cluster_labels().len());
-        assert!(model.ipw_y() >= 1);
+        let near = model.point_complementarity_weights(&[&[0.05]], 1.0, 2.0)[0];
+        let gap = model.point_complementarity_weights(&[&[5.0]], 1.0, 2.0)[0];
+        assert!(near < gap, "near={near} gap={gap}");
+        assert!(near > 0.0 && near < 2.0);
+        assert!(gap > 0.0 && gap < 2.0);
+    }
+
+    #[test]
+    fn observer_in_dense_blob_has_lower_weight_than_isolated() {
+        // Five observers packed near 0, one isolated at 100.
+        let initial = InitialModelSpec {
+            points: InitialPoints::Given(vec![0.0, 0.01, 0.02, 0.03, 0.04, 100.0]),
+            t0: 0.0,
+            counts: InitialCounts::Given(vec![6.0, 5.0, 4.0, 3.0, 2.0, 1.0]),
+        };
+        let config = SdoStreamClustConfig::new(6, 2, 0.0, 0, 10.0, 1, 2, 0.0).with_initial(initial);
+        let mut rng = ChaCha8Rng::seed_from_u64(0);
+        let mut model = SdoStreamClustModel::from_initial(&config, &mut rng).unwrap();
+        model.fit(0.0, &[]);
+        model.refresh_density_neighbors(0.0);
+
+        let mut packed = None;
+        let mut isolated = None;
+        for obs in model.stream.observer_indices() {
+            let x = model.stream.coords(obs).unwrap()[0];
+            let w = model.observer_complementarity_weight(obs, 1.0, 2.0);
+            if x > 50.0 {
+                isolated = Some(w);
+            } else if packed.is_none() {
+                packed = Some(w);
+            }
+        }
+        let packed = packed.expect("packed observer");
+        let isolated = isolated.expect("isolated observer");
+        assert!(packed < isolated, "packed={packed} isolated={isolated}");
     }
 
     #[test]
@@ -338,36 +404,9 @@ mod tests {
     }
 
     #[test]
-    fn prior_and_weight_cold_then_records() {
-        let mut model = two_blob();
-        model.stream.fit(0.0);
-        // No usable neighbors → prior unassigned, w=1; unassigned not recorded
-        let nearest = vec![Vec::new()];
-        let (priors, weights) = model.prior_labels_and_weights(&nearest, &[0.0]);
-        assert_eq!(priors, vec![UNASSIGNED_LABEL]);
-        assert!((weights[0] - 1.0).abs() < 1e-12);
-        assert_eq!(model.ipw_prediction_total(), 0.0);
-    }
-
-    #[test]
-    fn prior_after_fit_records_and_weights() {
-        let mut model = two_blob();
-        model.fit(0.0, &[]);
-        let y = model.ipw_y();
-        assert!(y >= 1);
-
-        // Build nearest from first cluster's observers (all same hard label).
-        let obs = model.clusters()[0][0];
-        let nearest = vec![vec![(obs, 0.0)]];
-        let (priors, weights) = model.prior_labels_and_weights(&nearest, &[0.0]);
-        assert_ne!(priors[0], UNASSIGNED_LABEL);
-        // First prediction for this label: no history → w=1, then recorded
-        assert!((weights[0] - 1.0).abs() < 1e-12);
-        assert!((model.ipw_prediction_total() - 1.0).abs() < 1e-12);
-
-        // Second prediction same label with y labels → p=1 → w=1/y
-        let (priors2, weights2) = model.prior_labels_and_weights(&nearest, &[0.0]);
-        assert_eq!(priors2[0], priors[0]);
-        assert!((weights2[0] - 1.0 / y as f64).abs() < 1e-12);
+    fn cold_point_weights_are_neutral_without_cutoffs() {
+        let model = two_blob();
+        let w = model.point_complementarity_weights(&[&[0.0]], 1.0, 2.0);
+        assert!((w[0] - NEUTRAL_WEIGHT).abs() < 1e-12);
     }
 }

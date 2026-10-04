@@ -9,7 +9,7 @@
 //!   `m` actives, otherwise filtered live kNN (`knn_active(m)`).
 //! - Phase 6: `update_age` updates theoretical `age` for all observers.
 
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 use std::time::{Duration, Instant};
 
 use rand_chacha::ChaCha8Rng;
@@ -196,7 +196,8 @@ pub fn update(
 
 /// Observe each row with the nearest neighbors.
 ///
-/// When `weights` is `Some`, each row adds that hit weight to up to `x` neighbors; otherwise `+1`.
+/// When `observer_weights` is `Some`, each hit observer `o` gets
+/// `observer_weights[o]` (missing → `1.0`); otherwise every hit is `+1`.
 #[doc(hidden)]
 pub fn observe(
     model: &mut SdoStreamModel,
@@ -204,20 +205,18 @@ pub fn observe(
     points: &[&[f64]],
     timestamps: &[f64],
     fit_only: bool,
-    weights: Option<&[f64]>,
+    observer_weights: Option<&HashMap<ObserverIndex, f64>>,
     timings: &mut Option<&mut PhaseTimings>,
 ) {
-    if let Some(w) = weights {
-        assert_eq!(w.len(), points.len(), "weights length must match batch size");
-    }
     timed(timings, TimingBucket::Fit, || {
-        for (i, (nearest_row, (&point, &now))) in nearest
-            .iter()
-            .zip(points.iter().zip(timestamps.iter()))
-            .enumerate()
+        for (nearest_row, (&point, &now)) in nearest.iter().zip(points.iter().zip(timestamps.iter()))
         {
-            let weight = weights.map(|w| w[i]).unwrap_or(1.0);
-            model.observe(nearest_row, point, now, fit_only, weight);
+            match observer_weights {
+                Some(weights) => model.observe_with(nearest_row, point, now, fit_only, |obs| {
+                    weights.get(&obs).copied().unwrap_or(1.0)
+                }),
+                None => model.observe(nearest_row, point, now, fit_only, 1.0),
+            }
         }
     });
 }

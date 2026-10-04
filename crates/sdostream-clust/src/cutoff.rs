@@ -5,7 +5,10 @@ use sdostream::SdoStreamModel;
 
 #[derive(Debug, Clone)]
 struct ObserverCutoff {
-    local: f64,
+    /// χ-th active-neighbor distance (clustering / DFS graph).
+    graph_cutoff: f64,
+    /// Distance to the x-th other observer (active + idle); model-density scale.
+    model_density: f64,
     /// Distance-ascending neighbors (active and idle); not truncated.
     nearest: Vec<(ObserverIndex, f64)>,
 }
@@ -13,7 +16,7 @@ struct ObserverCutoff {
 /// Fraction of `radius_safeguard` used as the coverage/DFS-growth trigger.
 const COVERAGE_TRIGGER_FRAC: f64 = 0.25;
 
-/// Per-observer nearest/local cutoffs, lagged global median, and DFS components.
+/// Per-observer nearest / graph / density cutoffs, lagged global median, and DFS components.
 #[derive(Debug, Clone)]
 pub(crate) struct CutoffCache {
     per_obs: HashMap<ObserverIndex, ObserverCutoff>,
@@ -49,6 +52,7 @@ impl CutoffCache {
         &mut self,
         model: &mut SdoStreamModel,
         chi: usize,
+        x: usize,
         zeta: f64,
         radius_safeguard: f64,
         chi_safeguard: usize,
@@ -58,14 +62,15 @@ impl CutoffCache {
         if model.active_epoch() == self.seen_epoch && !self.per_obs.is_empty() {
             return;
         }
-        self.refresh_clusters(model, chi, zeta, radius_safeguard, chi_safeguard, now);
+        self.refresh_clusters(model, chi, x, zeta, radius_safeguard, chi_safeguard, now);
     }
 
-    /// Repair nearest lists, refresh locals/global, then run DFS clusters.
+    /// Repair nearest lists, refresh graph/density cutoffs and global, then run DFS clusters.
     pub(crate) fn refresh_clusters(
         &mut self,
         model: &mut SdoStreamModel,
         chi: usize,
+        x: usize,
         zeta: f64,
         radius_safeguard: f64,
         chi_safeguard: usize,
@@ -75,12 +80,13 @@ impl CutoffCache {
 
         let mut global_alt = self.global;
         if !self.global_ready {
-            // No lagged global yet: χ-seed locals, then coverage with that seed.
-            self.repair_and_ensure_nearest(model, chi, chi_safeguard, radius_safeguard, None);
-            global_alt = self.median_local();
+            // No lagged global yet: χ-seed cutoffs, then coverage with that seed.
+            self.repair_and_ensure_nearest(model, chi, x, chi_safeguard, radius_safeguard, None);
+            global_alt = self.median_graph_cutoff();
             self.repair_and_ensure_nearest(
                 model,
                 chi,
+                x,
                 chi_safeguard,
                 radius_safeguard,
                 Some(global_alt),
@@ -89,6 +95,7 @@ impl CutoffCache {
             self.repair_and_ensure_nearest(
                 model,
                 chi,
+                x,
                 chi_safeguard,
                 radius_safeguard,
                 Some(global_alt),
@@ -102,7 +109,7 @@ impl CutoffCache {
         let mut actives: Vec<ObserverIndex> = self.actives.iter().copied().collect();
         actives.sort_unstable();
 
-        let global_new = self.median_local();
+        let global_new = self.median_graph_cutoff();
         let trigger_r = global_alt * (1.0 + COVERAGE_TRIGGER_FRAC * radius_safeguard);
         let global_for_dfs = if global_new > trigger_r {
             global_alt
@@ -133,23 +140,25 @@ impl CutoffCache {
         self.global_ready = true;
     }
 
-    fn median_local(&self) -> f64 {
-        let mut locals: Vec<f64> = self
+    fn median_graph_cutoff(&self) -> f64 {
+        let mut values: Vec<f64> = self
             .actives
             .iter()
-            .filter_map(|o| self.per_obs.get(o).map(|c| c.local))
+            .filter_map(|o| self.per_obs.get(o).map(|c| c.graph_cutoff))
             .collect();
-        median_f64(&mut locals)
+        median_f64(&mut values)
     }
 
     /// Incremental repair plus coverage fill of per-observer nearest lists.
     ///
     /// `global = None` seeds new lists with χ-kNN (warmup). `Some(g)` range-fills
     /// to `g·(1+ε)` when the list does not yet reach `g·(1+0.25ε)`.
+    /// Recomputes `graph_cutoff` and `model_density` from `nearest` in one pass.
     fn repair_and_ensure_nearest(
         &mut self,
         model: &SdoStreamModel,
         chi: usize,
+        x: usize,
         chi_safeguard: usize,
         radius_safeguard: f64,
         global: Option<f64>,
@@ -205,7 +214,8 @@ impl CutoffCache {
             self.per_obs.insert(
                 obs,
                 ObserverCutoff {
-                    local: 0.0,
+                    graph_cutoff: 0.0,
+                    model_density: 0.0,
                     nearest,
                 },
             );
@@ -246,16 +256,15 @@ impl CutoffCache {
             }
         }
 
-        for cutoff in self.per_obs.values_mut() {
-            cutoff.local = local_from_nearest(&cutoff.nearest, model, chi);
-        }
+        recompute_cutoffs_from_nearest(&mut self.per_obs, model, chi, x);
     }
 
-    pub(crate) fn local_cutoff(
+    pub(crate) fn graph_cutoff(
         &mut self,
         model: &mut SdoStreamModel,
         obs: ObserverIndex,
         chi: usize,
+        x: usize,
         zeta: f64,
         radius_safeguard: f64,
         chi_safeguard: usize,
@@ -265,20 +274,21 @@ impl CutoffCache {
         if !model.is_active(obs) {
             return None;
         }
-        self.ensure_refreshed(model, chi, zeta, radius_safeguard, chi_safeguard, now);
-        self.per_obs.get(&obs).map(|o| o.local)
+        self.ensure_refreshed(model, chi, x, zeta, radius_safeguard, chi_safeguard, now);
+        self.per_obs.get(&obs).map(|o| o.graph_cutoff)
     }
 
     pub(crate) fn global_cutoff(
         &mut self,
         model: &mut SdoStreamModel,
         chi: usize,
+        x: usize,
         zeta: f64,
         radius_safeguard: f64,
         chi_safeguard: usize,
         now: f64,
     ) -> f64 {
-        self.ensure_refreshed(model, chi, zeta, radius_safeguard, chi_safeguard, now);
+        self.ensure_refreshed(model, chi, x, zeta, radius_safeguard, chi_safeguard, now);
         self.global
     }
 
@@ -287,19 +297,66 @@ impl CutoffCache {
         model: &mut SdoStreamModel,
         obs: ObserverIndex,
         chi: usize,
+        x: usize,
         zeta: f64,
         radius_safeguard: f64,
         chi_safeguard: usize,
         now: f64,
     ) -> Option<f64> {
-        let local =
-            self.local_cutoff(model, obs, chi, zeta, radius_safeguard, chi_safeguard, now)?;
+        let graph =
+            self.graph_cutoff(model, obs, chi, x, zeta, radius_safeguard, chi_safeguard, now)?;
         let global = self.global;
-        Some(zeta * local + (1.0 - zeta) * global)
+        Some(zeta * graph + (1.0 - zeta) * global)
     }
 
     pub(crate) fn clusters(&self) -> &[Vec<ObserverIndex>] {
         &self.clusters
+    }
+
+    /// Stored model-density cutoff (x-th other live observer, active + idle).
+    pub(crate) fn model_density(&self, obs: ObserverIndex) -> Option<f64> {
+        let d = self.per_obs.get(&obs)?.model_density;
+        if d.is_finite() && d > 0.0 {
+            Some(d)
+        } else {
+            None
+        }
+    }
+
+    /// Up to `x` nearest other observers from the cache (active + idle).
+    pub(crate) fn nearest_x(
+        &self,
+        obs: ObserverIndex,
+        x: usize,
+    ) -> Option<&[(ObserverIndex, f64)]> {
+        let nearest = &self.per_obs.get(&obs)?.nearest;
+        if nearest.is_empty() || x == 0 {
+            return None;
+        }
+        Some(&nearest[..x.min(nearest.len())])
+    }
+
+    /// Repair per-observer nearest lists after sample/replace so graph/density cutoffs
+    /// reflect the current live set (χ + coverage lists, active + idle). Does not rebuild
+    /// DFS clusters / labels.
+    pub(crate) fn refresh_density_neighbors(
+        &mut self,
+        model: &mut SdoStreamModel,
+        chi: usize,
+        x: usize,
+        radius_safeguard: f64,
+        chi_safeguard: usize,
+        now: f64,
+    ) {
+        model.fit(now);
+        let global = if self.global_ready {
+            Some(self.global)
+        } else {
+            self.repair_and_ensure_nearest(model, chi, x, chi_safeguard, radius_safeguard, None);
+            Some(self.median_graph_cutoff())
+        };
+        self.repair_and_ensure_nearest(model, chi, x, chi_safeguard, radius_safeguard, global);
+        self.seen_epoch = model.active_epoch();
     }
 
     /// This epoch's global median (lagged into the next coverage fill).
@@ -346,19 +403,19 @@ fn dfs_component(
     };
     // nearest is distance-ascending: once a neighbor is too far, all later ones are too.
     for &(neighbor, distance) in &node.nearest {
-        if !has_edge(distance, node.local, zeta, global) {
+        if !has_edge(distance, node.graph_cutoff, zeta, global) {
             break;
         }
         // Idle observers and already-visited nodes are not cluster members.
         if !actives.contains(&neighbor) || processed.contains(&neighbor) {
             continue;
         }
-        // Neighbor's local cutoff is required for the mutual-edge check below.
+        // Neighbor's graph cutoff is required for the mutual-edge check below.
         let Some(other) = per_obs.get(&neighbor) else {
             continue;
         };
         // Edge is mutual: both endpoints must accept the same distance under their own cutoff.
-        if has_edge(distance, other.local, zeta, global) {
+        if has_edge(distance, other.graph_cutoff, zeta, global) {
             dfs_component(
                 per_obs, actives, neighbor, zeta, global, component, processed,
             );
@@ -390,7 +447,24 @@ fn count_actives(nearest: &[(ObserverIndex, f64)], model: &SdoStreamModel) -> us
         .count()
 }
 
-fn local_from_nearest(nearest: &[(ObserverIndex, f64)], model: &SdoStreamModel, chi: usize) -> f64 {
+fn recompute_cutoffs_from_nearest(
+    per_obs: &mut HashMap<ObserverIndex, ObserverCutoff>,
+    model: &SdoStreamModel,
+    chi: usize,
+    x: usize,
+) {
+    for cutoff in per_obs.values_mut() {
+        cutoff.graph_cutoff = graph_cutoff_from_nearest(&cutoff.nearest, model, chi);
+        cutoff.model_density = model_density_from_nearest(&cutoff.nearest, x);
+    }
+}
+
+/// χ-th active neighbor distance from a distance-sorted nearest list.
+fn graph_cutoff_from_nearest(
+    nearest: &[(ObserverIndex, f64)],
+    model: &SdoStreamModel,
+    chi: usize,
+) -> f64 {
     let mut seen = 0usize;
     let mut last = 0.0;
     for &(obs, d) in nearest {
@@ -407,6 +481,20 @@ fn local_from_nearest(nearest: &[(ObserverIndex, f64)], model: &SdoStreamModel, 
         0.0
     } else {
         last
+    }
+}
+
+/// Distance to the x-th other observer (active + idle); caps to last available.
+fn model_density_from_nearest(nearest: &[(ObserverIndex, f64)], x: usize) -> f64 {
+    if nearest.is_empty() || x == 0 {
+        return 0.0;
+    }
+    let idx = x.saturating_sub(1).min(nearest.len() - 1);
+    let d = nearest[idx].1;
+    if d.is_finite() && d > 0.0 {
+        d
+    } else {
+        0.0
     }
 }
 
@@ -574,7 +662,8 @@ mod tests {
     }
 
     fn refresh(cache: &mut CutoffCache, stream: &mut SdoStreamModel, chi: usize, zeta: f64) {
-        cache.refresh_clusters(stream, chi, zeta, 0.2, 0, 0.0);
+        let x = stream.x();
+        cache.refresh_clusters(stream, chi, x, zeta, 0.2, 0, 0.0);
     }
 
     #[test]
@@ -598,15 +687,23 @@ mod tests {
         let mut rng = ChaCha8Rng::seed_from_u64(0);
         let mut stream = SdoStreamModel::from_initial(&config.stream, &mut rng).unwrap();
         let mut cache = CutoffCache::new();
-        cache.refresh_clusters(&mut stream, config.chi, config.zeta, 0.2, 0, 0.0);
+        cache.refresh_clusters(
+            &mut stream,
+            config.chi,
+            config.stream.x(),
+            config.zeta,
+            0.2,
+            0,
+            0.0,
+        );
         assert_eq!(cache.clusters().len(), 1);
         assert_eq!(cache.clusters()[0].len(), 4);
     }
 
     #[test]
     fn one_sided_final_blocks_edge() {
-        // zeta=1: final = local. Observer at 0 sees 1 within its final, but 1's local
-        // equals d(0,1) so the mutual check fails → 0 stays separate from {1, 1.05}.
+        // zeta=1: final = graph_cutoff. Observer at 0 sees 1 within its final, but 1's
+        // graph_cutoff equals d(0,1) so the mutual check fails → 0 stays separate from {1, 1.05}.
         let initial = InitialModelSpec {
             points: InitialPoints::Given(vec![0.0, 1.0, 1.05]),
             t0: 0.0,
@@ -616,7 +713,15 @@ mod tests {
         let mut rng = ChaCha8Rng::seed_from_u64(0);
         let mut stream = SdoStreamModel::from_initial(&config.stream, &mut rng).unwrap();
         let mut cache = CutoffCache::new();
-        cache.refresh_clusters(&mut stream, config.chi, config.zeta, 0.2, 0, 0.0);
+        cache.refresh_clusters(
+            &mut stream,
+            config.chi,
+            config.stream.x(),
+            config.zeta,
+            0.2,
+            0,
+            0.0,
+        );
 
         let at0 = at_x(&stream, 0.0);
         let at1 = at_x(&stream, 1.0);
@@ -660,9 +765,15 @@ mod tests {
             nearest.iter().any(|&(o, _)| o == at05),
             "close idle should be in nearest after new-live insert: {nearest:?}"
         );
-        let local = cache.per_obs[&at0].local;
+        let graph = cache.per_obs[&at0].graph_cutoff;
         // χ=2 → 2nd active neighbor of 0 is at 2.0 (d=2); idle 0.5 does not count.
-        assert!((local - 2.0).abs() < 1e-12, "chi=2 → d(0,2)=2, got {local}");
+        assert!((graph - 2.0).abs() < 1e-12, "chi=2 → d(0,2)=2, got {graph}");
+        // x=3 → 3rd any neighbor of 0 among {0.5,1,2,10} is at 2.0.
+        let density = cache.per_obs[&at0].model_density;
+        assert!(
+            (density - 2.0).abs() < 1e-12,
+            "model_density x=3 → d=2, got {density}"
+        );
     }
 
     #[test]
@@ -687,11 +798,11 @@ mod tests {
             nearest.iter().any(|&(o, _)| o == at2),
             "no truncate: former chi-th active stays: {nearest:?}"
         );
-        let local = cache.per_obs[&at0].local;
-        // χ=2: 0.5 then 1.0 (2 may now be idle). Local is the 2nd active.
+        let graph = cache.per_obs[&at0].graph_cutoff;
+        // χ=2: 0.5 then 1.0 (2 may now be idle). Graph cutoff is the 2nd active.
         assert!(
-            (local - 1.0).abs() < 1e-12,
-            "chi=2 after promoting 0.5 → d(0,1)=1, got {local}"
+            (graph - 1.0).abs() < 1e-12,
+            "chi=2 after promoting 0.5 → d(0,1)=1, got {graph}"
         );
     }
 
@@ -795,7 +906,7 @@ mod tests {
             "include_inactive fallback must keep/merge idle in chi radius: {:?}",
             cache.nearest_of(at0)
         );
-        let local = cache.per_obs[&at0].local;
+        let graph = cache.per_obs[&at0].graph_cutoff;
         let fresh = stream.knn_active_from_observer(at0, chi, false).unwrap();
         let expected = if fresh.len() >= chi {
             fresh[chi - 1].1
@@ -803,8 +914,8 @@ mod tests {
             fresh.last().map(|e| e.1).unwrap_or(0.0)
         };
         assert!(
-            (local - expected).abs() < 1e-12,
-            "local {local} vs knn_active {expected} ({fresh:?})"
+            (graph - expected).abs() < 1e-12,
+            "graph_cutoff {graph} vs knn_active {expected} ({fresh:?})"
         );
     }
 
@@ -892,14 +1003,15 @@ mod tests {
     #[test]
     fn shrink_below_global_repairs_ball() {
         let (mut stream, mut cache, chi, zeta) = idle_between_model();
-        cache.refresh_clusters(&mut stream, chi, zeta, 0.0, 0, 0.0);
+        let x = stream.x();
+        cache.refresh_clusters(&mut stream, chi, x, zeta, 0.0, 0, 0.0);
         stream.fit(0.0);
         let (global, _) = cache.lagged_global();
         let at0 = at_x(&stream, 0.0);
         cache.shrink_nearest(at0, 1);
         let last = cache.nearest_of(at0).last().expect("kept one").1;
         assert!(last < global, "last={last} global={global}");
-        cache.refresh_clusters(&mut stream, chi, zeta, 0.0, 0, 0.0);
+        cache.refresh_clusters(&mut stream, chi, x, zeta, 0.0, 0, 0.0);
         let nearest = cache.nearest_of(at0);
         let listed: HashSet<_> = nearest.iter().map(|&(o, _)| o).collect();
         let coords = stream.coords(at0).unwrap();

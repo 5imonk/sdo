@@ -1,17 +1,19 @@
 //! SDOstream-clust — streaming clustering helpers on Sparse Data Observers.
 //!
-//! Distance cutoffs (`chi` / `zeta`), DFS connected components, semantic cluster labels from
-//! observer history (Algorithm 3.5), and L_ω updates with batch age. The stream `process` mirrors
-//! sdostream phases with importance-weighted sampling/scoring (`w = 1/(y·p)` from a-priori labels)
-//! and assigns final point labels from nearest observers' L_ω.
+//! Per-observer cutoffs from nearest lists: `graph_cutoff` (χ-th active, clustering DFS) and
+//! `model_density` (x-th any observer, complementarity). Plus `zeta` mix / global median, DFS
+//! components, semantic labels (Algorithm 3.5), and L_ω updates with batch age. The stream
+//! `process` uses complementarity-weighted sampling (`w(p)`) and observe hits (`w(o)`):
+//! `w = max_weight · tanh(γ · min d/model_density)` with
+//! `γ = artanh(1/max_weight) / neutral_ratio`.
 //!
 //! Reference: dSalmon `SDOcluststream.h` (`hasEdge` / `DFS` / `DetermineColor` / `predict_impl`).
 
 mod batch;
+mod complementarity;
 mod config;
 mod cutoff;
 mod error;
-mod ipw;
 mod label;
 pub mod learn;
 mod model;
