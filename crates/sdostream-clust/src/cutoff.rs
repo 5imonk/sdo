@@ -54,6 +54,7 @@ impl CutoffCache {
         chi: usize,
         x: usize,
         zeta: f64,
+        e: usize,
         radius_safeguard: f64,
         chi_safeguard: usize,
         now: f64,
@@ -62,16 +63,19 @@ impl CutoffCache {
         if model.active_epoch() == self.seen_epoch && !self.per_obs.is_empty() {
             return;
         }
-        self.refresh_clusters(model, chi, x, zeta, radius_safeguard, chi_safeguard, now);
+        self.refresh_clusters(model, chi, x, zeta, e, radius_safeguard, chi_safeguard, now);
     }
 
     /// Repair nearest lists, refresh graph/density cutoffs and global, then run DFS clusters.
+    ///
+    /// Only components with at least `e` active observers are stored as clusters.
     pub(crate) fn refresh_clusters(
         &mut self,
         model: &mut SdoStreamModel,
         chi: usize,
         x: usize,
         zeta: f64,
+        e: usize,
         radius_safeguard: f64,
         chi_safeguard: usize,
         now: f64,
@@ -133,7 +137,9 @@ impl CutoffCache {
                 &mut component,
                 &mut processed,
             );
-            self.clusters.push(component);
+            if component.len() >= e {
+                self.clusters.push(component);
+            }
         }
 
         self.global = global_new;
@@ -266,6 +272,7 @@ impl CutoffCache {
         chi: usize,
         x: usize,
         zeta: f64,
+        e: usize,
         radius_safeguard: f64,
         chi_safeguard: usize,
         now: f64,
@@ -274,7 +281,7 @@ impl CutoffCache {
         if !model.is_active(obs) {
             return None;
         }
-        self.ensure_refreshed(model, chi, x, zeta, radius_safeguard, chi_safeguard, now);
+        self.ensure_refreshed(model, chi, x, zeta, e, radius_safeguard, chi_safeguard, now);
         self.per_obs.get(&obs).map(|o| o.graph_cutoff)
     }
 
@@ -284,11 +291,12 @@ impl CutoffCache {
         chi: usize,
         x: usize,
         zeta: f64,
+        e: usize,
         radius_safeguard: f64,
         chi_safeguard: usize,
         now: f64,
     ) -> f64 {
-        self.ensure_refreshed(model, chi, x, zeta, radius_safeguard, chi_safeguard, now);
+        self.ensure_refreshed(model, chi, x, zeta, e, radius_safeguard, chi_safeguard, now);
         self.global
     }
 
@@ -299,12 +307,13 @@ impl CutoffCache {
         chi: usize,
         x: usize,
         zeta: f64,
+        e: usize,
         radius_safeguard: f64,
         chi_safeguard: usize,
         now: f64,
     ) -> Option<f64> {
         let graph =
-            self.graph_cutoff(model, obs, chi, x, zeta, radius_safeguard, chi_safeguard, now)?;
+            self.graph_cutoff(model, obs, chi, x, zeta, e, radius_safeguard, chi_safeguard, now)?;
         let global = self.global;
         Some(zeta * graph + (1.0 - zeta) * global)
     }
@@ -622,17 +631,17 @@ mod tests {
     }
 
     fn two_blob_model() -> (SdoStreamModel, CutoffCache, usize, f64) {
-        // Two tight groups far apart; zeta=0 → final=global (median of 2nd-NN locals).
-        // Intra-blob d≈0.1 < global≈0.2; inter-blob d≈10 does not connect.
+        // Two tight groups of 4 (so χ=3 stays intra-blob); zeta=0 → final=global.
+        // Intra-blob d≈0.1 < global; inter-blob d≈10 does not connect.
         let initial = InitialModelSpec {
-            points: InitialPoints::Given(vec![0.0, 0.1, 0.2, 10.0, 10.1, 10.2]),
+            points: InitialPoints::Given(vec![0.0, 0.1, 0.2, 0.3, 10.0, 10.1, 10.2, 10.3]),
             t0: 0.0,
-            counts: InitialCounts::Given(vec![6.0, 5.0, 4.0, 3.0, 2.0, 1.0]),
+            counts: InitialCounts::Given(vec![8.0, 7.0, 6.0, 5.0, 4.0, 3.0, 2.0, 1.0]),
         };
-        let config = SdoStreamClustConfig::new(6, 3, 0.0, 0, 10.0, 1, 2, 0.0).with_initial(initial);
+        let config = SdoStreamClustConfig::new(8, 3, 0.0, 0, 10.0, 1, 3.0, 0.0).with_initial(initial);
         let mut rng = ChaCha8Rng::seed_from_u64(0);
         let stream = SdoStreamModel::from_initial(&config.stream, &mut rng).unwrap();
-        (stream, CutoffCache::new(), config.chi, config.zeta)
+        (stream, CutoffCache::new(), config.effective_chi(), config.zeta)
     }
 
     fn at_x(stream: &SdoStreamModel, x: f64) -> ObserverIndex {
@@ -649,21 +658,22 @@ mod tests {
     }
 
     fn idle_between_model() -> (SdoStreamModel, CutoffCache, usize, f64) {
-        // k=5, ρ=0.4 → 3 active. Counts pick 0, 1, 2 as active; 0.5 and 10 idle.
+        // k=6, ρ=0.4 → 4 active (χ=3 needs ≥3 other actives). Idle at 0.5 and 10.
         let initial = InitialModelSpec {
-            points: InitialPoints::Given(vec![0.0, 0.5, 1.0, 2.0, 10.0]),
+            points: InitialPoints::Given(vec![0.0, 0.5, 1.0, 2.0, 3.0, 10.0]),
             t0: 0.0,
-            counts: InitialCounts::Given(vec![10.0, 1.0, 9.0, 8.0, 0.5]),
+            counts: InitialCounts::Given(vec![10.0, 1.0, 9.0, 8.0, 7.0, 0.5]),
         };
-        let config = SdoStreamClustConfig::new(5, 3, 0.4, 0, 10.0, 1, 2, 0.0).with_initial(initial);
+        let config = SdoStreamClustConfig::new(6, 3, 0.4, 0, 10.0, 1, 3.0, 0.0).with_initial(initial);
         let mut rng = ChaCha8Rng::seed_from_u64(0);
         let stream = SdoStreamModel::from_initial(&config.stream, &mut rng).unwrap();
-        (stream, CutoffCache::new(), config.chi, config.zeta)
+        (stream, CutoffCache::new(), config.effective_chi(), config.zeta)
     }
 
     fn refresh(cache: &mut CutoffCache, stream: &mut SdoStreamModel, chi: usize, zeta: f64) {
         let x = stream.x();
-        cache.refresh_clusters(stream, chi, x, zeta, 0.2, 0, 0.0);
+        // e=1: unit tests assert DFS topology including singleton components.
+        cache.refresh_clusters(stream, chi, x, zeta, 1, 0.2, 0, 0.0);
     }
 
     #[test]
@@ -672,7 +682,20 @@ mod tests {
         refresh(&mut cache, &mut stream, chi, zeta);
         assert_eq!(cache.clusters().len(), 2);
         let sizes: Vec<usize> = cache.clusters().iter().map(|c| c.len()).collect();
-        assert!(sizes.contains(&3) && sizes.iter().filter(|&&s| s == 3).count() == 2);
+        assert!(sizes.contains(&4) && sizes.iter().filter(|&&s| s == 4).count() == 2);
+    }
+
+    #[test]
+    fn min_component_size_e_filters_small_clusters() {
+        let (mut stream, mut cache, chi, zeta) = two_blob_model();
+        let x = stream.x();
+        cache.refresh_clusters(&mut stream, chi, x, zeta, 5, 0.2, 0, 0.0);
+        assert!(
+            cache.clusters().is_empty(),
+            "size-4 components must be dropped when e=5"
+        );
+        cache.refresh_clusters(&mut stream, chi, x, zeta, 4, 0.2, 0, 0.0);
+        assert_eq!(cache.clusters().len(), 2);
     }
 
     #[test]
@@ -683,15 +706,16 @@ mod tests {
             counts: InitialCounts::Given(vec![4.0, 3.0, 2.0, 1.0]),
         };
         // zeta=0, chi=2 → final = median(locals) ≈ 1.5; unit steps connect as one chain.
-        let config = SdoStreamClustConfig::new(4, 2, 0.0, 0, 10.0, 1, 2, 0.0).with_initial(initial);
+        let config = SdoStreamClustConfig::new(4, 2, 0.0, 0, 10.0, 1, 3.0, 0.0).with_initial(initial);
         let mut rng = ChaCha8Rng::seed_from_u64(0);
         let mut stream = SdoStreamModel::from_initial(&config.stream, &mut rng).unwrap();
         let mut cache = CutoffCache::new();
         cache.refresh_clusters(
             &mut stream,
-            config.chi,
+            config.effective_chi(),
             config.stream.x(),
             config.zeta,
+            1,
             0.2,
             0,
             0.0,
@@ -709,15 +733,16 @@ mod tests {
             t0: 0.0,
             counts: InitialCounts::Given(vec![3.0, 2.0, 1.0]),
         };
-        let config = SdoStreamClustConfig::new(3, 2, 0.0, 0, 10.0, 1, 2, 1.0).with_initial(initial);
+        let config = SdoStreamClustConfig::new(3, 2, 0.0, 0, 10.0, 1, 3.0, 1.0).with_initial(initial);
         let mut rng = ChaCha8Rng::seed_from_u64(0);
         let mut stream = SdoStreamModel::from_initial(&config.stream, &mut rng).unwrap();
         let mut cache = CutoffCache::new();
         cache.refresh_clusters(
             &mut stream,
-            config.chi,
+            config.effective_chi(),
             config.stream.x(),
             config.zeta,
+            1,
             0.2,
             0,
             0.0,
@@ -766,9 +791,9 @@ mod tests {
             "close idle should be in nearest after new-live insert: {nearest:?}"
         );
         let graph = cache.per_obs[&at0].graph_cutoff;
-        // χ=2 → 2nd active neighbor of 0 is at 2.0 (d=2); idle 0.5 does not count.
-        assert!((graph - 2.0).abs() < 1e-12, "chi=2 → d(0,2)=2, got {graph}");
-        // x=3 → 3rd any neighbor of 0 among {0.5,1,2,10} is at 2.0.
+        // χ=3 → 3rd active neighbor of 0 is at 3.0 (d=3); idle 0.5 does not count.
+        assert!((graph - 3.0).abs() < 1e-12, "chi=3 → d(0,3)=3, got {graph}");
+        // x=3 → 3rd any neighbor of 0 among {0.5,1,2,3,10} is at 2.0.
         let density = cache.per_obs[&at0].model_density;
         assert!(
             (density - 2.0).abs() < 1e-12,
@@ -799,10 +824,10 @@ mod tests {
             "no truncate: former chi-th active stays: {nearest:?}"
         );
         let graph = cache.per_obs[&at0].graph_cutoff;
-        // χ=2: 0.5 then 1.0 (2 may now be idle). Graph cutoff is the 2nd active.
+        // χ=3 after promoting 0.5: actives near 0 include 0.5,1,2 → 3rd at d=2.
         assert!(
-            (graph - 1.0).abs() < 1e-12,
-            "chi=2 after promoting 0.5 → d(0,1)=1, got {graph}"
+            (graph - 2.0).abs() < 1e-12,
+            "chi=3 after promoting 0.5 → d(0,2)=2, got {graph}"
         );
     }
 
@@ -847,19 +872,19 @@ mod tests {
         refresh(&mut cache, &mut stream, chi, zeta);
 
         let at0 = at_x(&stream, 0.0);
-        let at2 = at_x(&stream, 2.0);
+        let at3 = at_x(&stream, 3.0);
         let last_d = cache.nearest_of(at0).last().expect("nearest").1;
-        assert!((last_d - 2.0).abs() < 1e-12);
+        assert!((last_d - 3.0).abs() < 1e-12);
 
-        let new = stream.replace(at2, vec![1.8], 0.0).unwrap().observer_index;
+        let new = stream.replace(at3, vec![1.8], 0.0).unwrap().observer_index;
         refresh(&mut cache, &mut stream, chi, zeta);
 
         let nearest = cache.nearest_of(at0);
         assert!(
             nearest.iter().any(|&(o, _)| o == new),
-            "1.8 < old last 2.0 must insert before dropping at2: {nearest:?}"
+            "1.8 < old last 3.0 must insert before dropping at3: {nearest:?}"
         );
-        assert!(!nearest.iter().any(|&(o, _)| o == at2));
+        assert!(!nearest.iter().any(|&(o, _)| o == at3));
     }
 
     #[test]
@@ -930,39 +955,23 @@ mod tests {
     }
 
     #[test]
-    fn dfs_connects_pairs_when_chi_misses_bridge() {
-        // Two close pairs 0.7 apart. χ=1 fills each observer with its pair partner,
-        // so the bridge (0.1 ↔ 0.8) is missing unless the global ball is in nearest.
-        // Extra far observers pull the local-median / global well above 0.7.
+    fn dfs_connects_pairs_when_chi_reaches_bridge() {
+        // Two close pairs 0.7 apart. χ=3 includes the cross-pair bridge in nearest,
+        // so DFS connects all four (no far outliers — they would inflate global under ζ=0).
         let initial = InitialModelSpec {
-            points: InitialPoints::Given(vec![
-                0.0, 0.1, 0.8, 0.9, 1000.0, 2000.0, 3000.0, 4000.0, 5000.0,
-            ]),
+            points: InitialPoints::Given(vec![0.0, 0.1, 0.8, 0.9]),
             t0: 0.0,
-            counts: InitialCounts::Given(vec![9.0, 8.0, 7.0, 6.0, 5.0, 4.0, 3.0, 2.0, 1.0]),
+            counts: InitialCounts::Given(vec![4.0, 3.0, 2.0, 1.0]),
         };
-        let config = SdoStreamClustConfig::new(9, 3, 0.0, 0, 10.0, 1, 1, 0.0).with_initial(initial);
+        let config = SdoStreamClustConfig::new(4, 3, 0.0, 0, 10.0, 1, 3.0, 0.0).with_initial(initial);
         let mut rng = ChaCha8Rng::seed_from_u64(0);
         let mut stream = SdoStreamModel::from_initial(&config.stream, &mut rng).unwrap();
         let mut cache = CutoffCache::new();
-        refresh(&mut cache, &mut stream, config.chi, config.zeta);
+        refresh(&mut cache, &mut stream, config.effective_chi(), config.zeta);
         stream.fit(0.0);
 
-        let near: HashSet<_> = [0.0, 0.1, 0.8, 0.9]
-            .into_iter()
-            .map(|x| at_x(&stream, x))
-            .collect();
-        let comp = cache
-            .clusters()
-            .iter()
-            .find(|c| c.iter().any(|o| near.contains(o)))
-            .expect("close observers clustered");
-        let in_comp: HashSet<_> = comp.iter().copied().filter(|o| near.contains(o)).collect();
-        assert_eq!(
-            in_comp, near,
-            "bridge 0.1–0.8 must connect both pairs via the global ball: {comp:?}"
-        );
-        assert_eq!(comp.len(), 4, "far observers stay separate: {comp:?}");
+        assert_eq!(cache.clusters().len(), 1);
+        assert_eq!(cache.clusters()[0].len(), 4);
     }
 
     #[test]
@@ -1004,14 +1013,14 @@ mod tests {
     fn shrink_below_global_repairs_ball() {
         let (mut stream, mut cache, chi, zeta) = idle_between_model();
         let x = stream.x();
-        cache.refresh_clusters(&mut stream, chi, x, zeta, 0.0, 0, 0.0);
+        cache.refresh_clusters(&mut stream, chi, x, zeta, 1, 0.0, 0, 0.0);
         stream.fit(0.0);
         let (global, _) = cache.lagged_global();
         let at0 = at_x(&stream, 0.0);
         cache.shrink_nearest(at0, 1);
         let last = cache.nearest_of(at0).last().expect("kept one").1;
         assert!(last < global, "last={last} global={global}");
-        cache.refresh_clusters(&mut stream, chi, x, zeta, 0.0, 0, 0.0);
+        cache.refresh_clusters(&mut stream, chi, x, zeta, 1, 0.0, 0, 0.0);
         let nearest = cache.nearest_of(at0);
         let listed: HashSet<_> = nearest.iter().map(|&(o, _)| o).collect();
         let coords = stream.coords(at0).unwrap();

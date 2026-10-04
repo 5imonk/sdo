@@ -16,6 +16,7 @@ pub struct SdoStreamClustModel {
     labels: ClusterLabelState,
     chi: usize,
     zeta: f64,
+    e: usize,
     nearest_radius_safeguard: f64,
     nearest_chi_safeguard: usize,
 }
@@ -28,8 +29,9 @@ impl SdoStreamClustModel {
             stream,
             cutoffs: CutoffCache::new(),
             labels: ClusterLabelState::new(),
-            chi: config.chi,
+            chi: config.effective_chi(),
             zeta: config.zeta,
+            e: config.e,
             nearest_radius_safeguard: config.nearest_radius_safeguard,
             nearest_chi_safeguard: config.nearest_chi_safeguard,
         })
@@ -51,6 +53,10 @@ impl SdoStreamClustModel {
         self.zeta
     }
 
+    pub fn e(&self) -> usize {
+        self.e
+    }
+
     /// Warm active cutoff, DFS components, assign semantic labels, update L_ω with batch age.
     pub fn fit(&mut self, now: f64, timestamps: &[f64]) {
         self.stream.fit(now);
@@ -60,6 +66,7 @@ impl SdoStreamClustModel {
             self.chi,
             x,
             self.zeta,
+            self.e,
             self.nearest_radius_safeguard,
             self.nearest_chi_safeguard,
             now,
@@ -103,6 +110,7 @@ impl SdoStreamClustModel {
             self.chi,
             x,
             self.zeta,
+            self.e,
             self.nearest_radius_safeguard,
             self.nearest_chi_safeguard,
             now,
@@ -117,6 +125,7 @@ impl SdoStreamClustModel {
             self.chi,
             x,
             self.zeta,
+            self.e,
             self.nearest_radius_safeguard,
             self.nearest_chi_safeguard,
             now,
@@ -132,6 +141,7 @@ impl SdoStreamClustModel {
             self.chi,
             x,
             self.zeta,
+            self.e,
             self.nearest_radius_safeguard,
             self.nearest_chi_safeguard,
             now,
@@ -310,11 +320,11 @@ mod tests {
 
     fn two_blob() -> SdoStreamClustModel {
         let initial = InitialModelSpec {
-            points: InitialPoints::Given(vec![0.0, 0.1, 0.2, 10.0, 10.1, 10.2]),
+            points: InitialPoints::Given(vec![0.0, 0.1, 0.2, 0.3, 10.0, 10.1, 10.2, 10.3]),
             t0: 0.0,
-            counts: InitialCounts::Given(vec![6.0, 5.0, 4.0, 3.0, 2.0, 1.0]),
+            counts: InitialCounts::Given(vec![8.0, 7.0, 6.0, 5.0, 4.0, 3.0, 2.0, 1.0]),
         };
-        let config = SdoStreamClustConfig::new(6, 3, 0.0, 0, 10.0, 1, 2, 0.0).with_initial(initial);
+        let config = SdoStreamClustConfig::new(8, 3, 0.0, 0, 10.0, 1, 3.0, 0.0).with_initial(initial);
         let mut rng = ChaCha8Rng::seed_from_u64(0);
         SdoStreamClustModel::from_initial(&config, &mut rng).unwrap()
     }
@@ -341,7 +351,7 @@ mod tests {
             .into_iter()
             .filter(|&o| model.stream.coords(o).map(|c| c[0] < 1.0).unwrap_or(false))
             .collect();
-        assert_eq!(near.len(), 3);
+        assert_eq!(near.len(), 4);
         for &o in &near {
             model.labels.seed_history(o, 7, 10.0, 0.0);
         }
@@ -370,7 +380,7 @@ mod tests {
             t0: 0.0,
             counts: InitialCounts::Given(vec![6.0, 5.0, 4.0, 3.0, 2.0, 1.0]),
         };
-        let config = SdoStreamClustConfig::new(6, 2, 0.0, 0, 10.0, 1, 2, 0.0).with_initial(initial);
+        let config = SdoStreamClustConfig::new(6, 2, 0.0, 0, 10.0, 1, 3.0, 0.0).with_initial(initial);
         let mut rng = ChaCha8Rng::seed_from_u64(0);
         let mut model = SdoStreamClustModel::from_initial(&config, &mut rng).unwrap();
         model.fit(0.0, &[]);

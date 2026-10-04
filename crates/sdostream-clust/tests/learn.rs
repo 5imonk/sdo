@@ -15,16 +15,16 @@ fn fixed_initial() -> InitialModelSpec {
 }
 
 fn config() -> SdoStreamClustConfig {
-    SdoStreamClustConfig::new(5, 3, 0.4, 0, 10.0, 1, 2, 0.6).with_initial(fixed_initial())
+    SdoStreamClustConfig::new(5, 3, 0.4, 0, 10.0, 1, 3.0, 0.6).with_initial(fixed_initial())
 }
 
 fn two_blob_config() -> SdoStreamClustConfig {
     let initial = InitialModelSpec {
-        points: InitialPoints::Given(vec![0.0, 0.1, 0.2, 10.0, 10.1, 10.2]),
+        points: InitialPoints::Given(vec![0.0, 0.1, 0.2, 0.3, 10.0, 10.1, 10.2, 10.3]),
         t0: 0.0,
-        counts: InitialCounts::Given(vec![6.0, 5.0, 4.0, 3.0, 2.0, 1.0]),
+        counts: InitialCounts::Given(vec![8.0, 7.0, 6.0, 5.0, 4.0, 3.0, 2.0, 1.0]),
     };
-    SdoStreamClustConfig::new(6, 3, 0.0, 0, 10.0, 1, 2, 0.0).with_initial(initial)
+    SdoStreamClustConfig::new(8, 3, 0.0, 0, 10.0, 1, 3.0, 0.0).with_initial(initial)
 }
 
 #[test]
@@ -151,6 +151,31 @@ fn learn_without_importance_weights_skips_ipw_tracking() {
     for out in outs {
         assert!(out.score.is_finite());
         assert!(out.label >= 1 || out.label == UNASSIGNED_LABEL);
+    }
+}
+
+#[test]
+fn learn_sampling_only_and_observe_only() {
+    let data = vec![0.05, 0.15, 10.05, 10.15];
+    let times = [0.0, 1.0, 2.0, 3.0];
+
+    // Default: sampling on, observe off.
+    let cfg_default = two_blob_config();
+    assert!(cfg_default.importance_weighted_sampling);
+    assert!(!cfg_default.importance_weighted_observe);
+    let mut clust = SdoStreamClust::new(cfg_default).unwrap();
+    let outs = clust.learn(&data, 4, Some(&times)).unwrap();
+    assert_eq!(outs.len(), 4);
+
+    // Observe only (no IPW sampling).
+    let cfg_obs = two_blob_config()
+        .with_importance_weighted_sampling(false)
+        .with_importance_weighted_observe(true);
+    let mut clust = SdoStreamClust::new(cfg_obs).unwrap();
+    let outs = clust.learn(&data, 4, Some(&times)).unwrap();
+    assert_eq!(outs.len(), 4);
+    for out in outs {
+        assert!(out.score.is_finite());
     }
 }
 
