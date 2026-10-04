@@ -25,7 +25,7 @@ pub struct ObserverScatterPoint {
     pub cluster_of: Option<i64>,
     /// Stable observer identity (monotonic, never reused).
     pub observer_index: ObserverIndex,
-    /// Complementarity ratio `r = min_j d / cutoff_x` (argument of `tanh`); `None` if cold.
+    /// Complementarity ratio `r = max_j d / cutoff_x` (argument of `tanh`); `None` if cold.
     pub complementarity_ratio: Option<f64>,
     /// Complementarity weight `w(o)` from current density neighbors.
     pub complementarity_weight: f64,
