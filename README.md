@@ -28,6 +28,9 @@ sdo/
 └── pyproject.toml            # maturin / pip
 ```
 
+**Evaluation** (ARFF reports for `sdostream-clust`) lives on the orphan branch `eval/standalone` in a sibling worktree, e.g. `../sdo-eval`. It depends on this library via path or GitHub and contains no Python.
+
+
 **`sdo`** (batch): `SdoConfig` carries `k`, `x`, `rho`, `n_features`, `seed`; `SdoModel::new(&config)` builds the empty M-Tree model. Observer coords live in the M-Tree key, observation counts in the value; stable `ObserverIndex` values and `HashMap`s map to tree handles. `fit` validates that data width matches `n_features` (does not overwrite it).
 
 **`sdostream`** (streaming): `SdoStreamModel { core: SdoModel, stream_meta, fading }` — starts with a **full initial model** of `k` observers (see `InitialModelSpec`). Each observer has **obs_count** (fit-driven, in the M-Tree) and **age** (theoretical stream exposure, batch-updated). Worst-observer sampling minimizes **obs_count/age** (both faded to the row time). Batch `learn` per chunk: **query** → **sample/replace** → **repair** `nearest` → **fit** (increments obs_count for `nearest_x`) → **predict** → **batch age** (`age ← f^(T_end−age_at)·age + Σ_t f^(T_end−t)` over chunk timestamps, same increment for all observers). `StreamBatchMode::Incremental` uses batch size 1; `Parallel { chunk_size }` snapshots query with rayon, then processes sample/repair/fit/predict/age on the mutated model.
