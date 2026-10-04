@@ -68,6 +68,25 @@ impl ClusterLabelState {
         &self.cluster_labels
     }
 
+    /// Hard observer label: argmax of raw historical L_ω (ties → smaller label).
+    pub(crate) fn hard_label(&self, obs: ObserverIndex) -> Option<i64> {
+        use crate::batch::UNASSIGNED_LABEL;
+        let hist = self.history.get(&obs)?;
+        let mut best_label = UNASSIGNED_LABEL;
+        let mut best_w = f64::NEG_INFINITY;
+        for (&lab, &w) in &hist.observations {
+            if w > best_w || (w == best_w && lab < best_label) {
+                best_w = w;
+                best_label = lab;
+            }
+        }
+        if best_w > 0.0 {
+            Some(best_label)
+        } else {
+            None
+        }
+    }
+
     /// Normalized L_ω contributions for one observer (empty if no mass).
     pub(crate) fn normalized_distribution(&self, obs: ObserverIndex) -> Vec<(i64, f64)> {
         let Some(hist) = self.history.get(&obs) else {
@@ -298,6 +317,18 @@ fn best_available(sums: &HashMap<i64, f64>, taken: &HashSet<i64>) -> (f64, i64) 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn hard_label_is_argmax_of_history() {
+        let mut state = ClusterLabelState::new();
+        state.seed_history(0, 1, 5.0, 0.0);
+        state.seed_history(0, 2, 10.0, 0.0);
+        assert_eq!(state.hard_label(0), Some(2));
+        state.seed_history(1, 3, 1.0, 0.0);
+        state.seed_history(1, 4, 1.0, 0.0);
+        // Tie → smaller label
+        assert_eq!(state.hard_label(1), Some(3));
+    }
 
     #[test]
     fn empty_history_assigns_novel_labels() {
