@@ -55,7 +55,7 @@ pub struct SearchMeta {
     pub window: usize,
     pub batch_mode: String,
     pub chunk_size: usize,
-    pub ipw: bool,
+    pub importance_weighted: bool,
 }
 
 pub fn plot_label_hist(path: &Path, y_pred: &[i64]) -> Result<()> {
@@ -189,14 +189,14 @@ pub fn write_summaries(
     hp: &HParams,
     batch_mode: &str,
     chunk_size: usize,
-    ipw: bool,
+    importance_weighted: bool,
 ) -> Result<()> {
     let mut csv = String::from(
-        "file,n_rows,n_features,n_eval,n_noise_true,n_unassigned,n_true_clusters,n_pred_clusters,ari,nmi,purity,window_ari,window_nmi,window_purity,k,x,t,chi,zeta,rho,target_sampling_rate,batch_mode,chunk_size,ipw\n",
+        "file,n_rows,n_features,n_eval,n_noise_true,n_unassigned,n_true_clusters,n_pred_clusters,ari,nmi,purity,window_ari,window_nmi,window_purity,k,x,t,chi,zeta,rho,target_sampling_rate,neutral_ratio,max_weight,batch_mode,chunk_size,importance_weighted\n",
     );
     let mut md = String::from("# SDOstream-clust evaluation\n\n");
     md.push_str(&format!(
-        "Window size: `{window}` · batch-mode: `{}` · chunk-size: `{chunk_size}` · ipw: `{ipw}`\n\n",
+        "Window size: `{window}` · batch-mode: `{}` · chunk-size: `{chunk_size}` · importance_weighted: `{importance_weighted}`\n\n",
         batch_mode
     ));
     md.push_str(&format!("{hp}\n\n"));
@@ -218,7 +218,7 @@ h2 { margin-top: 2rem; }
 "#,
     );
     html.push_str(&format!(
-        "<p>Window size: <code>{window}</code> · batch-mode: <code>{}</code> · chunk-size: <code>{chunk_size}</code> · ipw: <code>{ipw}</code></p>",
+        "<p>Window size: <code>{window}</code> · batch-mode: <code>{}</code> · chunk-size: <code>{chunk_size}</code> · importance_weighted: <code>{importance_weighted}</code></p>",
         escape(batch_mode)
     ));
     html.push_str(&format!("<p><code>{}</code></p>", escape(&hp.to_string())));
@@ -245,7 +245,7 @@ h2 { margin-top: 2rem; }
             hparam_csv(hp),
             batch_mode,
             chunk_size,
-            ipw,
+            importance_weighted,
         ));
         md.push_str(&format!(
             "| {} | {} | {} | {} | {} | {} |\n",
@@ -304,8 +304,16 @@ h2 { margin-top: 2rem; }
 
 fn hparam_csv(h: &HParams) -> String {
     format!(
-        "{},{},{},{},{},{},{}",
-        h.k, h.x, h.t, h.chi, h.zeta, h.rho, h.target_sampling_rate
+        "{},{},{},{},{},{},{},{},{}",
+        h.k,
+        h.x,
+        h.t,
+        h.chi,
+        h.zeta,
+        h.rho,
+        h.target_sampling_rate,
+        h.neutral_ratio,
+        h.max_weight
     )
 }
 
@@ -316,11 +324,11 @@ pub fn write_search_reports(
     meta: &SearchMeta,
 ) -> Result<()> {
     let mut csv = String::from(
-        "trial,k,x,t,chi,zeta,rho,target_sampling_rate,n_files,mean_ari,std_ari,mean_nmi,std_nmi,mean_purity,std_purity,mean_n_unassigned,elapsed_s\n",
+        "trial,k,x,t,chi,zeta,rho,target_sampling_rate,neutral_ratio,max_weight,n_files,mean_ari,std_ari,mean_nmi,std_nmi,mean_purity,std_purity,mean_n_unassigned,elapsed_s\n",
     );
     let mut md = String::from("# SDOstream-clust hyperparameter search\n\n");
     md.push_str(&format!(
-        "Mode: `{}` · metric: `{}` · trials: `{}` · search-seed: `{}` · window: `{}` · batch-mode: `{}` · chunk-size: `{}` · ipw: `{}`\n\n",
+        "Mode: `{}` · metric: `{}` · trials: `{}` · search-seed: `{}` · window: `{}` · batch-mode: `{}` · chunk-size: `{}` · importance_weighted: `{}`\n\n",
         meta.mode.as_str(),
         meta.metric.as_str(),
         meta.n_trials,
@@ -328,10 +336,10 @@ pub fn write_search_reports(
         meta.window,
         meta.batch_mode,
         meta.chunk_size,
-        meta.ipw,
+        meta.importance_weighted,
     ));
-    md.push_str("| trial | k | x | t | chi | zeta | rho | rate | mean ARI | mean NMI | mean purity |\n");
-    md.push_str("|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|\n");
+    md.push_str("| trial | k | x | t | chi | zeta | rho | rate | neutral | max_w | mean ARI | mean NMI | mean purity |\n");
+    md.push_str("|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|\n");
 
     let mut html = String::from(
         r#"<!DOCTYPE html>
@@ -346,7 +354,7 @@ th { background: #f4f4f4; }
 "#,
     );
     html.push_str(&format!(
-        "<p>Mode: <code>{}</code> · metric: <code>{}</code> · trials: <code>{}</code> · search-seed: <code>{}</code> · window: <code>{}</code> · batch-mode: <code>{}</code> · chunk-size: <code>{}</code> · ipw: <code>{}</code></p>",
+        "<p>Mode: <code>{}</code> · metric: <code>{}</code> · trials: <code>{}</code> · search-seed: <code>{}</code> · window: <code>{}</code> · batch-mode: <code>{}</code> · chunk-size: <code>{}</code> · importance_weighted: <code>{}</code></p>",
         meta.mode.as_str(),
         meta.metric.as_str(),
         meta.n_trials,
@@ -354,10 +362,10 @@ th { background: #f4f4f4; }
         meta.window,
         escape(&meta.batch_mode),
         meta.chunk_size,
-        meta.ipw,
+        meta.importance_weighted,
     ));
     html.push_str("<p><a href=\"search.csv\">search.csv</a> · <a href=\"search_detail.csv\">search_detail.csv</a></p>");
-    html.push_str("<table><thead><tr><th>trial</th><th>k</th><th>x</th><th>t</th><th>chi</th><th>zeta</th><th>rho</th><th>rate</th><th>mean ARI</th><th>mean NMI</th><th>mean purity</th></tr></thead><tbody>");
+    html.push_str("<table><thead><tr><th>trial</th><th>k</th><th>x</th><th>t</th><th>chi</th><th>zeta</th><th>rho</th><th>rate</th><th>neutral</th><th>max_w</th><th>mean ARI</th><th>mean NMI</th><th>mean purity</th></tr></thead><tbody>");
 
     for t in trials {
         csv.push_str(&format!(
@@ -375,7 +383,7 @@ th { background: #f4f4f4; }
             format!("{:.4}", t.elapsed_s),
         ));
         md.push_str(&format!(
-            "| {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} |\n",
+            "| {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} |\n",
             t.trial,
             t.hparams.k,
             t.hparams.x,
@@ -384,12 +392,14 @@ th { background: #f4f4f4; }
             t.hparams.zeta,
             t.hparams.rho,
             t.hparams.target_sampling_rate,
+            t.hparams.neutral_ratio,
+            t.hparams.max_weight,
             fmt_score(t.mean_ari),
             fmt_score(t.mean_nmi),
             fmt_score(t.mean_purity),
         ));
         html.push_str(&format!(
-            "<tr><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td></tr>",
+            "<tr><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td></tr>",
             t.trial,
             t.hparams.k,
             t.hparams.x,
@@ -398,6 +408,8 @@ th { background: #f4f4f4; }
             t.hparams.zeta,
             t.hparams.rho,
             t.hparams.target_sampling_rate,
+            t.hparams.neutral_ratio,
+            t.hparams.max_weight,
             fmt_score(t.mean_ari),
             fmt_score(t.mean_nmi),
             fmt_score(t.mean_purity),
@@ -406,7 +418,7 @@ th { background: #f4f4f4; }
     html.push_str("</tbody></table></body></html>");
 
     let mut detail = String::from(
-        "trial,k,x,t,chi,zeta,rho,target_sampling_rate,file,n_rows,n_features,n_eval,n_noise_true,n_unassigned,n_true_clusters,n_pred_clusters,ari,nmi,purity,window_ari,window_nmi,window_purity,elapsed_s\n",
+        "trial,k,x,t,chi,zeta,rho,target_sampling_rate,neutral_ratio,max_weight,file,n_rows,n_features,n_eval,n_noise_true,n_unassigned,n_true_clusters,n_pred_clusters,ari,nmi,purity,window_ari,window_nmi,window_purity,elapsed_s\n",
     );
     for d in details {
         let e = &d.eval;

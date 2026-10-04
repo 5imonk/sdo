@@ -82,6 +82,12 @@ struct Args {
     seed: u64,
     #[arg(long, default_value = "0.2")]
     target_sampling_rate: FloatSpec,
+    /// Density ratio `r` at which complementarity weight is neutral (`w = 1`).
+    #[arg(long, default_value = "1.0")]
+    neutral_ratio: FloatSpec,
+    /// Asymptotic maximum complementarity weight (`w → max_weight` for large `r`).
+    #[arg(long, default_value = "2.0")]
+    max_weight: FloatSpec,
     /// `parallel` (default) or `incremental`. Used for evaluation and `--search`.
     #[arg(long, default_value = "parallel")]
     batch_mode: String,
@@ -103,9 +109,13 @@ struct Args {
     /// Skip the HTML scatter player. Ignored with `--search`.
     #[arg(long, default_value_t = false)]
     no_viz: bool,
-    /// Disable IPW sampling and observe weights (use unit hits like plain SDOstream).
-    #[arg(long, default_value_t = false)]
-    no_ipw: bool,
+    /// Disable complementarity-weighted sampling and observe (`w = 1`, like plain SDOstream).
+    #[arg(
+        long = "no-importance-weighted",
+        visible_alias = "no-ipw",
+        default_value_t = false
+    )]
+    no_importance_weighted: bool,
 }
 
 fn search_space(args: &Args) -> SearchSpace {
@@ -117,6 +127,8 @@ fn search_space(args: &Args) -> SearchSpace {
         zeta: args.zeta.clone(),
         rho: args.rho.clone(),
         target_sampling_rate: args.target_sampling_rate.clone(),
+        neutral_ratio: args.neutral_ratio.clone(),
+        max_weight: args.max_weight.clone(),
     }
 }
 
@@ -230,7 +242,9 @@ fn eval_file_with_preds(
         hp.k, hp.x, hp.rho, args.seed, hp.t, n_features, hp.chi, hp.zeta,
     )
     .with_target_sampling_rate(hp.target_sampling_rate)
-    .with_importance_weighted(!args.no_ipw);
+    .with_importance_weighted(!args.no_importance_weighted)
+    .with_neutral_ratio(hp.neutral_ratio)
+    .with_max_weight(hp.max_weight);
     if let Some(mode) = batch_mode(args)? {
         config = config.with_batch_mode(mode);
     }
@@ -488,7 +502,7 @@ fn run_search(args: &Args, files: &[PathBuf], report_root: &Path) -> Result<()> 
             window: args.window,
             batch_mode: args.batch_mode.clone(),
             chunk_size: args.chunk_size,
-            ipw: !args.no_ipw,
+            importance_weighted: !args.no_importance_weighted,
         },
     )?;
 
@@ -514,8 +528,16 @@ fn run_search(args: &Args, files: &[PathBuf], report_root: &Path) -> Result<()> 
 
 fn hp_brief(h: &HParams) -> String {
     format!(
-        "k={} x={} t={} chi={} zeta={} rho={} rate={}",
-        h.k, h.x, h.t, h.chi, h.zeta, h.rho, h.target_sampling_rate
+        "k={} x={} t={} chi={} zeta={} rho={} rate={} neutral={} max_w={}",
+        h.k,
+        h.x,
+        h.t,
+        h.chi,
+        h.zeta,
+        h.rho,
+        h.target_sampling_rate,
+        h.neutral_ratio,
+        h.max_weight
     )
 }
 
@@ -553,7 +575,7 @@ fn main() -> Result<()> {
         &hp,
         &args.batch_mode,
         args.chunk_size,
-        !args.no_ipw,
+        !args.no_importance_weighted,
     )?;
     eprintln!(
         "wrote {} (summary.csv, summary.md, index.html)",

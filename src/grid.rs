@@ -265,6 +265,8 @@ pub struct HParams {
     pub zeta: f64,
     pub rho: f64,
     pub target_sampling_rate: f64,
+    pub neutral_ratio: f64,
+    pub max_weight: f64,
 }
 
 impl HParams {
@@ -290,6 +292,12 @@ impl HParams {
             return false;
         }
         if self.target_sampling_rate <= 0.0 || !self.target_sampling_rate.is_finite() {
+            return false;
+        }
+        if self.neutral_ratio <= 0.0 || !self.neutral_ratio.is_finite() {
+            return false;
+        }
+        if self.max_weight <= 1.0 || !self.max_weight.is_finite() {
             return false;
         }
         true
@@ -321,6 +329,12 @@ impl HParams {
         if self.target_sampling_rate <= 0.0 || !self.target_sampling_rate.is_finite() {
             return Some("target_sampling_rate must be positive");
         }
+        if self.neutral_ratio <= 0.0 || !self.neutral_ratio.is_finite() {
+            return Some("neutral_ratio must be positive");
+        }
+        if self.max_weight <= 1.0 || !self.max_weight.is_finite() {
+            return Some("max_weight must be > 1");
+        }
         None
     }
 }
@@ -329,8 +343,16 @@ impl fmt::Display for HParams {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(
             f,
-            "k={} x={} t={} chi={} zeta={} rho={} target_sampling_rate={}",
-            self.k, self.x, self.t, self.chi, self.zeta, self.rho, self.target_sampling_rate
+            "k={} x={} t={} chi={} zeta={} rho={} target_sampling_rate={} neutral_ratio={} max_weight={}",
+            self.k,
+            self.x,
+            self.t,
+            self.chi,
+            self.zeta,
+            self.rho,
+            self.target_sampling_rate,
+            self.neutral_ratio,
+            self.max_weight
         )
     }
 }
@@ -344,6 +366,8 @@ pub struct SearchSpace {
     pub zeta: FloatSpec,
     pub rho: FloatSpec,
     pub target_sampling_rate: FloatSpec,
+    pub neutral_ratio: FloatSpec,
+    pub max_weight: FloatSpec,
 }
 
 impl SearchSpace {
@@ -355,6 +379,8 @@ impl SearchSpace {
             || !self.zeta.is_fixed()
             || !self.rho.is_fixed()
             || !self.target_sampling_rate.is_fixed()
+            || !self.neutral_ratio.is_fixed()
+            || !self.max_weight.is_fixed()
     }
 
     pub fn has_range(&self) -> bool {
@@ -365,6 +391,8 @@ impl SearchSpace {
             || self.zeta.is_range()
             || self.rho.is_range()
             || self.target_sampling_rate.is_range()
+            || self.neutral_ratio.is_range()
+            || self.max_weight.is_range()
     }
 
     pub fn as_fixed(&self) -> Result<HParams> {
@@ -376,6 +404,8 @@ impl SearchSpace {
             zeta: self.zeta.as_fixed()?,
             rho: self.rho.as_fixed()?,
             target_sampling_rate: self.target_sampling_rate.as_fixed()?,
+            neutral_ratio: self.neutral_ratio.as_fixed()?,
+            max_weight: self.max_weight.as_fixed()?,
         })
     }
 }
@@ -388,6 +418,8 @@ pub fn expand_grid(space: &SearchSpace) -> Result<Vec<HParams>> {
     let zetas = space.zeta.grid_values()?;
     let rhos = space.rho.grid_values()?;
     let rates = space.target_sampling_rate.grid_values()?;
+    let neutrals = space.neutral_ratio.grid_values()?;
+    let max_weights = space.max_weight.grid_values()?;
 
     let mut out = Vec::new();
     let mut skipped = 0usize;
@@ -398,24 +430,30 @@ pub fn expand_grid(space: &SearchSpace) -> Result<Vec<HParams>> {
                     for &zeta in &zetas {
                         for &rho in &rhos {
                             for &target_sampling_rate in &rates {
-                                let hp = HParams {
-                                    k,
-                                    x,
-                                    t,
-                                    chi,
-                                    zeta,
-                                    rho,
-                                    target_sampling_rate,
-                                };
-                                if hp.is_valid() {
-                                    out.push(hp);
-                                } else {
-                                    skipped += 1;
-                                    eprintln!(
-                                        "skip invalid combo ({:?}): {}",
-                                        hp.reject_reason().unwrap_or("invalid"),
-                                        hp
-                                    );
+                                for &neutral_ratio in &neutrals {
+                                    for &max_weight in &max_weights {
+                                        let hp = HParams {
+                                            k,
+                                            x,
+                                            t,
+                                            chi,
+                                            zeta,
+                                            rho,
+                                            target_sampling_rate,
+                                            neutral_ratio,
+                                            max_weight,
+                                        };
+                                        if hp.is_valid() {
+                                            out.push(hp);
+                                        } else {
+                                            skipped += 1;
+                                            eprintln!(
+                                                "skip invalid combo ({:?}): {}",
+                                                hp.reject_reason().unwrap_or("invalid"),
+                                                hp
+                                            );
+                                        }
+                                    }
                                 }
                             }
                         }
@@ -460,6 +498,8 @@ fn sample_one_valid(space: &SearchSpace, rng: &mut ChaCha8Rng) -> Option<HParams
             zeta: space.zeta.sample(rng),
             rho: space.rho.sample(rng),
             target_sampling_rate: space.target_sampling_rate.sample(rng),
+            neutral_ratio: space.neutral_ratio.sample(rng),
+            max_weight: space.max_weight.sample(rng),
         };
         if hp.is_valid() {
             return Some(hp);
@@ -523,6 +563,8 @@ mod tests {
             zeta: FloatSpec::Fixed(0.5),
             rho: FloatSpec::Fixed(0.1),
             target_sampling_rate: FloatSpec::Fixed(0.2),
+            neutral_ratio: FloatSpec::Fixed(1.0),
+            max_weight: FloatSpec::Fixed(2.0),
         };
         let trials = expand_grid(&space).unwrap();
         assert_eq!(trials.len(), 3);
@@ -539,6 +581,8 @@ mod tests {
             zeta: FloatSpec::Fixed(0.5),
             rho: FloatSpec::Fixed(0.1),
             target_sampling_rate: FloatSpec::Fixed(0.2),
+            neutral_ratio: FloatSpec::Fixed(1.0),
+            max_weight: FloatSpec::Fixed(2.0),
         };
         assert!(expand_grid(&space).is_err());
     }
@@ -553,6 +597,8 @@ mod tests {
             zeta: FloatSpec::Range { lo: 0.1, hi: 0.9 },
             rho: FloatSpec::Range { lo: 0.05, hi: 0.3 },
             target_sampling_rate: FloatSpec::Fixed(0.2),
+            neutral_ratio: FloatSpec::Fixed(1.0),
+            max_weight: FloatSpec::Fixed(2.0),
         };
         let mut a = ChaCha8Rng::seed_from_u64(1);
         let mut b = ChaCha8Rng::seed_from_u64(1);

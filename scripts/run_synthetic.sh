@@ -15,7 +15,9 @@ fi
 
 cd "$ROOT"
 extra=()
-[[ -n "${NO_IPW:-}" ]] && extra+=(--no-ipw)
+if [[ -n "${NO_IMPORTANCE_WEIGHTED:-}" || -n "${NO_IPW:-}" ]]; then
+  extra+=(--no-importance-weighted)
+fi
 shopt -s nullglob
 
 for dir in "$SYN"/*/; do

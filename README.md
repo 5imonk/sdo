@@ -85,11 +85,11 @@ This can take a while (eight families × ~20 ARFFs).
 ./scripts/run_example_real.sh --k 80 --t 200
 ```
 
-Set `NO_IPW=1` to pass `--no-ipw` (unit sampling/observe weights). CLI flags after the script still override.
+Set `NO_IMPORTANCE_WEIGHTED=1` or `NO_IPW=1` to pass `--no-importance-weighted` (unit sampling/observe weights). CLI flags after the script still override.
 
 ```bash
-NO_IPW=1 ./scripts/run_example_real.sh
-./scripts/run_example_real.sh --no-ipw --k 80
+NO_IMPORTANCE_WEIGHTED=1 ./scripts/run_example_real.sh
+./scripts/run_example_real.sh --no-importance-weighted --k 80
 ```
 
 ## Expected data
@@ -112,7 +112,7 @@ Plots and summaries are stored under `--out-dir` plus a path derived from the in
 | File | Content |
 |------|---------|
 | `index.html` | Summary table plus per-dataset plots and scatter player |
-| `summary.csv` | One row per ARFF, including hyperparameters (`target_sampling_rate`, `batch_mode`, …) |
+| `summary.csv` | One row per ARFF, including hyperparameters (`target_sampling_rate`, `neutral_ratio`, `max_weight`, `batch_mode`, …) |
 | `summary.md` | Same metrics as a Markdown table plus hyperparameter header |
 | `{stem}_hist.svg` | Histogram of predicted cluster labels |
 | `{stem}_clusters.svg` | Cumulative unique predicted labels vs. stream index |
@@ -144,19 +144,21 @@ Defaults match a first clustering pass, not a paper grid search.
 |------|---------|------|
 | `--k` | 100 | Observer count |
 | `--x` | 5 | Neighbours for fit / score / labelling |
-| `--t` | 10000 | Memory length `T` (fading) |
-| `--chi` | 2 | Local cutoff rank `χ` |
-| `--zeta` | 0.5 | Mix `ζ` of local vs. global cutoff |
+| `--t` | 250 | Memory length `T` (fading) |
+| `--chi` | 15 | Graph cutoff rank `χ` |
+| `--zeta` | 0.5 | Mix `ζ` of graph vs. global cutoff |
 | `--rho` | 0.1 | Idle-observer fraction |
 | `--seed` | 0 | RNG (init + sampling) |
 | `--target-sampling-rate` | 0.2 | Target samples per time unit |
+| `--neutral-ratio` | 1.0 | Density ratio `r` where complementarity weight is neutral (`w = 1`) |
+| `--max-weight` | 2.0 | Asymptotic max complementarity weight (`w → max_weight`) |
 | `--batch-mode` | `parallel` | Or `incremental` (evaluation and `--search`) |
 | `--chunk-size` | 16 | Used with `--batch-mode parallel` |
 | `--window` | 1000 | Trailing window for extra metrics **and** the scatter player (last-N points; `--window 0` shows all) |
 | `--write-predictions` | off | Per-point CSV |
 | `--viz-x` / `--viz-y` | 0 / 1 | Feature indices for the scatter player. With one feature, y is the stream index |
 | `--no-viz` | off | Skip `{stem}_scatter.html` |
-| `--no-ipw` | off | Disable IPW sampling and observe weights (`w=1`); default is IPW on |
+| `--no-importance-weighted` | off | Disable complementarity-weighted sampling/observe (`w=1`); alias `--no-ipw` |
 
 Example: exact incremental learn + predictions dump:
 
@@ -186,17 +188,17 @@ Then open `out/example/concept_drift/index.html` or `concept_drift_scatter.html`
 
 `--search grid` or `--search random` over `--file` (one ARFF) or `--glob` (a folder/family). No SVGs and no `--write-predictions`. Ranking uses `--metric ari|nmi|purity` (default `ari`); with `--glob` that is the **mean** across files (`std` and `n_files` in the CSV).
 
-Without `--search`, `--k` / `--x` / `--t` / `--chi` / `--zeta` / `--rho` / `--target-sampling-rate` must be a single value. Lists or ranges require `--search`.
+Without `--search`, `--k` / `--x` / `--t` / `--chi` / `--zeta` / `--rho` / `--target-sampling-rate` / `--neutral-ratio` / `--max-weight` must be a single value. Lists or ranges require `--search`. `--no-importance-weighted` is a global meta switch (not searched).
 
 | Spec | Example | Grid | Random |
 |------|---------|------|--------|
 | Fixed | `--k 100` | that value | that value |
 | List | `--k 50,100` | cartesian product | uniform from the set |
-| Range `lo:hi` | `--k 50:200` | error | inclusive uniform (`k`/`x`/`chi` integer; `t`/`zeta`/`rho`/`target-sampling-rate` float) |
+| Range `lo:hi` | `--k 50:200` | error | inclusive uniform (`k`/`x`/`chi` integer; `t`/`zeta`/`rho`/`target-sampling-rate`/`neutral-ratio`/`max-weight` float) |
 
-Invalid combos (`x > k`, too few active observers, `chi == 0`, `zeta` outside `[0, 1]`, …) are skipped (grid) or redrawn (random, up to 100 attempts per trial). `--seed` is the model RNG; `--search-seed` (default `0`) only draws random hyperparameters. `--n-trials` is required for `random` and forbidden for `grid`.
+Invalid combos (`x > k`, too few active observers, `chi == 0`, `zeta` outside `[0, 1]`, `neutral_ratio ≤ 0`, `max_weight ≤ 1`, …) are skipped (grid) or redrawn (random, up to 100 attempts per trial). `--seed` is the model RNG; `--search-seed` (default `0`) only draws random hyperparameters. `--n-trials` is required for `random` and forbidden for `grid`.
 
-Output under the usual report root (`index.html`, `search.csv`, `search_detail.csv`, `search.md`). `search.csv` is one row per trial (best first); `search_detail.csv` is one row per trial × dataset. Both include `target_sampling_rate`; Markdown/HTML show it as `rate`. Evaluation summaries (`summary.csv` / `summary.md` / `index.html`) record the same hyperparameters plus `batch_mode`. `--batch-mode` / `--chunk-size` apply to search as well as a single evaluation.
+Output under the usual report root (`index.html`, `search.csv`, `search_detail.csv`, `search.md`). `search.csv` is one row per trial (best first); `search_detail.csv` is one row per trial × dataset. Both include `target_sampling_rate`, `neutral_ratio`, and `max_weight`; Markdown/HTML show the rate as `rate`. Evaluation summaries (`summary.csv` / `summary.md` / `index.html`) record the same hyperparameters plus `batch_mode` and `importance_weighted`. `--batch-mode` / `--chunk-size` apply to search as well as a single evaluation.
 
 Grid:
 
@@ -214,7 +216,8 @@ cargo run --release -- \
   --data-dir ../data --out-dir out \
   --file synthetic/sequential_clean/sequentialdata_clean_1.arff \
   --search random --n-trials 40 --search-seed 1 \
-  --k 50:200 --x 3:10 --t 50:500 --chi 2:20 --zeta 0.1:0.9 --rho 0.05:0.3
+  --k 50:200 --x 3:10 --t 50:500 --chi 2:20 --zeta 0.1:0.9 --rho 0.05:0.3 \
+  --neutral-ratio 0.5:2 --max-weight 1.5:4
 ```
 
 [`scripts/run_synthetic.sh`](scripts/run_synthetic.sh) forwards extra flags, including `--search`.
