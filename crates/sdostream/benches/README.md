@@ -2,7 +2,7 @@
 
 ## Zweck
 
-Criterion- und Python-Benchmarks für **SDOstream**. Performance-Smoke, kein CI-Gate / kein Regression-Gate.
+Criterion-Benchmarks für **SDOstream**. Performance-Smoke, kein CI-Gate / kein Regression-Gate.
 
 ## Rust (`sdostream_bench.rs`)
 
@@ -34,20 +34,9 @@ cargo bench -p sdostream -- learn_chunk_tree/active_k500_d128
 # → crates/sdostream/benches/learn_chunk_tree_results.tsv
 ```
 
-## Python (`benches/test_sdostream_bench.py`)
-
-pytest-benchmark, gespiegelt zu den Rust-Szenarien (`learn` incremental/parallel, `row_wise`, Python-1-Zeilen-Loop). Liegt **nicht** unter dem Default-`testpaths` (`tests/`).
-
-```bash
-maturin develop --release
-pip install -e ".[dev]"
-pytest benches/ --benchmark-only
-```
-
 ## Hinweise
 
 - Deutlich langsamer als Batch-`sdo`, da jeder Schritt das Modell aktualisiert.
 - Batch-Benchmarks: [`crates/sdo/benches/README.md`](../sdo/benches/README.md).
-- Python-Batch-Calls sollten nahe an Rust liegen; `python_loop_1row` zeigt FFI-Kosten.
 - Flamegraph / `perf` für `learn_parallel`: [`FLAMEGRAPH.md`](FLAMEGRAPH.md).
 - Ausgewertete Findings: [`PROFILE_FINDINGS.md`](PROFILE_FINDINGS.md).
