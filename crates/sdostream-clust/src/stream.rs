@@ -226,11 +226,12 @@ impl SdoStreamClust {
         let y_for = |i: usize| i as f64;
         let neutral_ratio = self.config.neutral_ratio;
         let max_weight = self.config.max_weight;
-        let snap = |model: &SdoStreamClustModel, i: usize| {
+        let snap = |model: &SdoStreamClustModel, i: usize, now: f64| {
             model.observer_scatter_snapshot(
                 x_idx,
                 y_idx,
                 y_for(i),
+                now,
                 neutral_ratio,
                 max_weight,
             )
@@ -250,7 +251,7 @@ impl SdoStreamClust {
                         &mut self.rng,
                         &mut self.session,
                     ));
-                    frames[i] = snap(&self.model, i);
+                    frames[i] = snap(&self.model, i, times_vec[i]);
                 }
                 outcomes
             }
@@ -295,11 +296,15 @@ impl SdoStreamClust {
                             label: *label,
                         };
                     }
+                    let batch_now = indices
+                        .last()
+                        .map(|&i| times_vec[i])
+                        .unwrap_or(self.session.last_batch_end_time);
                     if let Some(&last_i) = indices.last() {
                         self.session.advance(times_vec[last_i], indices.len());
                     }
                     for &i in &indices {
-                        frames[i] = snap(&self.model, i);
+                        frames[i] = snap(&self.model, i, batch_now);
                     }
                     row = chunk_end;
                 }

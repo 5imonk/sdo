@@ -87,7 +87,17 @@ impl ClusterLabelState {
         }
     }
 
-    /// Normalized L_ω contributions for one observer (empty if no mass).
+    /// Raw L_ω contributions for one observer (empty if missing / no entries), sorted by label.
+    pub(crate) fn raw_distribution(&self, obs: ObserverIndex) -> Vec<(i64, f64)> {
+        let Some(hist) = self.history.get(&obs) else {
+            return Vec::new();
+        };
+        let mut out: Vec<(i64, f64)> = hist.observations.iter().map(|(&c, &w)| (c, w)).collect();
+        out.sort_by_key(|&(c, _)| c);
+        out
+    }
+
+    /// Normalized L_ω contributions for one observer (empty if no mass), sorted by label.
     pub(crate) fn normalized_distribution(&self, obs: ObserverIndex) -> Vec<(i64, f64)> {
         let Some(hist) = self.history.get(&obs) else {
             return Vec::new();
@@ -96,10 +106,13 @@ impl ClusterLabelState {
         if total <= 0.0 {
             return Vec::new();
         }
-        hist.observations
+        let mut out: Vec<(i64, f64)> = hist
+            .observations
             .iter()
             .map(|(&c, &w)| (c, w / total))
-            .collect()
+            .collect();
+        out.sort_by_key(|&(c, _)| c);
+        out
     }
 
     /// Point label from up to `x` active neighbors in `nearest` (order preserved).

@@ -8,7 +8,7 @@ use sdo::{
 
 use crate::config::SdoStreamConfig;
 use crate::error::{Result, SdoStreamError};
-use crate::observer::{batch_age, faded_obs_count, StreamMeta};
+use crate::observer::{batch_age, faded_age, faded_obs_count, StreamMeta};
 use crate::rank_cache::RankCache;
 
 /// Dynamic streaming SDO model: [`SdoModel`] core plus fading and per-observer times.
@@ -164,6 +164,23 @@ impl SdoStreamModel {
 
     pub fn coords(&self, obs: ObserverIndex) -> Option<Vec<f64>> {
         self.core.coords(obs)
+    }
+
+    /// Raw fit observation count stored in the tree (unfaded).
+    pub fn count(&self, obs: ObserverIndex) -> Option<f64> {
+        self.core.count(obs)
+    }
+
+    /// Faded fit observation count at `now`: `count · f^(now − obs_at)`.
+    pub fn faded_obs_count(&self, obs: ObserverIndex, now: f64) -> Option<f64> {
+        let meta = self.stream_meta.get(&obs)?;
+        Some(faded_obs_count(&self.core, meta, obs, self.fading, now))
+    }
+
+    /// Faded theoretical age at `now`: `age · f^(now − age_at)`.
+    pub fn faded_age(&self, obs: ObserverIndex, now: f64) -> Option<f64> {
+        let meta = self.stream_meta.get(&obs)?;
+        Some(faded_age(meta, self.fading, now))
     }
 
     pub fn set_count(&mut self, obs: ObserverIndex, count: f64) -> bool {

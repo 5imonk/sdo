@@ -36,16 +36,16 @@ impl ComplementarityParams {
     }
 }
 
-/// Complementarity weight from neighbor distances and per-neighbor `cutoff_x`.
+/// Complementarity ratio `r` and weight `w` from neighbor distances and per-neighbor `cutoff_x`.
 ///
 /// `neighbors` are `(observer, distance)` pairs (the `x` nearest of the query entity).
 /// `cutoff_x` maps each neighbor to its density cutoff; `None` / non-positive cutoffs are skipped.
-/// Returns [`NEUTRAL_WEIGHT`] when no valid ratio exists.
-pub(crate) fn complementarity_weight(
+/// Returns `(None, NEUTRAL_WEIGHT)` when no valid ratio exists.
+pub(crate) fn complementarity_ratio_and_weight(
     neighbors: &[(ObserverIndex, f64)],
     mut cutoff_x: impl FnMut(ObserverIndex) -> Option<f64>,
     params: ComplementarityParams,
-) -> f64 {
+) -> (Option<f64>, f64) {
     let mut min_ratio = f64::INFINITY;
     for &(obs, d) in neighbors {
         if !d.is_finite() || d < 0.0 {
@@ -60,14 +60,23 @@ pub(crate) fn complementarity_weight(
         min_ratio = min_ratio.min(d / c);
     }
     if !min_ratio.is_finite() {
-        return NEUTRAL_WEIGHT;
+        return (None, NEUTRAL_WEIGHT);
     }
     let w = params.max_weight * (params.scale * min_ratio).tanh();
     if w.is_finite() && w > 0.0 {
-        w
+        (Some(min_ratio), w)
     } else {
-        NEUTRAL_WEIGHT
+        (None, NEUTRAL_WEIGHT)
     }
+}
+
+/// Complementarity weight from neighbor distances and per-neighbor `cutoff_x`.
+pub(crate) fn complementarity_weight(
+    neighbors: &[(ObserverIndex, f64)],
+    cutoff_x: impl FnMut(ObserverIndex) -> Option<f64>,
+    params: ComplementarityParams,
+) -> f64 {
+    complementarity_ratio_and_weight(neighbors, cutoff_x, params).1
 }
 
 #[cfg(test)]
@@ -115,8 +124,11 @@ mod tests {
     fn uses_minimum_ratio_across_neighbors() {
         let neighbors = [(0usize, 4.0), (1usize, 0.5)];
         let p = params(1.0, 2.0);
-        let w = complementarity_weight(&neighbors, |_| Some(1.0), p);
-        let only_close = complementarity_weight(&[(1usize, 0.5)], fixed_cutoff(1.0), p);
+        let (r, w) = complementarity_ratio_and_weight(&neighbors, |_| Some(1.0), p);
+        let (r_close, only_close) =
+            complementarity_ratio_and_weight(&[(1usize, 0.5)], fixed_cutoff(1.0), p);
+        assert_eq!(r, Some(0.5));
+        assert_eq!(r_close, Some(0.5));
         assert!(
             (w - only_close).abs() < 1e-12,
             "w={w} only_close={only_close}"
@@ -126,9 +138,11 @@ mod tests {
     #[test]
     fn cold_start_is_neutral() {
         let p = params(1.0, 2.0);
-        let w = complementarity_weight(&[], fixed_cutoff(1.0), p);
+        let (r, w) = complementarity_ratio_and_weight(&[], fixed_cutoff(1.0), p);
+        assert!(r.is_none());
         assert!((w - NEUTRAL_WEIGHT).abs() < 1e-12);
-        let w2 = complementarity_weight(&[(0usize, 1.0)], |_| None, p);
+        let (r2, w2) = complementarity_ratio_and_weight(&[(0usize, 1.0)], |_| None, p);
+        assert!(r2.is_none());
         assert!((w2 - NEUTRAL_WEIGHT).abs() < 1e-12);
     }
 }

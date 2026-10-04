@@ -1,16 +1,18 @@
 use std::collections::HashMap;
 
 use rand_chacha::ChaCha8Rng;
-use sdostream::{batch_age, query_and_score, ObserverIndex, SdoStreamModel};
+use sdostream::{batch_age, ObserverIndex, SdoStreamModel};
 
-use crate::complementarity::{complementarity_weight, ComplementarityParams, NEUTRAL_WEIGHT};
+use crate::complementarity::{
+    complementarity_ratio_and_weight, complementarity_weight, ComplementarityParams, NEUTRAL_WEIGHT,
+};
 use crate::config::SdoStreamClustConfig;
 use crate::cutoff::CutoffCache;
 use crate::error::Result;
 use crate::label::ClusterLabelState;
 
 /// One live observer projected for scatter visualization.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct ObserverScatterPoint {
     /// Feature coordinate for the scatter x-axis (viz only).
     pub x: f64,
@@ -23,12 +25,18 @@ pub struct ObserverScatterPoint {
     pub cluster_of: Option<i64>,
     /// Stable observer identity (monotonic, never reused).
     pub observer_index: ObserverIndex,
-    /// Model-density cutoff (distance to the x-th other live observer).
-    pub density: Option<f64>,
-    /// Outlier score at the observer coordinates (same metric as stream points).
-    pub score: f64,
+    /// Complementarity ratio `r = min_j d / cutoff_x` (argument of `tanh`); `None` if cold.
+    pub complementarity_ratio: Option<f64>,
     /// Complementarity weight `w(o)` from current density neighbors.
     pub complementarity_weight: f64,
+    /// Faded fit observation count at snapshot time.
+    pub observations: f64,
+    /// `observations / faded_age` (replacement ratio); `None` if age ≤ 0.
+    pub normalized_observations: Option<f64>,
+    /// Raw cluster-observation history L_ω as `(label, weight)` pairs.
+    pub cluster_observations: Vec<(i64, f64)>,
+    /// Normalized L_ω (sums to 1 when non-empty).
+    pub normalized_cluster_observations: Vec<(i64, f64)>,
 }
 
 /// Clustering stream model: [`SdoStreamModel`] plus cutoffs, DFS components, and labels.
@@ -193,16 +201,19 @@ impl SdoStreamClustModel {
     /// Live observers as [`ObserverScatterPoint`] rows for scatter viz.
     ///
     /// `y_idx = None` uses `fallback_y` (stream index on a 1-D plot).
-    /// `neutral_ratio` / `max_weight` feed complementarity weights `w(o)`.
+    /// `now` fades obs_count/age; `neutral_ratio` / `max_weight` feed complementarity `w(o)`.
     pub fn observer_scatter_snapshot(
         &self,
         x_idx: usize,
         y_idx: Option<usize>,
         fallback_y: f64,
+        now: f64,
         neutral_ratio: f64,
         max_weight: f64,
     ) -> Vec<ObserverScatterPoint> {
         use crate::batch::UNASSIGNED_LABEL;
+        let x_nn = self.stream.x();
+        let params = ComplementarityParams::new(neutral_ratio, max_weight);
         let mut out = Vec::new();
         for obs in self.stream.observer_indices() {
             let Some(coords) = self.stream.coords(obs) else {
@@ -219,10 +230,23 @@ impl SdoStreamClustModel {
             let active = self.stream.is_active(obs);
             let hard_label = self.labels.hard_label(obs).unwrap_or(UNASSIGNED_LABEL);
             let cluster_of = self.labels.cluster_of(obs);
-            let density = self.cutoffs.model_density(obs);
-            let score = query_and_score(&self.stream, &coords);
-            let complementarity_weight =
-                self.observer_complementarity_weight(obs, neutral_ratio, max_weight);
+            let (complementarity_ratio, complementarity_weight) =
+                match self.cutoffs.nearest_x(obs, x_nn) {
+                    Some(neighbors) => complementarity_ratio_and_weight(
+                        neighbors,
+                        |other| self.cutoffs.model_density(other),
+                        params,
+                    ),
+                    None => (None, NEUTRAL_WEIGHT),
+                };
+            let observations = self.stream.faded_obs_count(obs, now).unwrap_or(0.0);
+            let normalized_observations = self.stream.faded_age(obs, now).and_then(|age| {
+                if age > 0.0 && age.is_finite() {
+                    Some(observations / age)
+                } else {
+                    None
+                }
+            });
             out.push(ObserverScatterPoint {
                 x,
                 y,
@@ -230,9 +254,12 @@ impl SdoStreamClustModel {
                 hard_label,
                 cluster_of,
                 observer_index: obs,
-                density,
-                score,
+                complementarity_ratio,
                 complementarity_weight,
+                observations,
+                normalized_observations,
+                cluster_observations: self.labels.raw_distribution(obs),
+                normalized_cluster_observations: self.labels.normalized_distribution(obs),
             });
         }
         out
@@ -447,11 +474,11 @@ mod tests {
         let mut model = two_blob();
         model.fit(0.0, &[]);
         let k = model.stream.len();
-        let snap = model.observer_scatter_snapshot(0, None, 0.0, 1.0, 2.0);
+        let snap = model.observer_scatter_snapshot(0, None, 0.0, 0.0, 1.0, 2.0);
         assert_eq!(snap.len(), k);
         let n_active = snap.iter().filter(|p| p.active).count();
         assert!(n_active > 0 && n_active <= k);
-        assert!(snap.iter().all(|p| p.score.is_finite()));
+        assert!(snap.iter().all(|p| p.observations.is_finite()));
         assert!(snap
             .iter()
             .all(|p| p.complementarity_weight.is_finite() && p.complementarity_weight > 0.0));
