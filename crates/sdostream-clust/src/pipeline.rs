@@ -1,7 +1,7 @@
 //! Batch pipeline mirroring [`sdostream::process`], plus cluster fit and point labels.
 //!
-//! Order: query → a-priori IPW weights → sample → repair → observe(+w) → cluster fit →
-//! predict → age.
+//! Order: query → complementarity `w(p)` → sample → repair → density-cutoff refresh →
+//! observe(`+w(o)`) → cluster fit → predict → age.
 
 use rand_chacha::ChaCha8Rng;
 use sdo::ObserverIndex;
@@ -61,7 +61,7 @@ fn predict(
         .collect()
 }
 
-/// One batch: query → prior/IPW → sample → repair → observe(+w) → cluster fit → predict → age.
+/// One batch: query → `w(p)` → sample → repair → density refresh → observe(`w(o)`) → fit → predict.
 pub fn process(
     model: &mut SdoStreamClustModel,
     config: &SdoStreamClustConfig,
@@ -82,11 +82,13 @@ pub fn process(
     model.stream.fit(last_batch_end_time);
     let mut nearest = sdostream::query(&model.stream, points, fit_only, &mut timings);
 
-    // A-priori labels from pre-repair nearest; IPW weights for sampling and observe.
-    let use_ipw = config.importance_weighted && !fit_only;
-    let weights = if use_ipw {
-        let (_priors, weights) = model.prior_labels_and_weights(&nearest, timestamps);
-        Some(weights)
+    let use_weights = config.importance_weighted && !fit_only;
+    let sample_weights = if use_weights {
+        Some(model.point_complementarity_weights(
+            points,
+            config.neutral_ratio,
+            config.max_weight,
+        ))
     } else {
         None
     };
@@ -95,7 +97,7 @@ pub fn process(
         &config.stream,
         timestamps,
         last_batch_end_time,
-        weights.as_deref(),
+        sample_weights.as_deref(),
         rng,
         &mut timings,
     );
@@ -121,17 +123,23 @@ pub fn process(
         sdostream::update(&mut nearest, &model.stream, points, &sampled);
     });
 
+    let batch_end = timestamps[n - 1];
+    if use_weights {
+        model.refresh_density_neighbors(batch_end);
+    }
+    let observer_weights = use_weights.then(|| {
+        model.observer_complementarity_weights(config.neutral_ratio, config.max_weight)
+    });
     sdostream::observe(
         &mut model.stream,
         &nearest,
         points,
         timestamps,
         fit_only,
-        weights.as_deref(),
+        observer_weights.as_ref(),
         &mut timings,
     );
 
-    let batch_end = timestamps[n - 1];
     model.fit(batch_end, timestamps);
 
     let row_new = row_sampled_observers(&sampled_flags, &sampled);
@@ -153,7 +161,7 @@ pub fn process_point(
     rng: &mut ChaCha8Rng,
     session: StreamSession,
 ) -> (f64, bool, i64) {
-    let mut outcomes = process(
+    let outcomes = process(
         model,
         config,
         &[point],
@@ -163,5 +171,8 @@ pub fn process_point(
         session.last_batch_end_time,
         None,
     );
-    outcomes.pop().unwrap_or((0.0, false, UNASSIGNED_LABEL))
+    outcomes
+        .into_iter()
+        .next()
+        .expect("process_point yields one outcome")
 }

@@ -210,9 +210,9 @@ impl SdoStreamClust {
         ))
     }
 
-    pub fn local_cutoff(&mut self, obs: ObserverIndex) -> Option<f64> {
+    pub fn graph_cutoff(&mut self, obs: ObserverIndex) -> Option<f64> {
         self.model
-            .local_cutoff(obs, self.session.last_batch_end_time)
+            .graph_cutoff(obs, self.session.last_batch_end_time)
     }
 
     pub fn global_cutoff(&mut self) -> f64 {

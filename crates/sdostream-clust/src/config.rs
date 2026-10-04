@@ -6,16 +6,20 @@ use crate::error::{Result, SdoStreamClustError};
 #[derive(Debug, Clone)]
 pub struct SdoStreamClustConfig {
     pub stream: SdoStreamConfig,
-    /// Rank of the nearest active neighbor used for the local cutoff (`χ ≥ 1`).
+    /// Rank of the nearest active neighbor used for the graph cutoff (`χ ≥ 1`).
     pub chi: usize,
-    /// Mix weight in `[0, 1]`: `final = ζ · local + (1 − ζ) · global`.
+    /// Mix weight in `[0, 1]`: `final = ζ · graph_cutoff + (1 − ζ) · global`.
     pub zeta: f64,
     /// Extra radius factor `ε ≥ 0`: nearest lists cover `global · (1 + ε)`.
     pub nearest_radius_safeguard: f64,
     /// Extra active neighbors kept beyond `χ` (prefix length for local/DFS).
     pub nearest_chi_safeguard: usize,
-    /// Inverse-probability sampling and observe weights (`w = 1/(y·p)`). Off → unit weights.
+    /// Complementarity-weighted sampling and observe. Off → unit weights.
     pub importance_weighted: bool,
+    /// Density ratio `r` at which complementarity weight is neutral (`w = 1`).
+    pub neutral_ratio: f64,
+    /// Asymptotic maximum complementarity weight (`w → max_weight` for large `r`).
+    pub max_weight: f64,
 }
 
 impl SdoStreamClustConfig {
@@ -36,6 +40,8 @@ impl SdoStreamClustConfig {
             nearest_radius_safeguard: 0.2,
             nearest_chi_safeguard: 0,
             importance_weighted: true,
+            neutral_ratio: 1.0,
+            max_weight: 2.0,
         }
     }
 
@@ -75,6 +81,16 @@ impl SdoStreamClustConfig {
         self
     }
 
+    pub fn with_neutral_ratio(mut self, neutral_ratio: f64) -> Self {
+        self.neutral_ratio = neutral_ratio;
+        self
+    }
+
+    pub fn with_max_weight(mut self, max_weight: f64) -> Self {
+        self.max_weight = max_weight;
+        self
+    }
+
     pub fn chi(&self) -> usize {
         self.chi
     }
@@ -98,6 +114,16 @@ impl SdoStreamClustConfig {
         if !self.nearest_radius_safeguard.is_finite() || self.nearest_radius_safeguard < 0.0 {
             return Err(SdoStreamClustError::InvalidNearestRadiusSafeguard {
                 epsilon: self.nearest_radius_safeguard,
+            });
+        }
+        if !self.neutral_ratio.is_finite() || self.neutral_ratio <= 0.0 {
+            return Err(SdoStreamClustError::InvalidNeutralRatio {
+                neutral_ratio: self.neutral_ratio,
+            });
+        }
+        if !self.max_weight.is_finite() || self.max_weight <= 1.0 {
+            return Err(SdoStreamClustError::InvalidMaxWeight {
+                max_weight: self.max_weight,
             });
         }
         Ok(())
