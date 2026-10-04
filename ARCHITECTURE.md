@@ -390,9 +390,9 @@ flowchart TB
 | Typ / Feld | Rolle |
 | ---------- | ----- |
 | `SdoStreamClust` | Fassade analog `SdoStream`; Outcomes inkl. Cluster-Label |
-| `SdoStreamClustConfig` | `stream` plus `chi`, `zeta`, `nearest_radius_safeguard` (`ε`, Default `0.2`), `nearest_chi_safeguard` (Default `0`) |
+| `SdoStreamClustConfig` | `stream` plus `chi` (`f64`: Prop in `(0,1]` → `max(3, ⌊chi·k⌋)`, oder absolute Ganzzahl `≥ 3`), `zeta`, `e` (Min. Komponentengröße, Default `3`), `nearest_radius_safeguard` (`ε`, Default `0.2`), `nearest_chi_safeguard` (Default `0`), `importance_weighted_sampling` (Default an) / `importance_weighted_observe` (Default aus) |
 | `SdoStreamClustModel` | `SdoStreamModel` + `CutoffCache` + Labels |
-| `CutoffCache` | `nearest` (Distanz aufsteigend, aktiv **und** idle, nicht auf `χ` gekürzt), `local`, lagged `global`, DFS-`clusters` |
+| `CutoffCache` | `nearest` (Distanz aufsteigend, aktiv **und** idle, nicht auf `χ` gekürzt), `local`, lagged `global`, DFS-`clusters` (nur Komponenten mit Größe ≥ `e`) |
 
 ### Nearest-Listen und Cutoffs
 
@@ -403,6 +403,7 @@ Nach Stream-`fit` (Active/Idle) repariert `CutoffCache` die Listen inkrementell:
 3. **Lokal:** Distanz zum `χ`-ten **aktiven** Nachbarn in der Liste.
 4. **Global:** Median der Locals; DFS nutzt den **lagged** Wert der vorherigen Epoche (`final = ζ · local + (1 − ζ) · global`).
 5. Kante im Graph nur wenn die Distanz **beidseitig** unter dem jeweiligen Final-Cutoff liegt.
+6. **Cluster:** nur DFS-Komponenten mit Größe ≥ `e` (Default `3`) erhalten semantische Labels.
 
 Pipeline: query → sample → repair `nearest` (Stream) → observe → **cluster fit** (Listen + DFS + Labels) → predict (Score + Label) → age.
 

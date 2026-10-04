@@ -1,7 +1,7 @@
 //! Batch pipeline mirroring [`sdostream::process`], plus cluster fit and point labels.
 //!
-//! Order: query → complementarity `w(p)` → sample → repair → density-cutoff refresh →
-//! observe(`+w(o)`) → cluster fit → predict → age.
+//! Order: query → optional complementarity `w(p)` → sample → repair → optional density
+//! refresh + observe(`+w(o)`) → cluster fit → predict → age.
 
 use rand_chacha::ChaCha8Rng;
 use sdo::ObserverIndex;
@@ -61,7 +61,7 @@ fn predict(
         .collect()
 }
 
-/// One batch: query → `w(p)` → sample → repair → density refresh → observe(`w(o)`) → fit → predict.
+/// One batch: query → optional `w(p)` → sample → repair → optional observe(`w(o)`) → fit → predict.
 pub fn process(
     model: &mut SdoStreamClustModel,
     config: &SdoStreamClustConfig,
@@ -82,8 +82,9 @@ pub fn process(
     model.stream.fit(last_batch_end_time);
     let mut nearest = sdostream::query(&model.stream, points, fit_only, &mut timings);
 
-    let use_weights = config.importance_weighted && !fit_only;
-    let sample_weights = if use_weights {
+    let weighted_sampling = config.importance_weighted_sampling && !fit_only;
+    let weighted_observe = config.importance_weighted_observe && !fit_only;
+    let sample_weights = if weighted_sampling {
         Some(model.point_complementarity_weights(
             points,
             config.neutral_ratio,
@@ -124,10 +125,10 @@ pub fn process(
     });
 
     let batch_end = timestamps[n - 1];
-    if use_weights {
+    if weighted_observe {
         model.refresh_density_neighbors(batch_end);
     }
-    let observer_weights = use_weights.then(|| {
+    let observer_weights = weighted_observe.then(|| {
         model.observer_complementarity_weights(config.neutral_ratio, config.max_weight)
     });
     sdostream::observe(

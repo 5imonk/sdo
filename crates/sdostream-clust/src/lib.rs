@@ -2,8 +2,12 @@
 //!
 //! Per-observer cutoffs from nearest lists: `graph_cutoff` (χ-th active, clustering DFS) and
 //! `model_density` (x-th any observer, complementarity). Plus `zeta` mix / global median, DFS
-//! components, semantic labels (Algorithm 3.5), and L_ω updates with batch age. The stream
-//! `process` uses complementarity-weighted sampling (`w(p)`) and observe hits (`w(o)`):
+//! components (kept only if size ≥ `e`), semantic labels (Algorithm 3.5), and L_ω updates with
+//! batch age. χ input is a single `f64`: proportion in `(0, 1]` → `max(3, ⌊chi · k⌋)`,
+//! or absolute integer rank `≥ 3`.
+//!
+//! Complementarity weights are optional and independent:
+//! sampling (`w(p)`, default on) vs observe hits (`w(o)`, default off):
 //! `w = max_weight · tanh(γ · min d/model_density)` with
 //! `γ = artanh(1/max_weight) / neutral_ratio`.
 //!
