@@ -1,4 +1,5 @@
 use anyhow::{bail, Context, Result};
+use sdostream_clust::ObserverScatterPoint;
 use std::fs;
 use std::path::Path;
 
@@ -16,7 +17,9 @@ pub fn write_scatter_html(
     x_idx: usize,
     y_idx: usize,
     window: usize,
-    observer_frames: Option<&[Vec<(f64, f64, bool, i64)>]>,
+    // Stream rows per model update (`chunk_size` in parallel, `1` in incremental).
+    step: usize,
+    observer_frames: Option<&[Vec<ObserverScatterPoint>]>,
 ) -> Result<()> {
     let n = y_true.len();
     if n_features == 0 {
@@ -53,11 +56,18 @@ pub fn write_scatter_html(
         }
     }
 
+    let step = step.max(1);
+    let fast_step = step.saturating_mul(5).max(step);
+
     let mut json = String::with_capacity(n * 24);
     json.push_str("{\"n\":");
     json.push_str(&n.to_string());
     json.push_str(",\"window\":");
     json.push_str(&window.to_string());
+    json.push_str(",\"step\":");
+    json.push_str(&step.to_string());
+    json.push_str(",\"fast_step\":");
+    json.push_str(&fast_step.to_string());
     json.push_str(",\"x_idx\":");
     json.push_str(&x_idx.to_string());
     json.push_str(",\"y_idx\":");
@@ -82,6 +92,14 @@ pub fn write_scatter_html(
     let mut obs_y = Vec::new();
     let mut obs_active = Vec::new();
     let mut obs_label = Vec::new();
+    let mut obs_index = Vec::new();
+    let mut obs_cluster = Vec::new();
+    let mut obs_r = Vec::new();
+    let mut obs_compl = Vec::new();
+    let mut obs_observations = Vec::new();
+    let mut obs_norm_obs = Vec::new();
+    let mut obs_cluster_hist = Vec::new();
+    let mut obs_cluster_hist_norm = Vec::new();
     if let Some(frames) = observer_frames {
         if frames.len() != n {
             bail!(
@@ -90,10 +108,19 @@ pub fn write_scatter_html(
             );
         }
         obs_k = frames.first().map(|f| f.len()).unwrap_or(0);
-        obs_x.reserve(n * obs_k);
-        obs_y.reserve(n * obs_k);
-        obs_active.reserve(n * obs_k);
-        obs_label.reserve(n * obs_k);
+        let cap = n * obs_k;
+        obs_x.reserve(cap);
+        obs_y.reserve(cap);
+        obs_active.reserve(cap);
+        obs_label.reserve(cap);
+        obs_index.reserve(cap);
+        obs_cluster.reserve(cap);
+        obs_r.reserve(cap);
+        obs_compl.reserve(cap);
+        obs_observations.reserve(cap);
+        obs_norm_obs.reserve(cap);
+        obs_cluster_hist.reserve(cap);
+        obs_cluster_hist_norm.reserve(cap);
         for (i, frame) in frames.iter().enumerate() {
             if frame.len() != obs_k {
                 bail!(
@@ -101,11 +128,19 @@ pub fn write_scatter_html(
                     frame.len()
                 );
             }
-            for &(x, y, active, lab) in frame {
-                obs_x.push(x);
-                obs_y.push(y);
-                obs_active.push(i64::from(active));
-                obs_label.push(lab);
+            for p in frame {
+                obs_x.push(p.x);
+                obs_y.push(p.y);
+                obs_active.push(i64::from(p.active));
+                obs_label.push(p.hard_label);
+                obs_index.push(p.observer_index as i64);
+                obs_cluster.push(p.cluster_of);
+                obs_r.push(p.complementarity_ratio);
+                obs_compl.push(p.complementarity_weight);
+                obs_observations.push(p.observations);
+                obs_norm_obs.push(p.normalized_observations);
+                obs_cluster_hist.push(p.cluster_observations.clone());
+                obs_cluster_hist_norm.push(p.normalized_cluster_observations.clone());
             }
         }
     }
@@ -119,6 +154,22 @@ pub fn write_scatter_html(
     write_i64_array(&mut json, &obs_active);
     json.push_str(",\"obs_label\":");
     write_i64_array(&mut json, &obs_label);
+    json.push_str(",\"obs_index\":");
+    write_i64_array(&mut json, &obs_index);
+    json.push_str(",\"obs_cluster\":");
+    write_opt_i64_array(&mut json, &obs_cluster);
+    json.push_str(",\"obs_r\":");
+    write_opt_f64_array(&mut json, &obs_r);
+    json.push_str(",\"obs_compl\":");
+    write_f64_array(&mut json, &obs_compl);
+    json.push_str(",\"obs_observations\":");
+    write_f64_array(&mut json, &obs_observations);
+    json.push_str(",\"obs_norm_obs\":");
+    write_opt_f64_array(&mut json, &obs_norm_obs);
+    json.push_str(",\"obs_cluster_hist\":");
+    write_pair_list_array(&mut json, &obs_cluster_hist);
+    json.push_str(",\"obs_cluster_hist_norm\":");
+    write_pair_list_array(&mut json, &obs_cluster_hist_norm);
     json.push('}');
 
     let html = format!(
@@ -131,12 +182,23 @@ pub fn write_scatter_html(
 <style>
 body {{ font-family: sans-serif; margin: 1rem; color: #222; }}
 h1 {{ font-size: 1.1rem; margin: 0 0 0.6rem; }}
+.main {{ display: flex; gap: 1rem; flex-wrap: wrap; align-items: flex-start; }}
+.plots {{ flex: 1 1 640px; min-width: 280px; }}
 .row {{ display: flex; gap: 1rem; flex-wrap: wrap; }}
-.panel {{ flex: 1 1 320px; min-width: 280px; }}
+.panel {{ flex: 1 1 320px; min-width: 280px; position: relative; }}
 .panel h2 {{ font-size: 0.95rem; margin: 0 0 0.35rem; font-weight: 600; }}
-canvas {{ display: block; width: 100%; height: auto; background: #fafafa; border: 1px solid #ccc; }}
+.canvas-wrap {{ position: relative; }}
+canvas {{ display: block; width: 100%; height: auto; background: #fafafa; border: 1px solid #ccc; cursor: crosshair; touch-action: none; }}
+.sidebar {{ flex: 0 1 260px; min-width: 220px; border: 1px solid #ddd; padding: 0.7rem 0.85rem; background: #fafafa; font-size: 0.85rem; }}
+.sidebar h2 {{ font-size: 0.95rem; margin: 0 0 0.5rem; }}
+.sidebar dl {{ margin: 0; display: grid; grid-template-columns: auto 1fr; gap: 0.25rem 0.6rem; }}
+.sidebar dt {{ color: #666; }}
+.sidebar dd {{ margin: 0; font-variant-numeric: tabular-nums; }}
+.sidebar .empty {{ color: #888; }}
+.sidebar .missing {{ color: #a40; margin-top: 0.5rem; }}
 .controls {{ margin: 0.8rem 0; display: flex; flex-wrap: wrap; gap: 0.6rem 1rem; align-items: center; }}
 .controls input[type="range"] {{ flex: 1 1 200px; min-width: 120px; }}
+.controls select {{ padding: 0.25rem 0.4rem; }}
 button {{ padding: 0.3rem 0.7rem; }}
 .meta {{ color: #555; font-size: 0.85rem; }}
 .legend {{ font-size: 0.8rem; color: #444; margin-top: 0.6rem; }}
@@ -145,42 +207,110 @@ button {{ padding: 0.3rem 0.7rem; }}
 .legend th:first-child, .legend td:first-child {{ text-align: left; }}
 .legend .swatch {{ display: inline-block; width: 0.7rem; height: 0.7rem; border-radius: 50%; margin-right: 0.3rem; vertical-align: middle; border: 1px solid #333; }}
 .hint {{ color: #666; font-size: 0.8rem; margin: 0.2rem 0 0.6rem; }}
+#tooltip {{
+  display: none; position: fixed; z-index: 20; pointer-events: none;
+  background: rgba(30,30,30,0.92); color: #fff; font-size: 0.78rem;
+  padding: 0.4rem 0.55rem; border-radius: 4px; max-width: 240px;
+  box-shadow: 0 2px 8px rgba(0,0,0,0.25); line-height: 1.35;
+}}
+#tooltip strong {{ display: block; margin-bottom: 0.15rem; }}
+.brush {{
+  position: absolute; border: 1px solid rgba(30,90,180,0.9);
+  background: rgba(60,120,220,0.15); pointer-events: none; display: none;
+}}
 </style>
 </head>
 <body>
 <h1>{title_esc}</h1>
 <p class="meta" id="axes"></p>
-<div class="row">
-  <div class="panel"><h2>Ground truth</h2><canvas id="gt" width="640" height="480"></canvas></div>
-  <div class="panel"><h2>Predicted</h2><canvas id="pred" width="640" height="480"></canvas></div>
+<div class="main">
+  <div class="plots">
+    <div class="row">
+      <div class="panel"><h2>Ground truth</h2>
+        <div class="canvas-wrap">
+          <canvas id="gt" width="640" height="480"></canvas>
+          <div class="brush"></div>
+        </div>
+      </div>
+      <div class="panel"><h2>Predicted</h2>
+        <div class="canvas-wrap">
+          <canvas id="pred" width="640" height="480"></canvas>
+          <div class="brush"></div>
+        </div>
+      </div>
+    </div>
+  </div>
+  <aside class="sidebar" id="detail">
+    <h2>Observer detail</h2>
+    <p class="empty" id="detail-empty">Click an observer on the predicted canvas.</p>
+    <dl id="detail-body" style="display:none"></dl>
+    <p class="missing" id="detail-missing" style="display:none"></p>
+  </aside>
 </div>
 <div class="controls">
+  <button type="button" id="fastback" title="Jump back by 5× batch">««</button>
+  <button type="button" id="stepback" title="Jump back by one batch">«</button>
   <button type="button" id="play">Play</button>
+  <button type="button" id="stepfwd" title="Jump forward by one batch">»</button>
+  <button type="button" id="fastfwd" title="Jump forward by 5× batch">»»</button>
+  <label>speed
+    <select id="speed">
+      <option value="0.25">0.25×</option>
+      <option value="0.5">0.5×</option>
+      <option value="1" selected>1×</option>
+      <option value="2">2×</option>
+      <option value="4">4×</option>
+    </select>
+  </label>
   <input type="range" id="slider" min="0" max="0" value="0" step="1">
   <span id="tlabel">0 / 0</span>
   <label><input type="checkbox" id="all"> show all points</label>
+  <button type="button" id="resetview">Reset view</button>
 </div>
-<p class="hint">Predicted: small dots = stream points; large filled = active observers; large hollow = idle. Colour = cluster label.</p>
+<p class="hint">Predicted: small dots = stream points; large filled = active observers; large hollow = idle. Colour = hard_label. Hover observers for a tooltip; click for the sidebar. « / » step by batch size (model update); «« / »» jump 5× that. Drag to pan, wheel to zoom, Shift+drag to brush-zoom. Escape clears selection / brush.</p>
 <div class="legend" id="obscounts"></div>
+<div id="tooltip"></div>
 <script type="application/json" id="data">{json}</script>
 <script>
 (function () {{
   const D = JSON.parse(document.getElementById("data").textContent);
   const n = D.n;
   const win = D.window > 0 ? D.window : n;
+  const step = Math.max(1, D.step || 1);
+  const fastStep = Math.max(step, D.fast_step || step * 5);
   const gt = document.getElementById("gt");
   const pred = document.getElementById("pred");
   const slider = document.getElementById("slider");
   const playBtn = document.getElementById("play");
+  const stepBack = document.getElementById("stepback");
+  const stepFwd = document.getElementById("stepfwd");
+  const fastBack = document.getElementById("fastback");
+  const fastFwd = document.getElementById("fastfwd");
+  const speedSel = document.getElementById("speed");
   const tlabel = document.getElementById("tlabel");
   const allBox = document.getElementById("all");
+  const resetBtn = document.getElementById("resetview");
+  const tooltip = document.getElementById("tooltip");
+  const detailEmpty = document.getElementById("detail-empty");
+  const detailBody = document.getElementById("detail-body");
+  const detailMissing = document.getElementById("detail-missing");
   slider.max = Math.max(0, n - 1);
   slider.value = n > 0 ? n - 1 : 0;
+  stepBack.title = "Jump back by one batch (" + step + ")";
+  stepFwd.title = "Jump forward by one batch (" + step + ")";
+  fastBack.title = "Jump back by 5× batch (" + fastStep + ")";
+  fastFwd.title = "Jump forward by 5× batch (" + fastStep + ")";
 
   const yAxis = D.y_is_time ? "time (index)" : ("feature " + D.y_idx);
-  document.getElementById("axes").textContent =
-    "x: feature " + D.x_idx + " · y: " + yAxis +
-    (D.window > 0 ? " · default window: last " + D.window + " points" : "");
+  const axesEl = document.getElementById("axes");
+  function setAxesMeta(zoomed) {{
+    axesEl.textContent =
+      "x: feature " + D.x_idx + " · y: " + yAxis +
+      " · step: " + step + " · fast: " + fastStep +
+      (D.window > 0 ? " · default window: last " + D.window + " points" : "") +
+      (zoomed ? " · zoomed" : "");
+  }}
+  setAxesMeta(false);
 
   let xmin = Infinity, xmax = -Infinity, ymin = Infinity, ymax = -Infinity;
   for (let i = 0; i < n; i++) {{
@@ -201,6 +331,13 @@ button {{ padding: 0.3rem 0.7rem; }}
   if (!(ymax > ymin)) {{ ymax = ymin + 1; ymin -= 1; }}
   const padx = (xmax - xmin) * 0.05, pady = (ymax - ymin) * 0.05;
   xmin -= padx; xmax += padx; ymin -= pady; ymax += pady;
+  const dataBounds = {{ xmin: xmin, xmax: xmax, ymin: ymin, ymax: ymax }};
+  let view = {{ xmin: xmin, xmax: xmax, ymin: ymin, ymax: ymax }};
+
+  function viewIsZoomed() {{
+    return view.xmin !== dataBounds.xmin || view.xmax !== dataBounds.xmax ||
+      view.ymin !== dataBounds.ymin || view.ymax !== dataBounds.ymax;
+  }}
 
   function colorFor(label) {{
     if (label === -1) return "rgba(140,140,140,0.7)";
@@ -261,6 +398,145 @@ button {{ padding: 0.3rem 0.7rem; }}
     }}
   }}
 
+  function toPx(canvas, x, y) {{
+    const w = canvas.width, h = canvas.height;
+    const px = (x - view.xmin) / (view.xmax - view.xmin) * (w - 16) + 8;
+    const py = h - ((y - view.ymin) / (view.ymax - view.ymin) * (h - 16) + 8);
+    return {{ px: px, py: py }};
+  }}
+
+  function fromCanvasEvent(canvas, clientX, clientY) {{
+    const rect = canvas.getBoundingClientRect();
+    const sx = (clientX - rect.left) / rect.width * canvas.width;
+    const sy = (clientY - rect.top) / rect.height * canvas.height;
+    const w = canvas.width, h = canvas.height;
+    const x = view.xmin + (sx - 8) / (w - 16) * (view.xmax - view.xmin);
+    const y = view.ymin + (h - 8 - sy) / (h - 16) * (view.ymax - view.ymin);
+    return {{ x: x, y: y, sx: sx, sy: sy, rect: rect }};
+  }}
+
+  function fmtNum(v, digits) {{
+    if (v == null || !Number.isFinite(v)) return "—";
+    return Number(v).toFixed(digits);
+  }}
+
+  function fmtLabel(lab) {{
+    if (lab == null) return "—";
+    return lab === -1 ? "unassigned" : String(lab);
+  }}
+
+  function fmtHist(pairs, digits) {{
+    if (!pairs || !pairs.length) return "—";
+    return pairs.map(function (pw) {{
+      return fmtLabel(pw[0]) + ":" + fmtNum(pw[1], digits);
+    }}).join(", ");
+  }}
+
+  function obsAt(t, j) {{
+    const base = t * ok + j;
+    return {{
+      j: j,
+      x: D.obs_x[base],
+      y: D.obs_y[base],
+      active: D.obs_active[base],
+      hard_label: D.obs_label[base],
+      observer_index: D.obs_index[base],
+      cluster_of: D.obs_cluster[base],
+      complementarity_ratio: D.obs_r[base],
+      complementarity_weight: D.obs_compl[base],
+      observations: D.obs_observations[base],
+      normalized_observations: D.obs_norm_obs[base],
+      cluster_observations: D.obs_cluster_hist[base],
+      normalized_cluster_observations: D.obs_cluster_hist_norm[base]
+    }};
+  }}
+
+  function findObsByIndex(t, observerIndex) {{
+    if (!ok || t < 0) return null;
+    const base = t * ok;
+    for (let j = 0; j < ok; j++) {{
+      if (D.obs_index[base + j] === observerIndex) return obsAt(t, j);
+    }}
+    return null;
+  }}
+
+  function hitTestObserver(canvas, clientX, clientY, t, hitR) {{
+    if (!ok || t < 0) return null;
+    const p = fromCanvasEvent(canvas, clientX, clientY);
+    let best = null, bestD = hitR * hitR;
+    for (let j = 0; j < ok; j++) {{
+      const o = obsAt(t, j);
+      if (o.x == null || o.y == null) continue;
+      const q = toPx(canvas, o.x, o.y);
+      const dx = q.px - p.sx, dy = q.py - p.sy;
+      const d2 = dx * dx + dy * dy;
+      if (d2 <= bestD) {{ bestD = d2; best = o; }}
+    }}
+    return best;
+  }}
+
+  function obsFieldsHtml(o) {{
+    return "<strong>observer " + o.observer_index + "</strong>" +
+      "active: " + (o.active ? "yes" : "no") + "<br>" +
+      "hard_label: " + fmtLabel(o.hard_label) + "<br>" +
+      "cluster_of: " + fmtLabel(o.cluster_of) + "<br>" +
+      "compl r: " + fmtNum(o.complementarity_ratio, 4) + "<br>" +
+      "compl w: " + fmtNum(o.complementarity_weight, 4) + "<br>" +
+      "obs: " + fmtNum(o.observations, 4) + "<br>" +
+      "obs/age: " + fmtNum(o.normalized_observations, 4) + "<br>" +
+      "Lω: " + fmtHist(o.cluster_observations, 3) + "<br>" +
+      "Lω̂: " + fmtHist(o.normalized_cluster_observations, 3);
+  }}
+
+  function showTooltip(html, clientX, clientY) {{
+    tooltip.innerHTML = html;
+    tooltip.style.display = "block";
+    const pad = 12;
+    let left = clientX + pad, top = clientY + pad;
+    const tw = tooltip.offsetWidth || 180, th = tooltip.offsetHeight || 80;
+    if (left + tw > window.innerWidth - 8) left = clientX - tw - pad;
+    if (top + th > window.innerHeight - 8) top = clientY - th - pad;
+    tooltip.style.left = left + "px";
+    tooltip.style.top = top + "px";
+  }}
+
+  function hideTooltip() {{
+    tooltip.style.display = "none";
+  }}
+
+  let selectedIndex = null;
+
+  function renderDetail(t) {{
+    if (selectedIndex == null) {{
+      detailEmpty.style.display = "";
+      detailBody.style.display = "none";
+      detailMissing.style.display = "none";
+      return;
+    }}
+    detailEmpty.style.display = "none";
+    const o = findObsByIndex(t, selectedIndex);
+    if (!o) {{
+      detailBody.style.display = "none";
+      detailMissing.style.display = "";
+      detailMissing.textContent = "Observer " + selectedIndex +
+        " is not live at this time (replaced).";
+      return;
+    }}
+    detailMissing.style.display = "none";
+    detailBody.style.display = "grid";
+    detailBody.innerHTML =
+      "<dt>index</dt><dd>" + o.observer_index + "</dd>" +
+      "<dt>active</dt><dd>" + (o.active ? "yes" : "no") + "</dd>" +
+      "<dt>hard_label</dt><dd>" + fmtLabel(o.hard_label) + "</dd>" +
+      "<dt>cluster_of</dt><dd>" + fmtLabel(o.cluster_of) + "</dd>" +
+      "<dt>compl r</dt><dd>" + fmtNum(o.complementarity_ratio, 6) + "</dd>" +
+      "<dt>compl w</dt><dd>" + fmtNum(o.complementarity_weight, 6) + "</dd>" +
+      "<dt>observations</dt><dd>" + fmtNum(o.observations, 6) + "</dd>" +
+      "<dt>obs/age</dt><dd>" + fmtNum(o.normalized_observations, 6) + "</dd>" +
+      "<dt>Lω</dt><dd>" + fmtHist(o.cluster_observations, 4) + "</dd>" +
+      "<dt>Lω̂</dt><dd>" + fmtHist(o.normalized_cluster_observations, 4) + "</dd>";
+  }}
+
   function draw(canvas, labels, t, withObs) {{
     const ctx = canvas.getContext("2d");
     const w = canvas.width, h = canvas.height;
@@ -272,39 +548,44 @@ button {{ padding: 0.3rem 0.7rem; }}
     const r = Math.max(2.2, Math.min(4.5, 220 / Math.sqrt(Math.max(1, t - start + 1))));
     const rp = r * 0.45;
     for (let i = start; i <= t && i < n; i++) {{
-      const px = (D.x[i] - xmin) / (xmax - xmin) * (w - 16) + 8;
-      const py = h - ((D.y[i] - ymin) / (ymax - ymin) * (h - 16) + 8);
+      const p = toPx(canvas, D.x[i], D.y[i]);
       const lab = labels[i];
-      marker(ctx, px, py, withObs ? rp : r, shapeFor(lab), colorFor(lab));
+      marker(ctx, p.px, p.py, withObs ? rp : r, shapeFor(lab), colorFor(lab));
     }}
+    let obsR = Math.max(6, r * 1.8);
     if (withObs && ok > 0 && t >= 0) {{
-      const ro = Math.max(6, r * 1.8);
-      const base = t * ok;
       for (let j = 0; j < ok; j++) {{
-        const x = D.obs_x[base + j], y = D.obs_y[base + j];
-        if (x == null || y == null) continue;
-        const px = (x - xmin) / (xmax - xmin) * (w - 16) + 8;
-        const py = h - ((y - ymin) / (ymax - ymin) * (h - 16) + 8);
-        const lab = D.obs_label[base + j];
-        const active = D.obs_active[base + j];
+        const o = obsAt(t, j);
+        if (o.x == null || o.y == null) continue;
+        const p = toPx(canvas, o.x, o.y);
+        const lab = o.hard_label;
         const col = colorFor(lab);
+        const selected = selectedIndex != null && o.observer_index === selectedIndex;
         ctx.beginPath();
-        ctx.arc(px, py, ro, 0, Math.PI * 2);
-        if (active) {{
+        ctx.arc(p.px, p.py, obsR, 0, Math.PI * 2);
+        if (o.active) {{
           ctx.fillStyle = col;
           ctx.fill();
-          ctx.lineWidth = 2;
-          ctx.strokeStyle = "#222";
+          ctx.lineWidth = selected ? 3 : 2;
+          ctx.strokeStyle = selected ? "#000" : "#222";
           ctx.stroke();
         }} else {{
-          ctx.lineWidth = 2;
-          ctx.strokeStyle = col;
+          ctx.lineWidth = selected ? 3 : 2;
+          ctx.strokeStyle = selected ? "#000" : col;
           ctx.globalAlpha = 0.85;
           ctx.stroke();
           ctx.globalAlpha = 1;
+          if (selected) {{
+            ctx.beginPath();
+            ctx.arc(p.px, p.py, obsR + 3, 0, Math.PI * 2);
+            ctx.strokeStyle = "#000";
+            ctx.lineWidth = 1;
+            ctx.stroke();
+          }}
         }}
       }}
     }}
+    return obsR;
   }}
 
   function renderCounts(t) {{
@@ -338,19 +619,27 @@ button {{ padding: 0.3rem 0.7rem; }}
   let raf = 0;
   let lastTs = 0;
   let acc = 0;
-  const durationMs = 12000;
+  const baseDurationMs = 12000;
+  let lastObsR = 8;
+
+  function speedFactor() {{
+    return Number(speedSel.value) || 1;
+  }}
 
   function render() {{
     tlabel.textContent = (n === 0 ? "0 / 0" : (t + 1) + " / " + n);
     slider.value = String(t);
     draw(gt, D.y_true, t, false);
-    draw(pred, D.y_pred, t, true);
+    lastObsR = draw(pred, D.y_pred, t, true);
     renderCounts(t);
+    renderDetail(t);
+    setAxesMeta(viewIsZoomed());
   }}
 
   function tick(ts) {{
     if (!playing) return;
     if (lastTs === 0) lastTs = ts;
+    const durationMs = baseDurationMs / speedFactor();
     acc += (ts - lastTs) / durationMs * n;
     lastTs = ts;
     const add = Math.floor(acc);
@@ -369,14 +658,17 @@ button {{ padding: 0.3rem 0.7rem; }}
     raf = requestAnimationFrame(tick);
   }}
 
+  function stopPlay() {{
+    if (!playing) return;
+    playing = false;
+    playBtn.textContent = "Play";
+    cancelAnimationFrame(raf);
+    lastTs = 0;
+    acc = 0;
+  }}
+
   playBtn.addEventListener("click", function () {{
-    if (playing) {{
-      playing = false;
-      playBtn.textContent = "Play";
-      cancelAnimationFrame(raf);
-      lastTs = 0;
-      return;
-    }}
+    if (playing) {{ stopPlay(); return; }}
     if (t >= n - 1) t = 0;
     playing = true;
     playBtn.textContent = "Pause";
@@ -384,11 +676,187 @@ button {{ padding: 0.3rem 0.7rem; }}
     acc = 0;
     raf = requestAnimationFrame(tick);
   }});
+  function jumpBy(delta) {{
+    stopPlay();
+    if (n === 0) return;
+    t = Math.max(0, Math.min(n - 1, t + delta));
+    render();
+  }}
+  stepBack.addEventListener("click", function () {{ jumpBy(-step); }});
+  stepFwd.addEventListener("click", function () {{ jumpBy(step); }});
+  fastBack.addEventListener("click", function () {{ jumpBy(-fastStep); }});
+  fastFwd.addEventListener("click", function () {{ jumpBy(fastStep); }});
   slider.addEventListener("input", function () {{
+    stopPlay();
     t = Number(slider.value);
     render();
   }});
   allBox.addEventListener("change", render);
+  speedSel.addEventListener("change", function () {{
+    if (playing) {{ lastTs = 0; acc = 0; }}
+  }});
+
+  // --- viewport: pan / zoom / brush on both canvases; hover/click only on pred ---
+  let dragMode = null; // "pan" | "brush" | null
+  let dragStart = null;
+  let panOrigin = null;
+  let moved = false;
+
+  function brushFor(canvas) {{
+    return canvas.parentElement.querySelector(".brush");
+  }}
+
+  function syncBrush(canvas, x0, y0, x1, y1) {{
+    const brushEl = brushFor(canvas);
+    const wrap = canvas.parentElement;
+    const wrapRect = wrap.getBoundingClientRect();
+    const left = Math.min(x0, x1) - wrapRect.left;
+    const top = Math.min(y0, y1) - wrapRect.top;
+    const w = Math.abs(x1 - x0);
+    const h = Math.abs(y1 - y0);
+    brushEl.style.display = "block";
+    brushEl.style.left = left + "px";
+    brushEl.style.top = top + "px";
+    brushEl.style.width = w + "px";
+    brushEl.style.height = h + "px";
+  }}
+
+  function hideBrush() {{
+    document.querySelectorAll(".brush").forEach(function (el) {{
+      el.style.display = "none";
+    }});
+  }}
+
+  function applyBrushZoom(canvas, clientX0, clientY0, clientX1, clientY1) {{
+    const a = fromCanvasEvent(canvas, clientX0, clientY0);
+    const b = fromCanvasEvent(canvas, clientX1, clientY1);
+    const nx0 = Math.min(a.x, b.x), nx1 = Math.max(a.x, b.x);
+    const ny0 = Math.min(a.y, b.y), ny1 = Math.max(a.y, b.y);
+    if (nx1 - nx0 < 1e-12 || ny1 - ny0 < 1e-12) return;
+    view = {{ xmin: nx0, xmax: nx1, ymin: ny0, ymax: ny1 }};
+  }}
+
+  function onPointerDown(ev, canvas) {{
+    if (ev.button !== 0) return;
+    stopPlay();
+    moved = false;
+    dragStart = {{ x: ev.clientX, y: ev.clientY, canvas: canvas }};
+    if (ev.shiftKey) {{
+      dragMode = "brush";
+      syncBrush(canvas, ev.clientX, ev.clientY, ev.clientX, ev.clientY);
+    }} else {{
+      dragMode = "pan";
+      panOrigin = {{
+        xmin: view.xmin, xmax: view.xmax, ymin: view.ymin, ymax: view.ymax,
+        x: ev.clientX, y: ev.clientY
+      }};
+    }}
+    canvas.setPointerCapture(ev.pointerId);
+  }}
+
+  function onPointerMove(ev, canvas) {{
+    if (dragMode && dragStart) {{
+      const dx = ev.clientX - dragStart.x;
+      const dy = ev.clientY - dragStart.y;
+      if (Math.abs(dx) + Math.abs(dy) > 3) moved = true;
+      if (dragMode === "pan" && panOrigin) {{
+        const rect = canvas.getBoundingClientRect();
+        const xSpan = panOrigin.xmax - panOrigin.xmin;
+        const ySpan = panOrigin.ymax - panOrigin.ymin;
+        const ddx = (ev.clientX - panOrigin.x) / rect.width * xSpan;
+        const ddy = (ev.clientY - panOrigin.y) / rect.height * ySpan;
+        view = {{
+          xmin: panOrigin.xmin - ddx,
+          xmax: panOrigin.xmax - ddx,
+          ymin: panOrigin.ymin + ddy,
+          ymax: panOrigin.ymax + ddy
+        }};
+        render();
+      }} else if (dragMode === "brush") {{
+        syncBrush(canvas, dragStart.x, dragStart.y, ev.clientX, ev.clientY);
+      }}
+      return;
+    }}
+    if (canvas !== pred) return;
+    const hit = hitTestObserver(pred, ev.clientX, ev.clientY, t, lastObsR + 2);
+    if (hit) {{
+      showTooltip(obsFieldsHtml(hit), ev.clientX, ev.clientY);
+      pred.style.cursor = "pointer";
+    }} else {{
+      hideTooltip();
+      pred.style.cursor = "crosshair";
+    }}
+  }}
+
+  function onPointerUp(ev, canvas) {{
+    if (!dragMode || !dragStart) return;
+    const mode = dragMode;
+    const start = dragStart;
+    dragMode = null;
+    dragStart = null;
+    panOrigin = null;
+    hideBrush();
+    if (mode === "brush" && moved) {{
+      applyBrushZoom(canvas, start.x, start.y, ev.clientX, ev.clientY);
+      render();
+      return;
+    }}
+    if (mode === "pan" && moved) return;
+    if (canvas === pred) {{
+      const hit = hitTestObserver(pred, ev.clientX, ev.clientY, t, lastObsR + 2);
+      selectedIndex = hit ? hit.observer_index : null;
+      render();
+    }}
+  }}
+
+  function onWheel(ev, canvas) {{
+    ev.preventDefault();
+    const p = fromCanvasEvent(canvas, ev.clientX, ev.clientY);
+    const factor = ev.deltaY < 0 ? 0.85 : 1 / 0.85;
+    const zx = p.x, zy = p.y;
+    view = {{
+      xmin: zx - (zx - view.xmin) * factor,
+      xmax: zx + (view.xmax - zx) * factor,
+      ymin: zy - (zy - view.ymin) * factor,
+      ymax: zy + (view.ymax - zy) * factor
+    }};
+    render();
+  }}
+
+  [gt, pred].forEach(function (canvas) {{
+    canvas.addEventListener("pointerdown", function (ev) {{ onPointerDown(ev, canvas); }});
+    canvas.addEventListener("pointermove", function (ev) {{ onPointerMove(ev, canvas); }});
+    canvas.addEventListener("pointerup", function (ev) {{ onPointerUp(ev, canvas); }});
+    canvas.addEventListener("pointercancel", function (ev) {{
+      dragMode = null; dragStart = null; panOrigin = null; hideBrush();
+    }});
+    canvas.addEventListener("wheel", function (ev) {{ onWheel(ev, canvas); }}, {{ passive: false }});
+  }});
+  pred.addEventListener("pointerleave", function () {{
+    if (!dragMode) hideTooltip();
+  }});
+
+  resetBtn.addEventListener("click", function () {{
+    view = {{
+      xmin: dataBounds.xmin, xmax: dataBounds.xmax,
+      ymin: dataBounds.ymin, ymax: dataBounds.ymax
+    }};
+    render();
+  }});
+
+  document.addEventListener("keydown", function (ev) {{
+    if (ev.key === "Escape") {{
+      if (dragMode === "brush") {{
+        dragMode = null; dragStart = null; hideBrush();
+        return;
+      }}
+      if (selectedIndex != null) {{
+        selectedIndex = null;
+        render();
+      }}
+    }}
+  }});
+
   render();
 }})();
 </script>
@@ -419,6 +887,23 @@ fn write_f64_array(out: &mut String, v: &[f64]) {
     out.push(']');
 }
 
+fn write_opt_f64_array(out: &mut String, v: &[Option<f64>]) {
+    out.push('[');
+    for (i, x) in v.iter().enumerate() {
+        if i > 0 {
+            out.push(',');
+        }
+        match x {
+            Some(v) if v.is_finite() => {
+                let s = format!("{v:.6}");
+                out.push_str(s.trim_end_matches('0').trim_end_matches('.'));
+            }
+            _ => out.push_str("null"),
+        }
+    }
+    out.push(']');
+}
+
 fn write_i64_array(out: &mut String, v: &[i64]) {
     out.push('[');
     for (i, x) in v.iter().enumerate() {
@@ -426,6 +911,47 @@ fn write_i64_array(out: &mut String, v: &[i64]) {
             out.push(',');
         }
         out.push_str(&x.to_string());
+    }
+    out.push(']');
+}
+
+fn write_opt_i64_array(out: &mut String, v: &[Option<i64>]) {
+    out.push('[');
+    for (i, x) in v.iter().enumerate() {
+        if i > 0 {
+            out.push(',');
+        }
+        match x {
+            Some(v) => out.push_str(&v.to_string()),
+            None => out.push_str("null"),
+        }
+    }
+    out.push(']');
+}
+
+fn write_pair_list_array(out: &mut String, v: &[Vec<(i64, f64)>]) {
+    out.push('[');
+    for (i, pairs) in v.iter().enumerate() {
+        if i > 0 {
+            out.push(',');
+        }
+        out.push('[');
+        for (j, &(lab, w)) in pairs.iter().enumerate() {
+            if j > 0 {
+                out.push(',');
+            }
+            out.push('[');
+            out.push_str(&lab.to_string());
+            out.push(',');
+            if w.is_finite() {
+                let s = format!("{w:.6}");
+                out.push_str(s.trim_end_matches('0').trim_end_matches('.'));
+            } else {
+                out.push_str("null");
+            }
+            out.push(']');
+        }
+        out.push(']');
     }
     out.push(']');
 }

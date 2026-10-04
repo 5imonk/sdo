@@ -9,7 +9,9 @@ use anyhow::{bail, Context, Result};
 use clap::Parser;
 use rand::SeedableRng;
 use rand_chacha::ChaCha8Rng;
-use sdostream_clust::{SdoStreamClust, SdoStreamClustConfig, StreamBatchMode, UNASSIGNED_LABEL};
+use sdostream_clust::{
+    ObserverScatterPoint, SdoStreamClust, SdoStreamClustConfig, StreamBatchMode, UNASSIGNED_LABEL,
+};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
@@ -263,7 +265,7 @@ fn eval_file_with_preds(
     Vec<i64>,
     Vec<i64>,
     Vec<f64>,
-    Option<Vec<Vec<(f64, f64, bool, i64)>>>,
+    Option<Vec<Vec<ObserverScatterPoint>>>,
 )> {
     let mut table = load_arff(path)?;
     scale_features_unit_box(&mut table);
@@ -360,6 +362,11 @@ fn run_one(args: &Args, hp: &HParams, path: &Path) -> Result<FileResult> {
         None
     } else {
         let scatter_path = plots_dir.join(format!("{stem}_scatter.html"));
+        let viz_step = if args.batch_mode == "incremental" {
+            1
+        } else {
+            args.chunk_size.max(1)
+        };
         write_scatter_html(
             &scatter_path,
             &eval.rel_path,
@@ -370,6 +377,7 @@ fn run_one(args: &Args, hp: &HParams, path: &Path) -> Result<FileResult> {
             args.viz_x,
             args.viz_y,
             args.window,
+            viz_step,
             observer_frames.as_deref(),
         )?;
         Some(scatter_path)
