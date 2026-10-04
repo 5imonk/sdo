@@ -3,6 +3,7 @@ mod grid;
 mod metrics;
 mod report;
 mod scatter;
+mod tpe_search;
 
 use anyhow::{bail, Context, Result};
 use clap::Parser;
@@ -50,15 +51,15 @@ struct Args {
     #[arg(long)]
     glob: Option<String>,
 
-    /// Hyperparameter search: `grid` (comma lists) or `random` (ranges / lists).
+    /// Hyperparameter search: `grid` (comma lists), `random`, or `tpe` (ranges / lists).
     #[arg(long)]
     search: Option<SearchMode>,
 
-    /// Number of random-search draws (required with `--search random`).
+    /// Number of search trials (required with `--search random` or `--search tpe`).
     #[arg(long)]
     n_trials: Option<usize>,
 
-    /// RNG seed for random-search draws (not the model seed).
+    /// RNG seed for search draws / TPE sampler (not the model seed).
     #[arg(long, default_value_t = 0)]
     search_seed: u64,
 
@@ -113,13 +114,38 @@ struct Args {
     /// Skip the HTML scatter player. Ignored with `--search`.
     #[arg(long, default_value_t = false)]
     no_viz: bool,
-    /// Disable complementarity-weighted sampling and observe (`w = 1`, like plain SDOstream).
+    /// Disable complementarity-weighted sampling (default: sampling on).
+    #[arg(
+        long = "no-weighted-sampling",
+        visible_alias = "no-ipw-sampling",
+        default_value_t = false
+    )]
+    no_weighted_sampling: bool,
+    /// Enable complementarity-weighted observe hits (default: observe off).
+    #[arg(
+        long = "weighted-observe",
+        visible_alias = "ipw-observe",
+        default_value_t = false
+    )]
+    weighted_observe: bool,
+    /// Shorthand: disable both weighted sampling and observe (`w = 1`). Overrides the flags above.
     #[arg(
         long = "no-importance-weighted",
         visible_alias = "no-ipw",
         default_value_t = false
     )]
     no_importance_weighted: bool,
+}
+
+impl Args {
+    /// Effective IPW switches after applying `--no-ipw`.
+    fn ipw_flags(&self) -> (bool, bool) {
+        if self.no_importance_weighted {
+            (false, false)
+        } else {
+            (!self.no_weighted_sampling, self.weighted_observe)
+        }
+    }
 }
 
 fn search_space(args: &Args) -> SearchSpace {
@@ -249,9 +275,10 @@ fn eval_file_with_preds(
     .with_target_sampling_rate(hp.target_sampling_rate)
     .with_neutral_ratio(hp.neutral_ratio)
     .with_max_weight(hp.max_weight);
-    if args.no_importance_weighted {
-        config = config.with_importance_weighted(false);
-    }
+    let (weighted_sampling, weighted_observe) = args.ipw_flags();
+    config = config
+        .with_importance_weighted_sampling(weighted_sampling)
+        .with_importance_weighted_observe(weighted_observe);
     if let Some(mode) = batch_mode(args)? {
         config = config.with_batch_mode(mode);
     }
@@ -395,21 +422,92 @@ fn better_metric(a: f64, b: f64) -> std::cmp::Ordering {
     }
 }
 
+fn eval_trial_across_files(
+    args: &Args,
+    files: &[PathBuf],
+    trial_no: usize,
+    n_hp: usize,
+    hp: &HParams,
+    details: &mut Vec<SearchDetailRow>,
+) -> Option<SearchTrialRow> {
+    let mut evals = Vec::new();
+    for path in files {
+        eprintln!(
+            "trial {trial_no}/{n_hp} {} {}",
+            hp,
+            rel_display(&args.data_dir, path)
+        );
+        match eval_file(args, hp, path) {
+            Ok(ev) => {
+                eprintln!(
+                    "  ARI={} NMI={} purity={} ({:.2}s)",
+                    fmt_f(ev.scores.ari),
+                    fmt_f(ev.scores.nmi),
+                    fmt_f(ev.scores.purity),
+                    ev.elapsed_s,
+                );
+                details.push(SearchDetailRow {
+                    trial: trial_no,
+                    hparams: *hp,
+                    eval: ev.clone(),
+                });
+                evals.push(ev);
+            }
+            Err(e) => {
+                eprintln!("  skip {}: {e:#}", rel_display(&args.data_dir, path));
+            }
+        }
+    }
+    if evals.is_empty() {
+        eprintln!("skip trial {trial_no}: no successful dataset runs");
+        return None;
+    }
+    let ari: Vec<f64> = evals.iter().map(|e| e.scores.ari).collect();
+    let nmi: Vec<f64> = evals.iter().map(|e| e.scores.nmi).collect();
+    let purity: Vec<f64> = evals.iter().map(|e| e.scores.purity).collect();
+    let (mean_ari, std_ari) = mean_std(&ari);
+    let (mean_nmi, std_nmi) = mean_std(&nmi);
+    let (mean_purity, std_purity) = mean_std(&purity);
+    let mean_n_unassigned =
+        evals.iter().map(|e| e.n_unassigned as f64).sum::<f64>() / evals.len() as f64;
+    let elapsed_s = evals.iter().map(|e| e.elapsed_s).sum::<f64>();
+    Some(SearchTrialRow {
+        trial: trial_no,
+        hparams: *hp,
+        n_files: evals.len(),
+        mean_ari,
+        std_ari,
+        mean_nmi,
+        std_nmi,
+        mean_purity,
+        std_purity,
+        mean_n_unassigned,
+        elapsed_s,
+    })
+}
+
 fn run_search(args: &Args, files: &[PathBuf], report_root: &Path) -> Result<()> {
     let space = search_space(args);
     let mode = args.search.expect("search mode");
     match mode {
         SearchMode::Grid => {
             if args.n_trials.is_some() {
-                bail!("--n-trials is only valid with --search random");
+                bail!("--n-trials is only valid with --search random or --search tpe");
             }
             if space.has_range() {
-                bail!("ranges (lo:hi) require --search random; use comma lists for --search grid");
+                bail!(
+                    "ranges (lo:hi) require --search random or --search tpe; use comma lists for --search grid"
+                );
             }
         }
         SearchMode::Random => {
             if args.n_trials.is_none() {
                 bail!("--search random requires --n-trials");
+            }
+        }
+        SearchMode::Tpe => {
+            if args.n_trials.is_none() {
+                bail!("--search tpe requires --n-trials");
             }
         }
     }
@@ -420,71 +518,55 @@ fn run_search(args: &Args, files: &[PathBuf], report_root: &Path) -> Result<()> 
         eprintln!("note: --no-viz is unused with --search (no scatter player)");
     }
 
-    let trials_hp = match mode {
-        SearchMode::Grid => expand_grid(&space)?,
-        SearchMode::Random => {
-            let n = args.n_trials.unwrap();
-            let mut rng = ChaCha8Rng::seed_from_u64(args.search_seed);
-            sample_random(&space, n, &mut rng)?
-        }
-    };
-
-    let n_hp = trials_hp.len();
-    let mut trial_rows = Vec::with_capacity(n_hp);
+    let mut trial_rows = Vec::new();
     let mut details = Vec::new();
+    let n_hp;
 
-    for (i, hp) in trials_hp.iter().enumerate() {
-        let trial_no = i + 1;
-        let mut evals = Vec::new();
-        for path in files {
-            eprintln!("trial {trial_no}/{n_hp} {} {}", hp, rel_display(&args.data_dir, path));
-            match eval_file(args, hp, path) {
-                Ok(ev) => {
-                    eprintln!(
-                        "  ARI={} NMI={} purity={} ({:.2}s)",
-                        fmt_f(ev.scores.ari),
-                        fmt_f(ev.scores.nmi),
-                        fmt_f(ev.scores.purity),
-                        ev.elapsed_s,
-                    );
-                    details.push(SearchDetailRow {
-                        trial: trial_no,
-                        hparams: *hp,
-                        eval: ev.clone(),
-                    });
-                    evals.push(ev);
+    match mode {
+        SearchMode::Grid | SearchMode::Random => {
+            let trials_hp = match mode {
+                SearchMode::Grid => expand_grid(&space)?,
+                SearchMode::Random => {
+                    let n = args.n_trials.unwrap();
+                    let mut rng = ChaCha8Rng::seed_from_u64(args.search_seed);
+                    sample_random(&space, n, &mut rng)?
                 }
-                Err(e) => {
-                    eprintln!("  skip {}: {e:#}", rel_display(&args.data_dir, path));
+                SearchMode::Tpe => unreachable!(),
+            };
+            n_hp = trials_hp.len();
+            trial_rows.reserve(n_hp);
+            for (i, hp) in trials_hp.iter().enumerate() {
+                let trial_no = i + 1;
+                if let Some(row) =
+                    eval_trial_across_files(args, files, trial_no, n_hp, hp, &mut details)
+                {
+                    trial_rows.push(row);
                 }
             }
         }
-        if evals.is_empty() {
-            eprintln!("skip trial {trial_no}: no successful dataset runs");
-            continue;
+        SearchMode::Tpe => {
+            let n = args.n_trials.unwrap();
+            n_hp = n;
+            trial_rows.reserve(n);
+            tpe_search::run_tpe_search(&space, n, args.search_seed, |trial_no, n_trials, hp| {
+                match eval_trial_across_files(
+                    args,
+                    files,
+                    trial_no,
+                    n_trials,
+                    hp,
+                    &mut details,
+                ) {
+                    Some(row) => {
+                        let score =
+                            pick_metric(args.metric, row.mean_ari, row.mean_nmi, row.mean_purity);
+                        trial_rows.push(row);
+                        Ok(Some(score))
+                    }
+                    None => Ok(None),
+                }
+            })?;
         }
-        let ari: Vec<f64> = evals.iter().map(|e| e.scores.ari).collect();
-        let nmi: Vec<f64> = evals.iter().map(|e| e.scores.nmi).collect();
-        let purity: Vec<f64> = evals.iter().map(|e| e.scores.purity).collect();
-        let (mean_ari, std_ari) = mean_std(&ari);
-        let (mean_nmi, std_nmi) = mean_std(&nmi);
-        let (mean_purity, std_purity) = mean_std(&purity);
-        let mean_n_unassigned =
-            evals.iter().map(|e| e.n_unassigned as f64).sum::<f64>() / evals.len() as f64;
-        let elapsed_s = evals.iter().map(|e| e.elapsed_s).sum::<f64>();
-        trial_rows.push(SearchTrialRow {
-            trial: trial_no,
-            hparams: *hp,
-            n_files: evals.len(),
-            mean_ari,
-            std_ari,
-            mean_nmi,
-            std_nmi,
-            mean_purity,
-            std_purity,
-            mean_n_unassigned,
-            elapsed_s,
-        });
     }
 
     if trial_rows.is_empty() {
@@ -497,6 +579,7 @@ fn run_search(args: &Args, files: &[PathBuf], report_root: &Path) -> Result<()> 
         better_metric(va, vb)
     });
 
+    let (weighted_sampling, weighted_observe) = args.ipw_flags();
     write_search_reports(
         report_root,
         &trial_rows,
@@ -510,7 +593,22 @@ fn run_search(args: &Args, files: &[PathBuf], report_root: &Path) -> Result<()> 
             batch_mode: args.batch_mode.clone(),
             chunk_size: args.chunk_size,
             e: args.e,
-            importance_weighted: !args.no_importance_weighted,
+            weighted_sampling,
+            weighted_observe,
+            data_dir: args.data_dir.display().to_string(),
+            out_dir: args.out_dir.display().to_string(),
+            file: args
+                .file
+                .as_ref()
+                .map(|p| p.display().to_string())
+                .or_else(|| {
+                    if args.glob.is_none() {
+                        Some(DEFAULT_FILE.to_string())
+                    } else {
+                        None
+                    }
+                }),
+            glob: args.glob.clone(),
         },
     )?;
 
@@ -569,13 +667,14 @@ fn main() -> Result<()> {
 
     let space = search_space(&args);
     if space.has_list_or_range() {
-        bail!("comma lists and ranges require --search grid or --search random");
+        bail!("comma lists and ranges require --search grid, --search random, or --search tpe");
     }
     let hp = space.as_fixed()?;
     let mut results = Vec::with_capacity(files.len());
     for path in &files {
         results.push(run_one(&args, &hp, path)?);
     }
+    let (weighted_sampling, weighted_observe) = args.ipw_flags();
     write_summaries(
         &report_root,
         &results,
@@ -584,7 +683,8 @@ fn main() -> Result<()> {
         &args.batch_mode,
         args.chunk_size,
         args.e,
-        !args.no_importance_weighted,
+        weighted_sampling,
+        weighted_observe,
     )?;
     eprintln!(
         "wrote {} (summary.csv, summary.md, index.html)",

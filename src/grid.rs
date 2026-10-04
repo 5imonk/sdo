@@ -10,6 +10,7 @@ const MAX_RESAMPLE: usize = 100;
 pub enum SearchMode {
     Grid,
     Random,
+    Tpe,
 }
 
 impl SearchMode {
@@ -17,6 +18,7 @@ impl SearchMode {
         match self {
             Self::Grid => "grid",
             Self::Random => "random",
+            Self::Tpe => "tpe",
         }
     }
 }
@@ -28,7 +30,10 @@ impl FromStr for SearchMode {
         match s {
             "grid" => Ok(Self::Grid),
             "random" => Ok(Self::Random),
-            other => Err(format!("search mode must be grid or random, got {other}")),
+            "tpe" => Ok(Self::Tpe),
+            other => Err(format!(
+                "search mode must be grid, random, or tpe, got {other}"
+            )),
         }
     }
 }
@@ -90,7 +95,9 @@ impl UsizeSpec {
         match self {
             Self::Fixed(v) => Ok(*v),
             Self::List(_) => bail!("expected a single value, got a comma-separated list (use --search)"),
-            Self::Range { .. } => bail!("expected a single value, got a range (use --search random)"),
+            Self::Range { .. } => {
+                bail!("expected a single value, got a range (use --search random or --search tpe)")
+            }
         }
     }
 
@@ -99,7 +106,42 @@ impl UsizeSpec {
             Self::Fixed(v) => Ok(std::slice::from_ref(v)),
             Self::List(vs) => Ok(vs),
             Self::Range { lo, hi } => {
-                bail!("range {lo}:{hi} is only valid with --search random (use a comma list for grid)")
+                bail!(
+                    "range {lo}:{hi} is only valid with --search random or --search tpe (use a comma list for grid)"
+                )
+            }
+        }
+    }
+
+    /// Inclusive upper bound for `x` given sampled `k` (list entries filtered to `<= k`).
+    pub fn capped_for_k(&self, k: usize) -> Option<UsizeSpec> {
+        match self {
+            Self::Fixed(v) => {
+                if *v <= k {
+                    Some(Self::Fixed(*v))
+                } else {
+                    None
+                }
+            }
+            Self::List(vs) => {
+                let capped: Vec<usize> = vs.iter().copied().filter(|&v| v <= k).collect();
+                if capped.is_empty() {
+                    None
+                } else if capped.len() == 1 {
+                    Some(Self::Fixed(capped[0]))
+                } else {
+                    Some(Self::List(capped))
+                }
+            }
+            Self::Range { lo, hi } => {
+                let hi = (*hi).min(k);
+                if *lo > hi {
+                    None
+                } else if *lo == hi {
+                    Some(Self::Fixed(*lo))
+                } else {
+                    Some(Self::Range { lo: *lo, hi })
+                }
             }
         }
     }
@@ -126,7 +168,9 @@ impl FloatSpec {
         match self {
             Self::Fixed(v) => Ok(*v),
             Self::List(_) => bail!("expected a single value, got a comma-separated list (use --search)"),
-            Self::Range { .. } => bail!("expected a single value, got a range (use --search random)"),
+            Self::Range { .. } => {
+                bail!("expected a single value, got a range (use --search random or --search tpe)")
+            }
         }
     }
 
@@ -135,7 +179,9 @@ impl FloatSpec {
             Self::Fixed(v) => Ok(vec![*v]),
             Self::List(vs) => Ok(vs.clone()),
             Self::Range { lo, hi } => {
-                bail!("range {lo}:{hi} is only valid with --search random (use a comma list for grid)")
+                bail!(
+                    "range {lo}:{hi} is only valid with --search random or --search tpe (use a comma list for grid)"
+                )
             }
         }
     }
@@ -562,6 +608,13 @@ mod tests {
             FloatSpec::from_str("0.1:0.9").unwrap(),
             FloatSpec::Range { lo: 0.1, hi: 0.9 }
         );
+    }
+
+    #[test]
+    fn search_mode_parses_tpe() {
+        assert_eq!(SearchMode::from_str("tpe").unwrap(), SearchMode::Tpe);
+        assert_eq!(SearchMode::Tpe.as_str(), "tpe");
+        assert!(SearchMode::from_str("bayes").is_err());
     }
 
     #[test]

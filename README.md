@@ -85,11 +85,12 @@ This can take a while (eight families × ~20 ARFFs).
 ./scripts/run_example_real.sh --k 80 --t 200
 ```
 
-Set `NO_IMPORTANCE_WEIGHTED=1` or `NO_IPW=1` to pass `--no-importance-weighted` (unit sampling/observe weights). CLI flags after the script still override.
+Set `NO_IMPORTANCE_WEIGHTED=1` or `NO_IPW=1` to pass `--no-importance-weighted` (both weighted sampling and observe off). For observe-only, pass `--weighted-observe` on the CLI. Flags after the script still override.
 
 ```bash
 NO_IMPORTANCE_WEIGHTED=1 ./scripts/run_example_real.sh
 ./scripts/run_example_real.sh --no-importance-weighted --k 80
+./scripts/run_example_real.sh --weighted-observe --k 80
 ```
 
 ## Expected data
@@ -159,7 +160,9 @@ Defaults match a first clustering pass, not a paper grid search.
 | `--write-predictions` | off | Per-point CSV |
 | `--viz-x` / `--viz-y` | 0 / 1 | Feature indices for the scatter player. With one feature, y is the stream index |
 | `--no-viz` | off | Skip `{stem}_scatter.html` |
-| `--no-importance-weighted` | off | Disable complementarity-weighted sampling and observe (`w=1`); alias `--no-ipw`. Default leaves library IPW defaults (sampling on, observe off) |
+| `--no-weighted-sampling` | off | Disable complementarity-weighted sampling (default on); alias `--no-ipw-sampling` |
+| `--weighted-observe` | off | Enable complementarity-weighted observe hits (default off); alias `--ipw-observe` |
+| `--no-importance-weighted` | off | Shorthand: both off (`w=1`); alias `--no-ipw`. Overrides the two flags above |
 
 Example: exact incremental learn + predictions dump:
 
@@ -187,19 +190,19 @@ Then open `out/example/concept_drift/index.html` or `concept_drift_scatter.html`
 
 ## Hyperparameter search
 
-`--search grid` or `--search random` over `--file` (one ARFF) or `--glob` (a folder/family). No SVGs and no `--write-predictions`. Ranking uses `--metric ari|nmi|purity` (default `ari`); with `--glob` that is the **mean** across files (`std` and `n_files` in the CSV).
+`--search grid`, `--search random`, or `--search tpe` over `--file` (one ARFF) or `--glob` (a folder/family). No SVGs and no `--write-predictions`. Ranking uses `--metric ari|nmi|purity` (default `ari`); with `--glob` that is the **mean** across files (`std` and `n_files` in the CSV).
 
-Without `--search`, `--k` / `--x` / `--t` / `--chi` / `--zeta` / `--rho` / `--target-sampling-rate` / `--neutral-ratio` / `--max-weight` must be a single value. Lists or ranges require `--search`. `--e` and `--no-importance-weighted` are global meta switches (not searched). Prefer **relative** `--chi` in `(0, 1]` when searching so χ scales with `k`.
+Without `--search`, `--k` / `--x` / `--t` / `--chi` / `--zeta` / `--rho` / `--target-sampling-rate` / `--neutral-ratio` / `--max-weight` must be a single value. Lists or ranges require `--search`. `--e`, `--no-weighted-sampling` / `--weighted-observe`, and `--no-importance-weighted` are global meta switches (not searched). Prefer **relative** `--chi` in `(0, 1]` when searching so χ scales with `k`.
 
-| Spec | Example | Grid | Random |
-|------|---------|------|--------|
-| Fixed | `--k 100` | that value | that value |
-| List | `--k 50,100` | cartesian product | uniform from the set |
-| Range `lo:hi` | `--k 50:200` | error | inclusive uniform (`k`/`x` integer; `t`/`chi`/`zeta`/`rho`/`target-sampling-rate`/`neutral-ratio`/`max-weight` float) |
+| Spec | Example | Grid | Random | TPE |
+|------|---------|------|--------|-----|
+| Fixed | `--k 100` | that value | that value | that value |
+| List | `--k 50,100` | cartesian product | uniform from the set | categorical |
+| Range `lo:hi` | `--k 50:200` | error | inclusive uniform | continuous / int (TPE) |
 
-Invalid combos (`x > k`, too few active observers, `chi` not in `(0, 1]` and not an integer `≥ 3`, `zeta` outside `[0, 1]`, `neutral_ratio ≤ 0`, `max_weight ≤ 1`, …) are skipped (grid) or redrawn (random, up to 100 attempts per trial). `--seed` is the model RNG; `--search-seed` (default `0`) only draws random hyperparameters. `--n-trials` is required for `random` and forbidden for `grid`.
+`tpe` uses multivariate Tree-structured Parzen Estimators ([`optimizer`](https://crates.io/crates/optimizer)) and **maximizes** `--metric`. After suggesting `k`, `x` is capped to `≤ k`. Invalid combos are skipped (grid), redrawn (random, up to 100 attempts per trial), or failed-and-retried without counting toward the budget (TPE). `--seed` is the model RNG; `--search-seed` (default `0`) seeds random draws / the TPE sampler. `--n-trials` is required for `random` and `tpe`, forbidden for `grid`.
 
-Output under the usual report root (`index.html`, `search.csv`, `search_detail.csv`, `search.md`). `search.csv` is one row per trial (best first); `search_detail.csv` is one row per trial × dataset. Both include `target_sampling_rate`, `neutral_ratio`, and `max_weight`; Markdown/HTML show the rate as `rate`. Evaluation summaries (`summary.csv` / `summary.md` / `index.html`) record the same hyperparameters plus `batch_mode`, `e`, and `importance_weighted`. `--batch-mode` / `--chunk-size` / `--e` apply to search as well as a single evaluation.
+Output under the usual report root (`index.html`, `search.csv`, `search_detail.csv`, `search.md`). `search.csv` is one row per trial (best first); `search_detail.csv` is one row per trial × dataset. Both include `target_sampling_rate`, `neutral_ratio`, and `max_weight`; Markdown/HTML show the rate as `rate`. Evaluation summaries (`summary.csv` / `summary.md` / `index.html`) record the same hyperparameters plus `batch_mode`, `e`, `weighted_sampling`, and `weighted_observe`. `--batch-mode` / `--chunk-size` / `--e` apply to search as well as a single evaluation.
 
 Grid:
 
@@ -217,6 +220,17 @@ cargo run --release -- \
   --data-dir ../data --out-dir out \
   --file synthetic/sequential_clean/sequentialdata_clean_1.arff \
   --search random --n-trials 40 --search-seed 1 \
+  --k 50:200 --x 3:10 --t 50:500 --chi 0.05:0.3 --zeta 0.1:0.9 --rho 0.05:0.3 \
+  --neutral-ratio 0.5:2 --max-weight 1.5:4
+```
+
+TPE (same specs as random):
+
+```bash
+cargo run --release -- \
+  --data-dir ../data --out-dir out \
+  --file synthetic/sequential_clean/sequentialdata_clean_1.arff \
+  --search tpe --n-trials 40 --search-seed 1 \
   --k 50:200 --x 3:10 --t 50:500 --chi 0.05:0.3 --zeta 0.1:0.9 --rho 0.05:0.3 \
   --neutral-ratio 0.5:2 --max-weight 1.5:4
 ```
