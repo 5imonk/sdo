@@ -72,12 +72,16 @@ struct Args {
     x: UsizeSpec,
     #[arg(long, default_value = "250.0")]
     t: FloatSpec,
-    #[arg(long, default_value = "15")]
-    chi: UsizeSpec,
+    /// Graph-cutoff χ: proportion of `k` in `(0, 1]`, or absolute integer rank `≥ 3`.
+    #[arg(long, default_value = "0.15")]
+    chi: FloatSpec,
     #[arg(long, default_value = "0.5")]
     zeta: FloatSpec,
     #[arg(long, default_value = "0.1")]
     rho: FloatSpec,
+    /// Minimum DFS component size for a cluster (`e ≥ 1`).
+    #[arg(long, default_value_t = 3)]
+    e: usize,
     #[arg(long, default_value_t = 0)]
     seed: u64,
     #[arg(long, default_value = "0.2")]
@@ -241,10 +245,13 @@ fn eval_file_with_preds(
     let mut config = SdoStreamClustConfig::new(
         hp.k, hp.x, hp.rho, args.seed, hp.t, n_features, hp.chi, hp.zeta,
     )
+    .with_e(args.e)
     .with_target_sampling_rate(hp.target_sampling_rate)
-    .with_importance_weighted(!args.no_importance_weighted)
     .with_neutral_ratio(hp.neutral_ratio)
     .with_max_weight(hp.max_weight);
+    if args.no_importance_weighted {
+        config = config.with_importance_weighted(false);
+    }
     if let Some(mode) = batch_mode(args)? {
         config = config.with_batch_mode(mode);
     }
@@ -502,6 +509,7 @@ fn run_search(args: &Args, files: &[PathBuf], report_root: &Path) -> Result<()> 
             window: args.window,
             batch_mode: args.batch_mode.clone(),
             chunk_size: args.chunk_size,
+            e: args.e,
             importance_weighted: !args.no_importance_weighted,
         },
     )?;
@@ -575,6 +583,7 @@ fn main() -> Result<()> {
         &hp,
         &args.batch_mode,
         args.chunk_size,
+        args.e,
         !args.no_importance_weighted,
     )?;
     eprintln!(

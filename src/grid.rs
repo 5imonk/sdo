@@ -261,12 +261,23 @@ pub struct HParams {
     pub k: usize,
     pub x: usize,
     pub t: f64,
-    pub chi: usize,
+    /// Graph-cutoff χ: proportion in `(0, 1]` of model size `k`, or absolute integer rank `≥ 3`.
+    pub chi: f64,
     pub zeta: f64,
     pub rho: f64,
     pub target_sampling_rate: f64,
     pub neutral_ratio: f64,
     pub max_weight: f64,
+}
+
+/// Library dual-mode χ: `(0, 1]` proportion of `k`, or absolute integer `≥ 3`.
+fn chi_is_valid(chi: f64) -> bool {
+    if !chi.is_finite() {
+        return false;
+    }
+    let proportion = chi > 0.0 && chi <= 1.0;
+    let absolute = chi >= 3.0 && chi.fract() == 0.0;
+    proportion || absolute
 }
 
 impl HParams {
@@ -285,7 +296,7 @@ impl HParams {
         if self.t <= 0.0 || !self.t.is_finite() {
             return false;
         }
-        if self.chi == 0 {
+        if !chi_is_valid(self.chi) {
             return false;
         }
         if !(0.0..=1.0).contains(&self.zeta) || !self.zeta.is_finite() {
@@ -320,8 +331,8 @@ impl HParams {
         if self.t <= 0.0 || !self.t.is_finite() {
             return Some("t must be positive and finite");
         }
-        if self.chi == 0 {
-            return Some("chi must be >= 1");
+        if !chi_is_valid(self.chi) {
+            return Some("chi must be in (0, 1] or an integer >= 3");
         }
         if !(0.0..=1.0).contains(&self.zeta) || !self.zeta.is_finite() {
             return Some("zeta must be in [0, 1]");
@@ -362,7 +373,7 @@ pub struct SearchSpace {
     pub k: UsizeSpec,
     pub x: UsizeSpec,
     pub t: FloatSpec,
-    pub chi: UsizeSpec,
+    pub chi: FloatSpec,
     pub zeta: FloatSpec,
     pub rho: FloatSpec,
     pub target_sampling_rate: FloatSpec,
@@ -426,7 +437,7 @@ pub fn expand_grid(space: &SearchSpace) -> Result<Vec<HParams>> {
     for &k in ks {
         for &x in xs {
             for &t in &ts {
-                for &chi in chis {
+                for &chi in &chis {
                     for &zeta in &zetas {
                         for &rho in &rhos {
                             for &target_sampling_rate in &rates {
@@ -559,7 +570,7 @@ mod tests {
             k: UsizeSpec::List(vec![3, 10]),
             x: UsizeSpec::List(vec![5, 2]),
             t: FloatSpec::Fixed(10.0),
-            chi: UsizeSpec::Fixed(2),
+            chi: FloatSpec::Fixed(0.15),
             zeta: FloatSpec::Fixed(0.5),
             rho: FloatSpec::Fixed(0.1),
             target_sampling_rate: FloatSpec::Fixed(0.2),
@@ -577,7 +588,7 @@ mod tests {
             k: UsizeSpec::Range { lo: 50, hi: 200 },
             x: UsizeSpec::Fixed(5),
             t: FloatSpec::Fixed(10.0),
-            chi: UsizeSpec::Fixed(2),
+            chi: FloatSpec::Fixed(0.15),
             zeta: FloatSpec::Fixed(0.5),
             rho: FloatSpec::Fixed(0.1),
             target_sampling_rate: FloatSpec::Fixed(0.2),
@@ -588,12 +599,32 @@ mod tests {
     }
 
     #[test]
+    fn chi_rejects_gap_between_one_and_three() {
+        let mut hp = HParams {
+            k: 100,
+            x: 5,
+            t: 250.0,
+            chi: 2.0,
+            zeta: 0.5,
+            rho: 0.1,
+            target_sampling_rate: 0.2,
+            neutral_ratio: 1.0,
+            max_weight: 2.0,
+        };
+        assert!(!hp.is_valid());
+        hp.chi = 0.15;
+        assert!(hp.is_valid());
+        hp.chi = 15.0;
+        assert!(hp.is_valid());
+    }
+
+    #[test]
     fn random_search_seed_reproducible() {
         let space = SearchSpace {
             k: UsizeSpec::Range { lo: 50, hi: 200 },
             x: UsizeSpec::Range { lo: 3, hi: 10 },
             t: FloatSpec::Range { lo: 50.0, hi: 500.0 },
-            chi: UsizeSpec::Range { lo: 2, hi: 20 },
+            chi: FloatSpec::Range { lo: 0.05, hi: 0.3 },
             zeta: FloatSpec::Range { lo: 0.1, hi: 0.9 },
             rho: FloatSpec::Range { lo: 0.05, hi: 0.3 },
             target_sampling_rate: FloatSpec::Fixed(0.2),

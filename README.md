@@ -145,9 +145,10 @@ Defaults match a first clustering pass, not a paper grid search.
 | `--k` | 100 | Observer count |
 | `--x` | 5 | Neighbours for fit / score / labelling |
 | `--t` | 250 | Memory length `T` (fading) |
-| `--chi` | 15 | Graph cutoff rank `χ` |
+| `--chi` | 0.15 | Graph cutoff `χ`: proportion of `k` in `(0, 1]` (resolved as `max(3, ⌊χ·k⌋)`), or absolute integer rank `≥ 3` |
 | `--zeta` | 0.5 | Mix `ζ` of graph vs. global cutoff |
 | `--rho` | 0.1 | Idle-observer fraction |
+| `--e` | 3 | Minimum DFS component size for a cluster |
 | `--seed` | 0 | RNG (init + sampling) |
 | `--target-sampling-rate` | 0.2 | Target samples per time unit |
 | `--neutral-ratio` | 1.0 | Density ratio `r` where complementarity weight is neutral (`w = 1`) |
@@ -158,7 +159,7 @@ Defaults match a first clustering pass, not a paper grid search.
 | `--write-predictions` | off | Per-point CSV |
 | `--viz-x` / `--viz-y` | 0 / 1 | Feature indices for the scatter player. With one feature, y is the stream index |
 | `--no-viz` | off | Skip `{stem}_scatter.html` |
-| `--no-importance-weighted` | off | Disable complementarity-weighted sampling/observe (`w=1`); alias `--no-ipw` |
+| `--no-importance-weighted` | off | Disable complementarity-weighted sampling and observe (`w=1`); alias `--no-ipw`. Default leaves library IPW defaults (sampling on, observe off) |
 
 Example: exact incremental learn + predictions dump:
 
@@ -188,17 +189,17 @@ Then open `out/example/concept_drift/index.html` or `concept_drift_scatter.html`
 
 `--search grid` or `--search random` over `--file` (one ARFF) or `--glob` (a folder/family). No SVGs and no `--write-predictions`. Ranking uses `--metric ari|nmi|purity` (default `ari`); with `--glob` that is the **mean** across files (`std` and `n_files` in the CSV).
 
-Without `--search`, `--k` / `--x` / `--t` / `--chi` / `--zeta` / `--rho` / `--target-sampling-rate` / `--neutral-ratio` / `--max-weight` must be a single value. Lists or ranges require `--search`. `--no-importance-weighted` is a global meta switch (not searched).
+Without `--search`, `--k` / `--x` / `--t` / `--chi` / `--zeta` / `--rho` / `--target-sampling-rate` / `--neutral-ratio` / `--max-weight` must be a single value. Lists or ranges require `--search`. `--e` and `--no-importance-weighted` are global meta switches (not searched). Prefer **relative** `--chi` in `(0, 1]` when searching so χ scales with `k`.
 
 | Spec | Example | Grid | Random |
 |------|---------|------|--------|
 | Fixed | `--k 100` | that value | that value |
 | List | `--k 50,100` | cartesian product | uniform from the set |
-| Range `lo:hi` | `--k 50:200` | error | inclusive uniform (`k`/`x`/`chi` integer; `t`/`zeta`/`rho`/`target-sampling-rate`/`neutral-ratio`/`max-weight` float) |
+| Range `lo:hi` | `--k 50:200` | error | inclusive uniform (`k`/`x` integer; `t`/`chi`/`zeta`/`rho`/`target-sampling-rate`/`neutral-ratio`/`max-weight` float) |
 
-Invalid combos (`x > k`, too few active observers, `chi == 0`, `zeta` outside `[0, 1]`, `neutral_ratio ≤ 0`, `max_weight ≤ 1`, …) are skipped (grid) or redrawn (random, up to 100 attempts per trial). `--seed` is the model RNG; `--search-seed` (default `0`) only draws random hyperparameters. `--n-trials` is required for `random` and forbidden for `grid`.
+Invalid combos (`x > k`, too few active observers, `chi` not in `(0, 1]` and not an integer `≥ 3`, `zeta` outside `[0, 1]`, `neutral_ratio ≤ 0`, `max_weight ≤ 1`, …) are skipped (grid) or redrawn (random, up to 100 attempts per trial). `--seed` is the model RNG; `--search-seed` (default `0`) only draws random hyperparameters. `--n-trials` is required for `random` and forbidden for `grid`.
 
-Output under the usual report root (`index.html`, `search.csv`, `search_detail.csv`, `search.md`). `search.csv` is one row per trial (best first); `search_detail.csv` is one row per trial × dataset. Both include `target_sampling_rate`, `neutral_ratio`, and `max_weight`; Markdown/HTML show the rate as `rate`. Evaluation summaries (`summary.csv` / `summary.md` / `index.html`) record the same hyperparameters plus `batch_mode` and `importance_weighted`. `--batch-mode` / `--chunk-size` apply to search as well as a single evaluation.
+Output under the usual report root (`index.html`, `search.csv`, `search_detail.csv`, `search.md`). `search.csv` is one row per trial (best first); `search_detail.csv` is one row per trial × dataset. Both include `target_sampling_rate`, `neutral_ratio`, and `max_weight`; Markdown/HTML show the rate as `rate`. Evaluation summaries (`summary.csv` / `summary.md` / `index.html`) record the same hyperparameters plus `batch_mode`, `e`, and `importance_weighted`. `--batch-mode` / `--chunk-size` / `--e` apply to search as well as a single evaluation.
 
 Grid:
 
@@ -206,7 +207,7 @@ Grid:
 cargo run --release -- \
   --data-dir ../data --out-dir out \
   --glob 'synthetic/sequential_clean/*.arff' \
-  --search grid --k 50,100 --x 3,5 --t 100,250 --chi 5,15 --zeta 0.3,0.5
+  --search grid --k 50,100 --x 3,5 --t 100,250 --chi 0.1,0.15,0.2 --zeta 0.3,0.5
 ```
 
 Random:
@@ -216,7 +217,7 @@ cargo run --release -- \
   --data-dir ../data --out-dir out \
   --file synthetic/sequential_clean/sequentialdata_clean_1.arff \
   --search random --n-trials 40 --search-seed 1 \
-  --k 50:200 --x 3:10 --t 50:500 --chi 2:20 --zeta 0.1:0.9 --rho 0.05:0.3 \
+  --k 50:200 --x 3:10 --t 50:500 --chi 0.05:0.3 --zeta 0.1:0.9 --rho 0.05:0.3 \
   --neutral-ratio 0.5:2 --max-weight 1.5:4
 ```
 
