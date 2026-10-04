@@ -1,0 +1,103 @@
+{
+  "version": "0.2.0",
+  "configurations": [
+    {
+      "type": "lldb",
+      "request": "launch",
+      "name": "Debug: default ARFF (smoke)",
+      "cargo": {
+        "args": ["build", "--bin=sdostream-clust-eval"],
+        "filter": {
+          "name": "sdostream-clust-eval",
+          "kind": "bin"
+        }
+      },
+      "args": [
+        "--data-dir",
+        "../data",
+        "--out-dir",
+        "out"
+      ],
+      "cwd": "${workspaceFolder}",
+      "sourceLanguages": ["rust"]
+    },
+    {
+      "type": "lldb",
+      "request": "launch",
+      "name": "Debug: one file (concept_drift)",
+      "cargo": {
+        "args": ["build", "--bin=sdostream-clust-eval"],
+        "filter": {
+          "name": "sdostream-clust-eval",
+          "kind": "bin"
+        }
+      },
+      "args": [
+        "--data-dir",
+        "../data",
+        "--out-dir",
+        "out",
+        "--file",
+        "example/concept_drift.arff"
+      ],
+      "cwd": "${workspaceFolder}",
+      "sourceLanguages": ["rust"]
+    },
+    {
+      "type": "lldb",
+      "request": "launch",
+      "name": "Debug: glob family (sequential_clean)",
+      "cargo": {
+        "args": ["build", "--bin=sdostream-clust-eval"],
+        "filter": {
+          "name": "sdostream-clust-eval",
+          "kind": "bin"
+        }
+      },
+      "args": [
+        "--data-dir",
+        "../data",
+        "--out-dir",
+        "out",
+        "--glob",
+        "synthetic/sequential_clean/*.arff"
+      ],
+      "cwd": "${workspaceFolder}",
+      "sourceLanguages": ["rust"]
+    },
+    {
+      "type": "lldb",
+      "request": "launch",
+      "name": "Debug: small grid search (one file)",
+      "cargo": {
+        "args": ["build", "--bin=sdostream-clust-eval"],
+        "filter": {
+          "name": "sdostream-clust-eval",
+          "kind": "bin"
+        }
+      },
+      "args": [
+        "--data-dir",
+        "../data",
+        "--out-dir",
+        "out",
+        "--file",
+        "example/concept_drift.arff",
+        "--search",
+        "grid",
+        "--k",
+        "50,100",
+        "--x",
+        "3,5",
+        "--t",
+        "100,250",
+        "--chi",
+        "5,15",
+        "--zeta",
+        "0.3,0.5"
+      ],
+      "cwd": "${workspaceFolder}",
+      "sourceLanguages": ["rust"]
+    }
+  ]
+}
