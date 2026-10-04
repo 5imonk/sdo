@@ -1,0 +1,456 @@
+use anyhow::{Context, Result};
+use plotters::prelude::*;
+use std::collections::BTreeMap;
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use crate::grid::{HParams, RankMetric, SearchMode};
+use crate::metrics::ClusterScores;
+
+#[derive(Clone)]
+pub struct PointEval {
+    pub rel_path: String,
+    pub n_rows: usize,
+    pub n_features: usize,
+    pub n_noise_true: usize,
+    pub n_unassigned: usize,
+    pub scores: ClusterScores,
+    pub window: Option<ClusterScores>,
+    pub elapsed_s: f64,
+}
+
+pub struct FileResult {
+    pub eval: PointEval,
+    pub hist_svg: PathBuf,
+    pub clusters_svg: PathBuf,
+    pub scores_svg: PathBuf,
+    pub scatter_html: Option<PathBuf>,
+}
+
+pub struct SearchTrialRow {
+    pub trial: usize,
+    pub hparams: HParams,
+    pub n_files: usize,
+    pub mean_ari: f64,
+    pub std_ari: f64,
+    pub mean_nmi: f64,
+    pub std_nmi: f64,
+    pub mean_purity: f64,
+    pub std_purity: f64,
+    pub mean_n_unassigned: f64,
+    pub elapsed_s: f64,
+}
+
+pub struct SearchDetailRow {
+    pub trial: usize,
+    pub hparams: HParams,
+    pub eval: PointEval,
+}
+
+pub struct SearchMeta {
+    pub mode: SearchMode,
+    pub metric: RankMetric,
+    pub n_trials: usize,
+    pub search_seed: u64,
+    pub window: usize,
+    pub batch_mode: String,
+    pub chunk_size: usize,
+    pub ipw: bool,
+}
+
+pub fn plot_label_hist(path: &Path, y_pred: &[i64]) -> Result<()> {
+    let mut counts: BTreeMap<i64, usize> = BTreeMap::new();
+    for &l in y_pred {
+        *counts.entry(l).or_insert(0) += 1;
+    }
+    let labels: Vec<String> = counts.keys().map(|k| k.to_string()).collect();
+    let values: Vec<usize> = counts.values().copied().collect();
+    let max_y = values.iter().copied().max().unwrap_or(1).max(1);
+
+    let root = SVGBackend::new(path, (720, 360)).into_drawing_area();
+    root.fill(&WHITE)?;
+    let mut chart = ChartBuilder::on(&root)
+        .caption("Predicted labels", ("sans-serif", 18))
+        .margin(12)
+        .x_label_area_size(40)
+        .y_label_area_size(50)
+        .build_cartesian_2d(0usize..(labels.len() + 1).max(1), 0usize..(max_y + max_y / 10 + 1))?;
+    chart
+        .configure_mesh()
+        .x_labels(labels.len().min(20))
+        .x_label_formatter(&|i| labels.get(*i).cloned().unwrap_or_default())
+        .y_desc("count")
+        .draw()?;
+    chart.draw_series(values.iter().enumerate().map(|(i, &v)| {
+        Rectangle::new([(i, 0), (i + 1, v)], BLUE.filled())
+    }))?;
+    root.present()?;
+    Ok(())
+}
+
+pub fn plot_clusters_over_time(path: &Path, series: &[(usize, usize)]) -> Result<()> {
+    let max_x = series.last().map(|(x, _)| *x).unwrap_or(1).max(1);
+    let max_y = series.iter().map(|(_, y)| *y).max().unwrap_or(1).max(1);
+    let root = SVGBackend::new(path, (720, 360)).into_drawing_area();
+    root.fill(&WHITE)?;
+    let mut chart = ChartBuilder::on(&root)
+        .caption("Unique predicted clusters (cumulative)", ("sans-serif", 18))
+        .margin(12)
+        .x_label_area_size(40)
+        .y_label_area_size(50)
+        .build_cartesian_2d(0usize..max_x, 0usize..(max_y + 1))?;
+    chart
+        .configure_mesh()
+        .x_desc("points")
+        .y_desc("unique labels")
+        .draw()?;
+    chart.draw_series(LineSeries::new(
+        series.iter().map(|(x, y)| (*x, *y)),
+        RED,
+    ))?;
+    root.present()?;
+    Ok(())
+}
+
+pub fn plot_scores_over_time(path: &Path, scores: &[f64], max_points: usize) -> Result<()> {
+    if scores.is_empty() {
+        let root = SVGBackend::new(path, (720, 360)).into_drawing_area();
+        root.fill(&WHITE)?;
+        root.present()?;
+        return Ok(());
+    }
+    let step = (scores.len() / max_points.max(1)).max(1);
+    let sampled: Vec<(usize, f64)> = scores
+        .iter()
+        .enumerate()
+        .filter(|(i, _)| i % step == 0 || *i + 1 == scores.len())
+        .map(|(i, s)| (i + 1, *s))
+        .collect();
+    let max_x = sampled.last().map(|(x, _)| *x).unwrap_or(1).max(1);
+    let mut ymin = sampled
+        .iter()
+        .map(|(_, y)| *y)
+        .fold(f64::INFINITY, f64::min);
+    let mut ymax = sampled
+        .iter()
+        .map(|(_, y)| *y)
+        .fold(f64::NEG_INFINITY, f64::max);
+    if !ymin.is_finite() || !ymax.is_finite() || (ymax - ymin).abs() < 1e-12 {
+        ymin = 0.0;
+        ymax = 1.0;
+    }
+    let pad = (ymax - ymin) * 0.05;
+    let root = SVGBackend::new(path, (720, 360)).into_drawing_area();
+    root.fill(&WHITE)?;
+    let mut chart = ChartBuilder::on(&root)
+        .caption("Outlier score", ("sans-serif", 18))
+        .margin(12)
+        .x_label_area_size(40)
+        .y_label_area_size(50)
+        .build_cartesian_2d(0usize..max_x, (ymin - pad)..(ymax + pad))?;
+    chart
+        .configure_mesh()
+        .x_desc("points")
+        .y_desc("score")
+        .draw()?;
+    chart.draw_series(LineSeries::new(sampled, BLACK))?;
+    root.present()?;
+    Ok(())
+}
+
+fn fmt_opt(s: Option<ClusterScores>, f: impl Fn(&ClusterScores) -> f64) -> String {
+    match s {
+        Some(sc) if sc.n_eval > 0 && f(&sc).is_finite() => format!("{:.4}", f(&sc)),
+        _ => "n/a".to_string(),
+    }
+}
+
+fn fmt_score(v: f64) -> String {
+    if v.is_finite() {
+        format!("{v:.4}")
+    } else {
+        "n/a".to_string()
+    }
+}
+
+pub fn write_predictions(path: &Path, y_true: &[i64], y_pred: &[i64], scores: &[f64]) -> Result<()> {
+    let mut out = String::from("index,y_true,y_pred,score\n");
+    for (i, ((&t, &p), &s)) in y_true.iter().zip(y_pred).zip(scores).enumerate() {
+        out.push_str(&format!("{i},{t},{p},{s}\n"));
+    }
+    fs::write(path, out).with_context(|| format!("write {}", path.display()))?;
+    Ok(())
+}
+
+pub fn write_summaries(
+    out_dir: &Path,
+    results: &[FileResult],
+    window: usize,
+    hp: &HParams,
+    batch_mode: &str,
+    chunk_size: usize,
+    ipw: bool,
+) -> Result<()> {
+    let mut csv = String::from(
+        "file,n_rows,n_features,n_eval,n_noise_true,n_unassigned,n_true_clusters,n_pred_clusters,ari,nmi,purity,window_ari,window_nmi,window_purity,k,x,t,chi,zeta,rho,target_sampling_rate,batch_mode,chunk_size,ipw\n",
+    );
+    let mut md = String::from("# SDOstream-clust evaluation\n\n");
+    md.push_str(&format!(
+        "Window size: `{window}` · batch-mode: `{}` · chunk-size: `{chunk_size}` · ipw: `{ipw}`\n\n",
+        batch_mode
+    ));
+    md.push_str(&format!("{hp}\n\n"));
+    md.push_str("| file | n | ARI | NMI | purity | window ARI |\n");
+    md.push_str("|---|---:|---:|---:|---:|---:|\n");
+
+    let mut html = String::from(
+        r#"<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><title>SDOstream-clust eval</title>
+<style>
+body { font-family: sans-serif; margin: 1.5rem; color: #222; }
+table { border-collapse: collapse; margin: 1rem 0; }
+th, td { border: 1px solid #ccc; padding: 0.35rem 0.6rem; }
+th { background: #f4f4f4; }
+.plots img { max-width: 720px; width: 100%; }
+h2 { margin-top: 2rem; }
+</style></head><body>
+<h1>SDOstream-clust evaluation</h1>
+"#,
+    );
+    html.push_str(&format!(
+        "<p>Window size: <code>{window}</code> · batch-mode: <code>{}</code> · chunk-size: <code>{chunk_size}</code> · ipw: <code>{ipw}</code></p>",
+        escape(batch_mode)
+    ));
+    html.push_str(&format!("<p><code>{}</code></p>", escape(&hp.to_string())));
+    html.push_str("<table><thead><tr><th>file</th><th>n</th><th>ARI</th><th>NMI</th><th>purity</th><th>window ARI</th></tr></thead><tbody>");
+
+    for r in results {
+        let e = &r.eval;
+        csv.push_str(&format!(
+            "{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{}\n",
+            e.rel_path,
+            e.n_rows,
+            e.n_features,
+            e.scores.n_eval,
+            e.n_noise_true,
+            e.n_unassigned,
+            e.scores.n_true_clusters,
+            e.scores.n_pred_clusters,
+            fmt_score(e.scores.ari),
+            fmt_score(e.scores.nmi),
+            fmt_score(e.scores.purity),
+            fmt_opt(e.window, |s| s.ari),
+            fmt_opt(e.window, |s| s.nmi),
+            fmt_opt(e.window, |s| s.purity),
+            hparam_csv(hp),
+            batch_mode,
+            chunk_size,
+            ipw,
+        ));
+        md.push_str(&format!(
+            "| {} | {} | {} | {} | {} | {} |\n",
+            e.rel_path,
+            e.n_rows,
+            fmt_score(e.scores.ari),
+            fmt_score(e.scores.nmi),
+            fmt_score(e.scores.purity),
+            fmt_opt(e.window, |s| s.ari),
+        ));
+        html.push_str(&format!(
+            "<tr><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td></tr>",
+            escape(&e.rel_path),
+            e.n_rows,
+            fmt_score(e.scores.ari),
+            fmt_score(e.scores.nmi),
+            fmt_score(e.scores.purity),
+            fmt_opt(e.window, |s| s.ari),
+        ));
+    }
+    html.push_str("</tbody></table>");
+
+    for r in results {
+        let e = &r.eval;
+        html.push_str(&format!(
+            "<h2>{}</h2><p>eval points (non-noise): {}, true clusters: {}, pred clusters: {}, unassigned: {}</p>",
+            escape(&e.rel_path),
+            e.scores.n_eval,
+            e.scores.n_true_clusters,
+            e.scores.n_pred_clusters,
+            e.n_unassigned,
+        ));
+        html.push_str("<div class=\"plots\">");
+        for p in [&r.hist_svg, &r.clusters_svg, &r.scores_svg] {
+            let rel = rel_href(out_dir, p);
+            html.push_str(&format!("<p><img src=\"{rel}\" alt=\"{rel}\"></p>"));
+        }
+        if let Some(scatter) = &r.scatter_html {
+            let rel = rel_href(out_dir, scatter);
+            html.push_str(&format!(
+                "<p><a href=\"{rel}\">scatter player (ground truth vs predicted)</a></p>"
+            ));
+            html.push_str(&format!(
+                "<iframe src=\"{rel}\" title=\"scatter\" style=\"width:100%;max-width:1100px;height:780px;border:1px solid #ccc;\"></iframe>"
+            ));
+        }
+        html.push_str("</div>");
+    }
+    html.push_str("</body></html>");
+
+    fs::write(out_dir.join("summary.csv"), csv)?;
+    fs::write(out_dir.join("summary.md"), md)?;
+    fs::write(out_dir.join("index.html"), html)?;
+    Ok(())
+}
+
+fn hparam_csv(h: &HParams) -> String {
+    format!(
+        "{},{},{},{},{},{},{}",
+        h.k, h.x, h.t, h.chi, h.zeta, h.rho, h.target_sampling_rate
+    )
+}
+
+pub fn write_search_reports(
+    out_dir: &Path,
+    trials: &[SearchTrialRow],
+    details: &[SearchDetailRow],
+    meta: &SearchMeta,
+) -> Result<()> {
+    let mut csv = String::from(
+        "trial,k,x,t,chi,zeta,rho,target_sampling_rate,n_files,mean_ari,std_ari,mean_nmi,std_nmi,mean_purity,std_purity,mean_n_unassigned,elapsed_s\n",
+    );
+    let mut md = String::from("# SDOstream-clust hyperparameter search\n\n");
+    md.push_str(&format!(
+        "Mode: `{}` · metric: `{}` · trials: `{}` · search-seed: `{}` · window: `{}` · batch-mode: `{}` · chunk-size: `{}` · ipw: `{}`\n\n",
+        meta.mode.as_str(),
+        meta.metric.as_str(),
+        meta.n_trials,
+        meta.search_seed,
+        meta.window,
+        meta.batch_mode,
+        meta.chunk_size,
+        meta.ipw,
+    ));
+    md.push_str("| trial | k | x | t | chi | zeta | rho | rate | mean ARI | mean NMI | mean purity |\n");
+    md.push_str("|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|\n");
+
+    let mut html = String::from(
+        r#"<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><title>SDOstream-clust search</title>
+<style>
+body { font-family: sans-serif; margin: 1.5rem; color: #222; }
+table { border-collapse: collapse; margin: 1rem 0; }
+th, td { border: 1px solid #ccc; padding: 0.35rem 0.6rem; }
+th { background: #f4f4f4; }
+</style></head><body>
+<h1>SDOstream-clust hyperparameter search</h1>
+"#,
+    );
+    html.push_str(&format!(
+        "<p>Mode: <code>{}</code> · metric: <code>{}</code> · trials: <code>{}</code> · search-seed: <code>{}</code> · window: <code>{}</code> · batch-mode: <code>{}</code> · chunk-size: <code>{}</code> · ipw: <code>{}</code></p>",
+        meta.mode.as_str(),
+        meta.metric.as_str(),
+        meta.n_trials,
+        meta.search_seed,
+        meta.window,
+        escape(&meta.batch_mode),
+        meta.chunk_size,
+        meta.ipw,
+    ));
+    html.push_str("<p><a href=\"search.csv\">search.csv</a> · <a href=\"search_detail.csv\">search_detail.csv</a></p>");
+    html.push_str("<table><thead><tr><th>trial</th><th>k</th><th>x</th><th>t</th><th>chi</th><th>zeta</th><th>rho</th><th>rate</th><th>mean ARI</th><th>mean NMI</th><th>mean purity</th></tr></thead><tbody>");
+
+    for t in trials {
+        csv.push_str(&format!(
+            "{},{},{},{},{},{},{},{},{},{},{}\n",
+            t.trial,
+            hparam_csv(&t.hparams),
+            t.n_files,
+            fmt_score(t.mean_ari),
+            fmt_score(t.std_ari),
+            fmt_score(t.mean_nmi),
+            fmt_score(t.std_nmi),
+            fmt_score(t.mean_purity),
+            fmt_score(t.std_purity),
+            fmt_score(t.mean_n_unassigned),
+            format!("{:.4}", t.elapsed_s),
+        ));
+        md.push_str(&format!(
+            "| {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} |\n",
+            t.trial,
+            t.hparams.k,
+            t.hparams.x,
+            t.hparams.t,
+            t.hparams.chi,
+            t.hparams.zeta,
+            t.hparams.rho,
+            t.hparams.target_sampling_rate,
+            fmt_score(t.mean_ari),
+            fmt_score(t.mean_nmi),
+            fmt_score(t.mean_purity),
+        ));
+        html.push_str(&format!(
+            "<tr><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td></tr>",
+            t.trial,
+            t.hparams.k,
+            t.hparams.x,
+            t.hparams.t,
+            t.hparams.chi,
+            t.hparams.zeta,
+            t.hparams.rho,
+            t.hparams.target_sampling_rate,
+            fmt_score(t.mean_ari),
+            fmt_score(t.mean_nmi),
+            fmt_score(t.mean_purity),
+        ));
+    }
+    html.push_str("</tbody></table></body></html>");
+
+    let mut detail = String::from(
+        "trial,k,x,t,chi,zeta,rho,target_sampling_rate,file,n_rows,n_features,n_eval,n_noise_true,n_unassigned,n_true_clusters,n_pred_clusters,ari,nmi,purity,window_ari,window_nmi,window_purity,elapsed_s\n",
+    );
+    for d in details {
+        let e = &d.eval;
+        detail.push_str(&format!(
+            "{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{}\n",
+            d.trial,
+            hparam_csv(&d.hparams),
+            e.rel_path,
+            e.n_rows,
+            e.n_features,
+            e.scores.n_eval,
+            e.n_noise_true,
+            e.n_unassigned,
+            e.scores.n_true_clusters,
+            e.scores.n_pred_clusters,
+            fmt_score(e.scores.ari),
+            fmt_score(e.scores.nmi),
+            fmt_score(e.scores.purity),
+            fmt_opt(e.window, |s| s.ari),
+            fmt_opt(e.window, |s| s.nmi),
+            fmt_opt(e.window, |s| s.purity),
+            format!("{:.4}", e.elapsed_s),
+        ));
+    }
+
+    fs::write(out_dir.join("search.csv"), csv)?;
+    fs::write(out_dir.join("search_detail.csv"), detail)?;
+    fs::write(out_dir.join("search.md"), md)?;
+    fs::write(out_dir.join("index.html"), html)?;
+    Ok(())
+}
+
+fn rel_href(root: &Path, file: &Path) -> String {
+    match file.strip_prefix(root) {
+        Ok(p) => p.to_string_lossy().replace('\\', "/"),
+        Err(_) => file
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_else(|| file.display().to_string()),
+    }
+}
+
+fn escape(s: &str) -> String {
+    s.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+}

@@ -1,0 +1,48 @@
+#!/usr/bin/env bash
+# Run sdostream-clust-eval on ../data/example and ../data/real.
+# ARFF files in those folders use --file (report: out/<rel>/<stem>/).
+# Immediate subfolders with .arff files use --glob like run_synthetic.sh.
+# Extra flags after the script name are forwarded to the binary (e.g. --k 50).
+set -euo pipefail
+
+ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+DATA_DIR="${DATA_DIR:-$ROOT/../data}"
+OUT_DIR="${OUT_DIR:-$ROOT/out}"
+
+cd "$ROOT"
+extra=()
+[[ -n "${NO_IPW:-}" ]] && extra+=(--no-ipw)
+shopt -s nullglob
+
+run_eval() {
+  cargo run --release -- \
+    --data-dir "$DATA_DIR" \
+    --out-dir "$OUT_DIR" \
+    "${extra[@]}" \
+    "$@"
+}
+
+for top in example real; do
+  base="${DATA_DIR}/${top}"
+  if [[ ! -d "$base" ]]; then
+    echo "skip ${top}/ (missing: ${base})" >&2
+    continue
+  fi
+
+  for dir in "$base"/*/; do
+    name="$(basename "$dir")"
+    files=("$dir"*.arff)
+    if ((${#files[@]} == 0)); then
+      echo "skip ${top}/${name} (no .arff)" >&2
+      continue
+    fi
+    echo "=== ${top}/${name} (${#files[@]} files) ==="
+    run_eval --glob "${top}/${name}/*.arff" "$@"
+  done
+
+  for arff in "$base"/*.arff; do
+    rel="${top}/$(basename "$arff")"
+    echo "=== ${rel} ==="
+    run_eval --file "$rel" "$@"
+  done
+done

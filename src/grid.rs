@@ -1,0 +1,566 @@
+use anyhow::{bail, Result};
+use rand::Rng;
+use rand_chacha::ChaCha8Rng;
+use std::fmt;
+use std::str::FromStr;
+
+const MAX_RESAMPLE: usize = 100;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SearchMode {
+    Grid,
+    Random,
+}
+
+impl SearchMode {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Grid => "grid",
+            Self::Random => "random",
+        }
+    }
+}
+
+impl FromStr for SearchMode {
+    type Err = String;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        match s {
+            "grid" => Ok(Self::Grid),
+            "random" => Ok(Self::Random),
+            other => Err(format!("search mode must be grid or random, got {other}")),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RankMetric {
+    Ari,
+    Nmi,
+    Purity,
+}
+
+impl FromStr for RankMetric {
+    type Err = String;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        match s {
+            "ari" => Ok(Self::Ari),
+            "nmi" => Ok(Self::Nmi),
+            "purity" => Ok(Self::Purity),
+            other => Err(format!("metric must be ari, nmi, or purity, got {other}")),
+        }
+    }
+}
+
+impl RankMetric {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Ari => "ari",
+            Self::Nmi => "nmi",
+            Self::Purity => "purity",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum UsizeSpec {
+    Fixed(usize),
+    List(Vec<usize>),
+    Range { lo: usize, hi: usize },
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum FloatSpec {
+    Fixed(f64),
+    List(Vec<f64>),
+    Range { lo: f64, hi: f64 },
+}
+
+impl UsizeSpec {
+    pub fn is_fixed(&self) -> bool {
+        matches!(self, Self::Fixed(_))
+    }
+
+    pub fn is_range(&self) -> bool {
+        matches!(self, Self::Range { .. })
+    }
+
+    pub fn as_fixed(&self) -> Result<usize> {
+        match self {
+            Self::Fixed(v) => Ok(*v),
+            Self::List(_) => bail!("expected a single value, got a comma-separated list (use --search)"),
+            Self::Range { .. } => bail!("expected a single value, got a range (use --search random)"),
+        }
+    }
+
+    fn grid_values(&self) -> Result<&[usize]> {
+        match self {
+            Self::Fixed(v) => Ok(std::slice::from_ref(v)),
+            Self::List(vs) => Ok(vs),
+            Self::Range { lo, hi } => {
+                bail!("range {lo}:{hi} is only valid with --search random (use a comma list for grid)")
+            }
+        }
+    }
+
+    fn sample(&self, rng: &mut ChaCha8Rng) -> usize {
+        match self {
+            Self::Fixed(v) => *v,
+            Self::List(vs) => vs[rng.gen_range(0..vs.len())],
+            Self::Range { lo, hi } => rng.gen_range(*lo..=*hi),
+        }
+    }
+}
+
+impl FloatSpec {
+    pub fn is_fixed(&self) -> bool {
+        matches!(self, Self::Fixed(_))
+    }
+
+    pub fn is_range(&self) -> bool {
+        matches!(self, Self::Range { .. })
+    }
+
+    pub fn as_fixed(&self) -> Result<f64> {
+        match self {
+            Self::Fixed(v) => Ok(*v),
+            Self::List(_) => bail!("expected a single value, got a comma-separated list (use --search)"),
+            Self::Range { .. } => bail!("expected a single value, got a range (use --search random)"),
+        }
+    }
+
+    fn grid_values(&self) -> Result<Vec<f64>> {
+        match self {
+            Self::Fixed(v) => Ok(vec![*v]),
+            Self::List(vs) => Ok(vs.clone()),
+            Self::Range { lo, hi } => {
+                bail!("range {lo}:{hi} is only valid with --search random (use a comma list for grid)")
+            }
+        }
+    }
+
+    fn sample(&self, rng: &mut ChaCha8Rng) -> f64 {
+        match self {
+            Self::Fixed(v) => *v,
+            Self::List(vs) => vs[rng.gen_range(0..vs.len())],
+            Self::Range { lo, hi } => rng.gen_range(*lo..=*hi),
+        }
+    }
+}
+
+impl FromStr for UsizeSpec {
+    type Err = String;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        parse_usize_spec(s)
+    }
+}
+
+impl FromStr for FloatSpec {
+    type Err = String;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        parse_float_spec(s)
+    }
+}
+
+fn parse_usize_spec(s: &str) -> Result<UsizeSpec, String> {
+    let s = s.trim();
+    if s.is_empty() {
+        return Err("empty hyperparameter spec".into());
+    }
+    if s.contains(':') && s.contains(',') {
+        return Err(format!("cannot mix list and range in {s}"));
+    }
+    if let Some((lo, hi)) = split_range(s) {
+        let lo = parse_usize_token(lo)?;
+        let hi = parse_usize_token(hi)?;
+        if lo > hi {
+            return Err(format!("range lo > hi: {lo}:{hi}"));
+        }
+        if lo == hi {
+            return Ok(UsizeSpec::Fixed(lo));
+        }
+        return Ok(UsizeSpec::Range { lo, hi });
+    }
+    if s.contains(',') {
+        let mut vs = Vec::new();
+        for part in s.split(',') {
+            vs.push(parse_usize_token(part)?);
+        }
+        if vs.len() == 1 {
+            return Ok(UsizeSpec::Fixed(vs[0]));
+        }
+        return Ok(UsizeSpec::List(vs));
+    }
+    Ok(UsizeSpec::Fixed(parse_usize_token(s)?))
+}
+
+fn parse_float_spec(s: &str) -> Result<FloatSpec, String> {
+    let s = s.trim();
+    if s.is_empty() {
+        return Err("empty hyperparameter spec".into());
+    }
+    if s.contains(':') && s.contains(',') {
+        return Err(format!("cannot mix list and range in {s}"));
+    }
+    if let Some((lo, hi)) = split_range(s) {
+        let lo = parse_float_token(lo)?;
+        let hi = parse_float_token(hi)?;
+        if lo > hi {
+            return Err(format!("range lo > hi: {lo}:{hi}"));
+        }
+        if (lo - hi).abs() < 1e-15 {
+            return Ok(FloatSpec::Fixed(lo));
+        }
+        return Ok(FloatSpec::Range { lo, hi });
+    }
+    if s.contains(',') {
+        let mut vs = Vec::new();
+        for part in s.split(',') {
+            vs.push(parse_float_token(part)?);
+        }
+        if vs.len() == 1 {
+            return Ok(FloatSpec::Fixed(vs[0]));
+        }
+        return Ok(FloatSpec::List(vs));
+    }
+    Ok(FloatSpec::Fixed(parse_float_token(s)?))
+}
+
+fn split_range(s: &str) -> Option<(&str, &str)> {
+    let mut parts = s.splitn(2, ':');
+    let lo = parts.next()?;
+    let hi = parts.next()?;
+    if lo.is_empty() || hi.is_empty() || hi.contains(':') {
+        return None;
+    }
+    Some((lo, hi))
+}
+
+fn parse_usize_token(s: &str) -> Result<usize, String> {
+    s.trim()
+        .parse::<usize>()
+        .map_err(|_| format!("invalid integer {s}"))
+}
+
+fn parse_float_token(s: &str) -> Result<f64, String> {
+    let v: f64 = s
+        .trim()
+        .parse()
+        .map_err(|_| format!("invalid float {s}"))?;
+    if !v.is_finite() {
+        return Err(format!("non-finite float {s}"));
+    }
+    Ok(v)
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct HParams {
+    pub k: usize,
+    pub x: usize,
+    pub t: f64,
+    pub chi: usize,
+    pub zeta: f64,
+    pub rho: f64,
+    pub target_sampling_rate: f64,
+}
+
+impl HParams {
+    pub fn is_valid(&self) -> bool {
+        if self.k == 0 || self.x == 0 || self.x > self.k {
+            return false;
+        }
+        if !(0.0..1.0).contains(&self.rho) {
+            return false;
+        }
+        let k_idle = (self.rho * self.k as f64).floor() as usize;
+        let n_active = self.k - k_idle;
+        if n_active < self.x {
+            return false;
+        }
+        if self.t <= 0.0 || !self.t.is_finite() {
+            return false;
+        }
+        if self.chi == 0 {
+            return false;
+        }
+        if !(0.0..=1.0).contains(&self.zeta) || !self.zeta.is_finite() {
+            return false;
+        }
+        if self.target_sampling_rate <= 0.0 || !self.target_sampling_rate.is_finite() {
+            return false;
+        }
+        true
+    }
+
+    pub fn reject_reason(&self) -> Option<&'static str> {
+        if self.k == 0 {
+            return Some("k must be > 0");
+        }
+        if self.x == 0 || self.x > self.k {
+            return Some("x must be in 1..=k");
+        }
+        if !(0.0..1.0).contains(&self.rho) {
+            return Some("rho must be in [0, 1)");
+        }
+        let k_idle = (self.rho * self.k as f64).floor() as usize;
+        if self.k - k_idle < self.x {
+            return Some("too few active observers for x");
+        }
+        if self.t <= 0.0 || !self.t.is_finite() {
+            return Some("t must be positive and finite");
+        }
+        if self.chi == 0 {
+            return Some("chi must be >= 1");
+        }
+        if !(0.0..=1.0).contains(&self.zeta) || !self.zeta.is_finite() {
+            return Some("zeta must be in [0, 1]");
+        }
+        if self.target_sampling_rate <= 0.0 || !self.target_sampling_rate.is_finite() {
+            return Some("target_sampling_rate must be positive");
+        }
+        None
+    }
+}
+
+impl fmt::Display for HParams {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "k={} x={} t={} chi={} zeta={} rho={} target_sampling_rate={}",
+            self.k, self.x, self.t, self.chi, self.zeta, self.rho, self.target_sampling_rate
+        )
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct SearchSpace {
+    pub k: UsizeSpec,
+    pub x: UsizeSpec,
+    pub t: FloatSpec,
+    pub chi: UsizeSpec,
+    pub zeta: FloatSpec,
+    pub rho: FloatSpec,
+    pub target_sampling_rate: FloatSpec,
+}
+
+impl SearchSpace {
+    pub fn has_list_or_range(&self) -> bool {
+        !self.k.is_fixed()
+            || !self.x.is_fixed()
+            || !self.t.is_fixed()
+            || !self.chi.is_fixed()
+            || !self.zeta.is_fixed()
+            || !self.rho.is_fixed()
+            || !self.target_sampling_rate.is_fixed()
+    }
+
+    pub fn has_range(&self) -> bool {
+        self.k.is_range()
+            || self.x.is_range()
+            || self.t.is_range()
+            || self.chi.is_range()
+            || self.zeta.is_range()
+            || self.rho.is_range()
+            || self.target_sampling_rate.is_range()
+    }
+
+    pub fn as_fixed(&self) -> Result<HParams> {
+        Ok(HParams {
+            k: self.k.as_fixed()?,
+            x: self.x.as_fixed()?,
+            t: self.t.as_fixed()?,
+            chi: self.chi.as_fixed()?,
+            zeta: self.zeta.as_fixed()?,
+            rho: self.rho.as_fixed()?,
+            target_sampling_rate: self.target_sampling_rate.as_fixed()?,
+        })
+    }
+}
+
+pub fn expand_grid(space: &SearchSpace) -> Result<Vec<HParams>> {
+    let ks = space.k.grid_values()?;
+    let xs = space.x.grid_values()?;
+    let ts = space.t.grid_values()?;
+    let chis = space.chi.grid_values()?;
+    let zetas = space.zeta.grid_values()?;
+    let rhos = space.rho.grid_values()?;
+    let rates = space.target_sampling_rate.grid_values()?;
+
+    let mut out = Vec::new();
+    let mut skipped = 0usize;
+    for &k in ks {
+        for &x in xs {
+            for &t in &ts {
+                for &chi in chis {
+                    for &zeta in &zetas {
+                        for &rho in &rhos {
+                            for &target_sampling_rate in &rates {
+                                let hp = HParams {
+                                    k,
+                                    x,
+                                    t,
+                                    chi,
+                                    zeta,
+                                    rho,
+                                    target_sampling_rate,
+                                };
+                                if hp.is_valid() {
+                                    out.push(hp);
+                                } else {
+                                    skipped += 1;
+                                    eprintln!(
+                                        "skip invalid combo ({:?}): {}",
+                                        hp.reject_reason().unwrap_or("invalid"),
+                                        hp
+                                    );
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    if out.is_empty() {
+        bail!("grid produced no valid hyperparameter combinations (skipped {skipped})");
+    }
+    Ok(out)
+}
+
+pub fn sample_random(space: &SearchSpace, n_trials: usize, rng: &mut ChaCha8Rng) -> Result<Vec<HParams>> {
+    if n_trials == 0 {
+        bail!("--n-trials must be > 0");
+    }
+    let mut out = Vec::with_capacity(n_trials);
+    for i in 0..n_trials {
+        match sample_one_valid(space, rng) {
+            Some(hp) => out.push(hp),
+            None => eprintln!(
+                "skip trial {}: no valid sample after {MAX_RESAMPLE} draws",
+                i + 1
+            ),
+        }
+    }
+    if out.is_empty() {
+        bail!("random search produced no valid hyperparameter combinations");
+    }
+    Ok(out)
+}
+
+fn sample_one_valid(space: &SearchSpace, rng: &mut ChaCha8Rng) -> Option<HParams> {
+    for _ in 0..MAX_RESAMPLE {
+        let hp = HParams {
+            k: space.k.sample(rng),
+            x: space.x.sample(rng),
+            t: space.t.sample(rng),
+            chi: space.chi.sample(rng),
+            zeta: space.zeta.sample(rng),
+            rho: space.rho.sample(rng),
+            target_sampling_rate: space.target_sampling_rate.sample(rng),
+        };
+        if hp.is_valid() {
+            return Some(hp);
+        }
+    }
+    None
+}
+
+pub fn mean_std(xs: &[f64]) -> (f64, f64) {
+    let finite: Vec<f64> = xs.iter().copied().filter(|v| v.is_finite()).collect();
+    if finite.is_empty() {
+        return (f64::NAN, f64::NAN);
+    }
+    let n = finite.len() as f64;
+    let mean = finite.iter().sum::<f64>() / n;
+    if finite.len() == 1 {
+        return (mean, 0.0);
+    }
+    let var = finite.iter().map(|v| (v - mean).powi(2)).sum::<f64>() / (n - 1.0);
+    (mean, var.sqrt())
+}
+
+pub fn pick_metric(metric: RankMetric, ari: f64, nmi: f64, purity: f64) -> f64 {
+    match metric {
+        RankMetric::Ari => ari,
+        RankMetric::Nmi => nmi,
+        RankMetric::Purity => purity,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rand::SeedableRng;
+
+    #[test]
+    fn parse_list_and_range() {
+        assert_eq!(UsizeSpec::from_str("100").unwrap(), UsizeSpec::Fixed(100));
+        assert_eq!(
+            UsizeSpec::from_str("50,100").unwrap(),
+            UsizeSpec::List(vec![50, 100])
+        );
+        assert_eq!(
+            UsizeSpec::from_str("50:200").unwrap(),
+            UsizeSpec::Range { lo: 50, hi: 200 }
+        );
+        assert!(UsizeSpec::from_str("50:200,300").is_err());
+        assert_eq!(
+            FloatSpec::from_str("0.1:0.9").unwrap(),
+            FloatSpec::Range { lo: 0.1, hi: 0.9 }
+        );
+    }
+
+    #[test]
+    fn grid_product_skips_x_gt_k() {
+        let space = SearchSpace {
+            k: UsizeSpec::List(vec![3, 10]),
+            x: UsizeSpec::List(vec![5, 2]),
+            t: FloatSpec::Fixed(10.0),
+            chi: UsizeSpec::Fixed(2),
+            zeta: FloatSpec::Fixed(0.5),
+            rho: FloatSpec::Fixed(0.1),
+            target_sampling_rate: FloatSpec::Fixed(0.2),
+        };
+        let trials = expand_grid(&space).unwrap();
+        assert_eq!(trials.len(), 3);
+        assert!(trials.iter().all(|h| h.x <= h.k));
+    }
+
+    #[test]
+    fn range_rejected_in_grid() {
+        let space = SearchSpace {
+            k: UsizeSpec::Range { lo: 50, hi: 200 },
+            x: UsizeSpec::Fixed(5),
+            t: FloatSpec::Fixed(10.0),
+            chi: UsizeSpec::Fixed(2),
+            zeta: FloatSpec::Fixed(0.5),
+            rho: FloatSpec::Fixed(0.1),
+            target_sampling_rate: FloatSpec::Fixed(0.2),
+        };
+        assert!(expand_grid(&space).is_err());
+    }
+
+    #[test]
+    fn random_search_seed_reproducible() {
+        let space = SearchSpace {
+            k: UsizeSpec::Range { lo: 50, hi: 200 },
+            x: UsizeSpec::Range { lo: 3, hi: 10 },
+            t: FloatSpec::Range { lo: 50.0, hi: 500.0 },
+            chi: UsizeSpec::Range { lo: 2, hi: 20 },
+            zeta: FloatSpec::Range { lo: 0.1, hi: 0.9 },
+            rho: FloatSpec::Range { lo: 0.05, hi: 0.3 },
+            target_sampling_rate: FloatSpec::Fixed(0.2),
+        };
+        let mut a = ChaCha8Rng::seed_from_u64(1);
+        let mut b = ChaCha8Rng::seed_from_u64(1);
+        let first = sample_one_valid(&space, &mut a).unwrap();
+        let second = sample_one_valid(&space, &mut b).unwrap();
+        assert_eq!(first, second);
+        let trials = sample_random(&space, 5, &mut ChaCha8Rng::seed_from_u64(7)).unwrap();
+        assert_eq!(trials.len(), 5);
+        assert!(trials.iter().all(HParams::is_valid));
+    }
+}

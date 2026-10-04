@@ -1,0 +1,563 @@
+mod arff;
+mod grid;
+mod metrics;
+mod report;
+mod scatter;
+
+use anyhow::{bail, Context, Result};
+use clap::Parser;
+use rand::SeedableRng;
+use rand_chacha::ChaCha8Rng;
+use sdostream_clust::{SdoStreamClust, SdoStreamClustConfig, StreamBatchMode, UNASSIGNED_LABEL};
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::time::Instant;
+
+use arff::{load_arff, scale_features_unit_box};
+use grid::{
+    expand_grid, mean_std, pick_metric, sample_random, FloatSpec, HParams, RankMetric, SearchMode,
+    SearchSpace, UsizeSpec,
+};
+use metrics::{scores, unique_pred_over_time, window_scores};
+use report::{
+    plot_clusters_over_time, plot_label_hist, plot_scores_over_time, write_predictions,
+    write_search_reports, write_summaries, FileResult, PointEval, SearchDetailRow, SearchMeta,
+    SearchTrialRow,
+};
+use scatter::write_scatter_html;
+
+const DEFAULT_FILE: &str = "synthetic/sequential_clean/sequentialdata_clean_1.arff";
+
+#[derive(Parser, Debug)]
+#[command(
+    name = "sdostream-clust-eval",
+    about = "Evaluate SDOstream-clust on ARFF stream datasets"
+)]
+struct Args {
+    /// Root directory of ARFF datasets (not copied into the repo).
+    #[arg(long, default_value = "../data")]
+    data_dir: PathBuf,
+
+    /// Output directory for CSV / Markdown / HTML / SVG.
+    #[arg(long, default_value = "out")]
+    out_dir: PathBuf,
+
+    /// Single ARFF path relative to --data-dir (or absolute).
+    #[arg(long)]
+    file: Option<PathBuf>,
+
+    /// Glob relative to --data-dir, e.g. `synthetic/sequential_clean/*.arff`.
+    #[arg(long)]
+    glob: Option<String>,
+
+    /// Hyperparameter search: `grid` (comma lists) or `random` (ranges / lists).
+    #[arg(long)]
+    search: Option<SearchMode>,
+
+    /// Number of random-search draws (required with `--search random`).
+    #[arg(long)]
+    n_trials: Option<usize>,
+
+    /// RNG seed for random-search draws (not the model seed).
+    #[arg(long, default_value_t = 0)]
+    search_seed: u64,
+
+    /// Ranking metric for search tables.
+    #[arg(long, default_value = "ari")]
+    metric: RankMetric,
+
+    #[arg(long, default_value = "100")]
+    k: UsizeSpec,
+    #[arg(long, default_value = "5")]
+    x: UsizeSpec,
+    #[arg(long, default_value = "250.0")]
+    t: FloatSpec,
+    #[arg(long, default_value = "15")]
+    chi: UsizeSpec,
+    #[arg(long, default_value = "0.5")]
+    zeta: FloatSpec,
+    #[arg(long, default_value = "0.1")]
+    rho: FloatSpec,
+    #[arg(long, default_value_t = 0)]
+    seed: u64,
+    #[arg(long, default_value = "0.2")]
+    target_sampling_rate: FloatSpec,
+    /// `parallel` (default) or `incremental`. Used for evaluation and `--search`.
+    #[arg(long, default_value = "parallel")]
+    batch_mode: String,
+    /// Chunk size for `--batch-mode parallel`.
+    #[arg(long, default_value_t = 16)]
+    chunk_size: usize,
+    /// Last-N window for extra ARI/NMI/purity (0 disables).
+    #[arg(long, default_value_t = 1000)]
+    window: usize,
+    /// Write per-point predictions.csv (large). Ignored with `--search`.
+    #[arg(long, default_value_t = false)]
+    write_predictions: bool,
+    /// Feature index for scatter x-axis (0-based). Ignored with `--search`.
+    #[arg(long, default_value_t = 0)]
+    viz_x: usize,
+    /// Feature index for scatter y-axis (0-based). With one feature, y is the stream index.
+    #[arg(long, default_value_t = 1)]
+    viz_y: usize,
+    /// Skip the HTML scatter player. Ignored with `--search`.
+    #[arg(long, default_value_t = false)]
+    no_viz: bool,
+    /// Disable IPW sampling and observe weights (use unit hits like plain SDOstream).
+    #[arg(long, default_value_t = false)]
+    no_ipw: bool,
+}
+
+fn search_space(args: &Args) -> SearchSpace {
+    SearchSpace {
+        k: args.k.clone(),
+        x: args.x.clone(),
+        t: args.t.clone(),
+        chi: args.chi.clone(),
+        zeta: args.zeta.clone(),
+        rho: args.rho.clone(),
+        target_sampling_rate: args.target_sampling_rate.clone(),
+    }
+}
+
+fn collect_files(args: &Args) -> Result<Vec<PathBuf>> {
+    if args.file.is_some() && args.glob.is_some() {
+        bail!("pass either --file or --glob, not both");
+    }
+    if let Some(rel) = &args.file {
+        let p = if rel.is_absolute() {
+            rel.clone()
+        } else {
+            args.data_dir.join(rel)
+        };
+        return Ok(vec![p]);
+    }
+    if let Some(pattern) = &args.glob {
+        let joined = args.data_dir.join(pattern);
+        let pattern_str = joined.to_str().context("glob path is not valid UTF-8")?;
+        let mut files: Vec<PathBuf> = glob::glob(pattern_str)
+            .with_context(|| format!("glob {pattern_str}"))?
+            .filter_map(|e| e.ok())
+            .filter(|p| p.is_file())
+            .collect();
+        files.sort();
+        if files.is_empty() {
+            bail!("no files matched {pattern_str}");
+        }
+        return Ok(files);
+    }
+    Ok(vec![args.data_dir.join(DEFAULT_FILE)])
+}
+
+fn rel_path(data_dir: &Path, path: &Path) -> PathBuf {
+    path.strip_prefix(data_dir)
+        .map(Path::to_path_buf)
+        .unwrap_or_else(|_| path.to_path_buf())
+}
+
+fn rel_display(data_dir: &Path, path: &Path) -> String {
+    rel_path(data_dir, path).display().to_string()
+}
+
+/// Directory under `--out-dir` matching the glob prefix, e.g.
+/// `synthetic/sequential_clean/*.arff` → `synthetic/sequential_clean`.
+fn glob_literal_dir(pattern: &str) -> PathBuf {
+    let mut buf = PathBuf::new();
+    for component in Path::new(pattern).components() {
+        let s = component.as_os_str().to_string_lossy();
+        if s.contains('*') || s.contains('?') || s.contains('[') {
+            break;
+        }
+        buf.push(component);
+    }
+    buf
+}
+
+fn report_root(args: &Args, files: &[PathBuf]) -> PathBuf {
+    if let Some(pattern) = &args.glob {
+        return args.out_dir.join(glob_literal_dir(pattern));
+    }
+    file_report_dir(&args.out_dir, &args.data_dir, &files[0])
+}
+
+/// `--file a/b/name.arff` → `out_dir/a/b/name` (no extension).
+fn file_report_dir(out_dir: &Path, data_dir: &Path, arff: &Path) -> PathBuf {
+    out_dir.join(rel_path(data_dir, arff).with_extension(""))
+}
+
+fn dataset_out_dir(args: &Args, arff: &Path) -> PathBuf {
+    if args.glob.is_some() {
+        let rel = rel_path(&args.data_dir, arff);
+        let parent = rel.parent().unwrap_or_else(|| Path::new(""));
+        args.out_dir.join(parent)
+    } else {
+        file_report_dir(&args.out_dir, &args.data_dir, arff)
+    }
+}
+
+fn batch_mode(args: &Args) -> Result<Option<StreamBatchMode>> {
+    match args.batch_mode.as_str() {
+        "incremental" => Ok(None),
+        "parallel" => Ok(Some(StreamBatchMode::Parallel {
+            chunk_size: args.chunk_size,
+        })),
+        other => bail!("batch_mode must be incremental or parallel, got {other}"),
+    }
+}
+
+fn eval_file(args: &Args, hp: &HParams, path: &Path) -> Result<PointEval> {
+    let (eval, _, _, _, _, _) = eval_file_with_preds(args, hp, path, false)?;
+    Ok(eval)
+}
+
+fn eval_file_with_preds(
+    args: &Args,
+    hp: &HParams,
+    path: &Path,
+    snapshot_observers: bool,
+) -> Result<(
+    PointEval,
+    Vec<f64>,
+    Vec<i64>,
+    Vec<i64>,
+    Vec<f64>,
+    Option<Vec<Vec<(f64, f64, bool, i64)>>>,
+)> {
+    let mut table = load_arff(path)?;
+    scale_features_unit_box(&mut table);
+    let n_features = table.n_features;
+    let mut config = SdoStreamClustConfig::new(
+        hp.k, hp.x, hp.rho, args.seed, hp.t, n_features, hp.chi, hp.zeta,
+    )
+    .with_target_sampling_rate(hp.target_sampling_rate)
+    .with_importance_weighted(!args.no_ipw);
+    if let Some(mode) = batch_mode(args)? {
+        config = config.with_batch_mode(mode);
+    }
+
+    let mut model = SdoStreamClust::new(config).context("construct SdoStreamClust")?;
+    let t0 = Instant::now();
+    let y_idx = if n_features == 1 {
+        None
+    } else {
+        Some(args.viz_y)
+    };
+    let (outcomes, observer_frames) = if snapshot_observers {
+        let (outcomes, frames) = model
+            .learn_with_observer_scatter(
+                &table.features,
+                table.n_rows,
+                None,
+                args.viz_x,
+                y_idx,
+            )
+            .context("learn")?;
+        (outcomes, Some(frames))
+    } else {
+        let outcomes = model
+            .learn(&table.features, table.n_rows, None)
+            .context("learn")?;
+        (outcomes, None)
+    };
+    let elapsed = t0.elapsed();
+
+    let y_pred: Vec<i64> = outcomes.iter().map(|o| o.label).collect();
+    let scores_vec: Vec<f64> = outcomes.iter().map(|o| o.score).collect();
+    let n_unassigned = y_pred.iter().filter(|&&l| l == UNASSIGNED_LABEL).count();
+    let n_noise_true = table.labels.iter().filter(|&&l| l == -1).count();
+    let sc = scores(&table.labels, &y_pred);
+    let win = if args.window > 0 {
+        window_scores(&table.labels, &y_pred, args.window)
+    } else {
+        None
+    };
+
+    Ok((
+        PointEval {
+            rel_path: rel_display(&args.data_dir, path),
+            n_rows: table.n_rows,
+            n_features,
+            n_noise_true,
+            n_unassigned,
+            scores: sc,
+            window: win,
+            elapsed_s: elapsed.as_secs_f64(),
+        },
+        table.features,
+        table.labels,
+        y_pred,
+        scores_vec,
+        observer_frames,
+    ))
+}
+
+fn run_one(args: &Args, hp: &HParams, path: &Path) -> Result<FileResult> {
+    let (eval, features, y_true, y_pred, scores_vec, observer_frames) =
+        eval_file_with_preds(args, hp, path, !args.no_viz)?;
+    let stem = path
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("dataset");
+    let plots_dir = dataset_out_dir(args, path);
+    fs::create_dir_all(&plots_dir).with_context(|| format!("mkdir {}", plots_dir.display()))?;
+    let hist_svg = plots_dir.join(format!("{stem}_hist.svg"));
+    let clusters_svg = plots_dir.join(format!("{stem}_clusters.svg"));
+    let scores_svg = plots_dir.join(format!("{stem}_scores.svg"));
+
+    plot_label_hist(&hist_svg, &y_pred)?;
+    plot_clusters_over_time(&clusters_svg, &unique_pred_over_time(&y_pred, 400))?;
+    plot_scores_over_time(&scores_svg, &scores_vec, 400)?;
+
+    let scatter_html = if args.no_viz {
+        None
+    } else {
+        let scatter_path = plots_dir.join(format!("{stem}_scatter.html"));
+        write_scatter_html(
+            &scatter_path,
+            &eval.rel_path,
+            &features,
+            eval.n_features,
+            &y_true,
+            &y_pred,
+            args.viz_x,
+            args.viz_y,
+            args.window,
+            observer_frames.as_deref(),
+        )?;
+        Some(scatter_path)
+    };
+
+    if args.write_predictions {
+        write_predictions(
+            &plots_dir.join(format!("{stem}_predictions.csv")),
+            &y_true,
+            &y_pred,
+            &scores_vec,
+        )?;
+    }
+
+    eprintln!(
+        "{}: n={} d={} ARI={} NMI={} purity={} unassigned={} ({:.2}s)",
+        eval.rel_path,
+        eval.n_rows,
+        eval.n_features,
+        fmt_f(eval.scores.ari),
+        fmt_f(eval.scores.nmi),
+        fmt_f(eval.scores.purity),
+        eval.n_unassigned,
+        eval.elapsed_s,
+    );
+
+    Ok(FileResult {
+        eval,
+        hist_svg,
+        clusters_svg,
+        scores_svg,
+        scatter_html,
+    })
+}
+
+fn fmt_f(v: f64) -> String {
+    if v.is_finite() {
+        format!("{v:.4}")
+    } else {
+        "n/a".into()
+    }
+}
+
+fn better_metric(a: f64, b: f64) -> std::cmp::Ordering {
+    match (a.is_finite(), b.is_finite()) {
+        (true, true) => b.partial_cmp(&a).unwrap_or(std::cmp::Ordering::Equal),
+        (true, false) => std::cmp::Ordering::Less,
+        (false, true) => std::cmp::Ordering::Greater,
+        (false, false) => std::cmp::Ordering::Equal,
+    }
+}
+
+fn run_search(args: &Args, files: &[PathBuf], report_root: &Path) -> Result<()> {
+    let space = search_space(args);
+    let mode = args.search.expect("search mode");
+    match mode {
+        SearchMode::Grid => {
+            if args.n_trials.is_some() {
+                bail!("--n-trials is only valid with --search random");
+            }
+            if space.has_range() {
+                bail!("ranges (lo:hi) require --search random; use comma lists for --search grid");
+            }
+        }
+        SearchMode::Random => {
+            if args.n_trials.is_none() {
+                bail!("--search random requires --n-trials");
+            }
+        }
+    }
+    if args.write_predictions {
+        eprintln!("note: --write-predictions is ignored with --search");
+    }
+    if args.no_viz {
+        eprintln!("note: --no-viz is unused with --search (no scatter player)");
+    }
+
+    let trials_hp = match mode {
+        SearchMode::Grid => expand_grid(&space)?,
+        SearchMode::Random => {
+            let n = args.n_trials.unwrap();
+            let mut rng = ChaCha8Rng::seed_from_u64(args.search_seed);
+            sample_random(&space, n, &mut rng)?
+        }
+    };
+
+    let n_hp = trials_hp.len();
+    let mut trial_rows = Vec::with_capacity(n_hp);
+    let mut details = Vec::new();
+
+    for (i, hp) in trials_hp.iter().enumerate() {
+        let trial_no = i + 1;
+        let mut evals = Vec::new();
+        for path in files {
+            eprintln!("trial {trial_no}/{n_hp} {} {}", hp, rel_display(&args.data_dir, path));
+            match eval_file(args, hp, path) {
+                Ok(ev) => {
+                    eprintln!(
+                        "  ARI={} NMI={} purity={} ({:.2}s)",
+                        fmt_f(ev.scores.ari),
+                        fmt_f(ev.scores.nmi),
+                        fmt_f(ev.scores.purity),
+                        ev.elapsed_s,
+                    );
+                    details.push(SearchDetailRow {
+                        trial: trial_no,
+                        hparams: *hp,
+                        eval: ev.clone(),
+                    });
+                    evals.push(ev);
+                }
+                Err(e) => {
+                    eprintln!("  skip {}: {e:#}", rel_display(&args.data_dir, path));
+                }
+            }
+        }
+        if evals.is_empty() {
+            eprintln!("skip trial {trial_no}: no successful dataset runs");
+            continue;
+        }
+        let ari: Vec<f64> = evals.iter().map(|e| e.scores.ari).collect();
+        let nmi: Vec<f64> = evals.iter().map(|e| e.scores.nmi).collect();
+        let purity: Vec<f64> = evals.iter().map(|e| e.scores.purity).collect();
+        let (mean_ari, std_ari) = mean_std(&ari);
+        let (mean_nmi, std_nmi) = mean_std(&nmi);
+        let (mean_purity, std_purity) = mean_std(&purity);
+        let mean_n_unassigned =
+            evals.iter().map(|e| e.n_unassigned as f64).sum::<f64>() / evals.len() as f64;
+        let elapsed_s = evals.iter().map(|e| e.elapsed_s).sum::<f64>();
+        trial_rows.push(SearchTrialRow {
+            trial: trial_no,
+            hparams: *hp,
+            n_files: evals.len(),
+            mean_ari,
+            std_ari,
+            mean_nmi,
+            std_nmi,
+            mean_purity,
+            std_purity,
+            mean_n_unassigned,
+            elapsed_s,
+        });
+    }
+
+    if trial_rows.is_empty() {
+        bail!("search produced no completed trials");
+    }
+
+    trial_rows.sort_by(|a, b| {
+        let va = pick_metric(args.metric, a.mean_ari, a.mean_nmi, a.mean_purity);
+        let vb = pick_metric(args.metric, b.mean_ari, b.mean_nmi, b.mean_purity);
+        better_metric(va, vb)
+    });
+
+    write_search_reports(
+        report_root,
+        &trial_rows,
+        &details,
+        &SearchMeta {
+            mode,
+            metric: args.metric,
+            n_trials: n_hp,
+            search_seed: args.search_seed,
+            window: args.window,
+            batch_mode: args.batch_mode.clone(),
+            chunk_size: args.chunk_size,
+            ipw: !args.no_ipw,
+        },
+    )?;
+
+    let best = &trial_rows[0];
+    eprintln!(
+        "best trial {}: {} mean_{}={}",
+        best.trial,
+        hp_brief(&best.hparams),
+        args.metric.as_str(),
+        fmt_f(pick_metric(
+            args.metric,
+            best.mean_ari,
+            best.mean_nmi,
+            best.mean_purity
+        )),
+    );
+    eprintln!(
+        "wrote {} (search.csv, search_detail.csv, search.md, index.html)",
+        report_root.display()
+    );
+    Ok(())
+}
+
+fn hp_brief(h: &HParams) -> String {
+    format!(
+        "k={} x={} t={} chi={} zeta={} rho={} rate={}",
+        h.k, h.x, h.t, h.chi, h.zeta, h.rho, h.target_sampling_rate
+    )
+}
+
+fn main() -> Result<()> {
+    let args = Args::parse();
+    let files = collect_files(&args)?;
+    if files.is_empty() {
+        bail!("no input files");
+    }
+    for path in &files {
+        if !path.exists() {
+            bail!("file not found: {}", path.display());
+        }
+    }
+    let report_root = report_root(&args, &files);
+    fs::create_dir_all(&report_root).with_context(|| format!("mkdir {}", report_root.display()))?;
+
+    if args.search.is_some() {
+        return run_search(&args, &files, &report_root);
+    }
+
+    let space = search_space(&args);
+    if space.has_list_or_range() {
+        bail!("comma lists and ranges require --search grid or --search random");
+    }
+    let hp = space.as_fixed()?;
+    let mut results = Vec::with_capacity(files.len());
+    for path in &files {
+        results.push(run_one(&args, &hp, path)?);
+    }
+    write_summaries(
+        &report_root,
+        &results,
+        args.window,
+        &hp,
+        &args.batch_mode,
+        args.chunk_size,
+        !args.no_ipw,
+    )?;
+    eprintln!(
+        "wrote {} (summary.csv, summary.md, index.html)",
+        report_root.display()
+    );
+    Ok(())
+}

@@ -1,0 +1,225 @@
+# SDOstream-clust evaluation
+
+Rust CLI that evaluates [`SdoStreamClust`](https://github.com/5imonk/sdo) on ARFF stream datasets and writes a static report (tables + SVG plots). This orphan branch contains **only** the eval tooling; the library lives in the main `sdo` tree (GitHub or a local sibling checkout).
+
+Datasets live **outside** this tree (default `../data` next to `sdo-eval/`). Generated reports go under `out/` (gitignored), **mirroring the dataset path**.
+
+Example: `--out-dir out --glob 'synthetic/sequential_clean/*.arff'` writes to  
+`out/synthetic/sequential_clean/` (`index.html`, `summary.csv`, SVGs).
+
+`--file example/concept_drift.arff` writes to  
+`out/example/concept_drift/` (path plus filename without `.arff`).
+
+## Dependency on SDO
+
+Default in [`Cargo.toml`](Cargo.toml): local path `../sdo/crates/sdostream-clust` (e.g. this worktree next to the library checkout).
+
+To use GitHub instead, swap the dependency:
+
+```toml
+sdostream-clust = { git = "https://github.com/5imonk/sdo.git", branch = "main" }
+```
+
+The library ref must include `learn_with_observer_scatter` / `observer_scatter_snapshot`.
+
+## Build & run
+
+From this tree root:
+
+```bash
+cargo run --release -- --help
+```
+
+`--release` is recommended: incremental streaming on ~10k rows takes a few seconds in release, much longer in debug.
+
+### Smoke (one file)
+
+If you omit `--file` and `--glob`, the default is  
+`synthetic/sequential_clean/sequentialdata_clean_1.arff` under `--data-dir`.
+
+```bash
+cargo run --release -- \
+  --data-dir ../data \
+  --out-dir out
+```
+
+### One file
+
+`--file` is relative to `--data-dir`, or an absolute path.
+
+```bash
+cargo run --release -- \
+  --data-dir ../data \
+  --out-dir out \
+  --file synthetic/moving_clean/movingdata_clean_1.arff
+```
+
+### A family (glob)
+
+`--glob` is relative to `--data-dir`. Do not pass `--file` and `--glob` together.
+
+```bash
+cargo run --release -- \
+  --data-dir ../data \
+  --out-dir out \
+  --glob 'synthetic/sequential_clean/*.arff'
+```
+
+### All synthetic families
+
+[`scripts/run_synthetic.sh`](scripts/run_synthetic.sh) loops over every immediate subdirectory of `../data/synthetic/` and runs `--glob 'synthetic/<folder>/*.arff'`. Reports land in `out/synthetic/<folder>/`. Override paths with `DATA_DIR` / `OUT_DIR`. Extra flags are passed through.
+
+```bash
+./scripts/run_synthetic.sh
+DATA_DIR=/path/to/data OUT_DIR=out ./scripts/run_synthetic.sh --k 80 --t 200
+```
+
+This can take a while (eight families × ~20 ARFFs).
+
+### Example and real datasets
+
+[`scripts/run_example_real.sh`](scripts/run_example_real.sh) covers `../data/example` and `../data/real`. Loose `.arff` files are run with `--file` (report under `out/<dir>/<stem>/`). Immediate subfolders with ARFFs use `--glob`, same as synthetic.
+
+```bash
+./scripts/run_example_real.sh
+./scripts/run_example_real.sh --k 80 --t 200
+```
+
+Set `NO_IPW=1` to pass `--no-ipw` (unit sampling/observe weights). CLI flags after the script still override.
+
+```bash
+NO_IPW=1 ./scripts/run_example_real.sh
+./scripts/run_example_real.sh --no-ipw --k 80
+```
+
+## Expected data
+
+Numeric ARFF: `@data` then comma-separated floats, **last column = class**. There is no time attribute; timestamps are `0, 1, …, n−1`. After load, each feature column is min-max scaled to `[0, 1]` (constant columns become `0.5`) so points sit in the same box as the random unit-square observer init. Source ARFF files are not rewritten.
+
+Typical layout under `--data-dir`:
+
+- `synthetic/{moving,nonstat,sequential}_{clean,normal}/*.arff`
+- `*_normal`: class `-1` is treated as **noise** and dropped from ARI / NMI / purity (`n_noise_true` in the summary).
+- `*_clean`: no noise labels.
+
+## Reports (`--out-dir`)
+
+Plots and summaries are stored under `--out-dir` plus a path derived from the inputs. Open **`index.html`** in that folder.
+
+- `--file file/path/filename.arff` → `--out-dir/file/path/filename/`
+- `--glob 'file/path/*.arff'` → `--out-dir/file/path/` (one folder for the family)
+
+| File | Content |
+|------|---------|
+| `index.html` | Summary table plus per-dataset plots and scatter player |
+| `summary.csv` | One row per ARFF, including hyperparameters (`target_sampling_rate`, `batch_mode`, …) |
+| `summary.md` | Same metrics as a Markdown table plus hyperparameter header |
+| `{stem}_hist.svg` | Histogram of predicted cluster labels |
+| `{stem}_clusters.svg` | Cumulative unique predicted labels vs. stream index |
+| `{stem}_scores.svg` | Outlier score over the stream (subsampled) |
+| `{stem}_predictions.csv` | Only with `--write-predictions`: `index,y_true,y_pred,score` |
+| `{stem}_scatter.html` | Stream scatter: ground truth vs predicted (skipped with `--no-viz` or `--search`) |
+
+### Metrics
+
+Computed on points with **true class ≠ −1**:
+
+| Column | Meaning |
+|--------|---------|
+| `ari` | Adjusted Rand Index (sklearn-style) |
+| `nmi` | Normalized mutual information (arithmetic mean of entropies) |
+| `purity` | Majority-class fraction per predicted cluster |
+| `n_eval` | Points used after dropping true noise |
+| `n_pred_clusters` / `n_true_clusters` | Unique labels on those points |
+| `n_unassigned` | Predicted `UNASSIGNED_LABEL` (−1) from the model |
+| `window_*` | Same scores on the **last `--window` rows** (default 1000; `--window 0` disables) |
+
+High purity with low ARI usually means over-clustering (many predicted IDs inside each true class).
+
+## Hyperparameters
+
+Defaults match a first clustering pass, not a paper grid search.
+
+| Flag | Default | Role |
+|------|---------|------|
+| `--k` | 100 | Observer count |
+| `--x` | 5 | Neighbours for fit / score / labelling |
+| `--t` | 10000 | Memory length `T` (fading) |
+| `--chi` | 2 | Local cutoff rank `χ` |
+| `--zeta` | 0.5 | Mix `ζ` of local vs. global cutoff |
+| `--rho` | 0.1 | Idle-observer fraction |
+| `--seed` | 0 | RNG (init + sampling) |
+| `--target-sampling-rate` | 0.2 | Target samples per time unit |
+| `--batch-mode` | `parallel` | Or `incremental` (evaluation and `--search`) |
+| `--chunk-size` | 16 | Used with `--batch-mode parallel` |
+| `--window` | 1000 | Trailing window for extra metrics **and** the scatter player (last-N points; `--window 0` shows all) |
+| `--write-predictions` | off | Per-point CSV |
+| `--viz-x` / `--viz-y` | 0 / 1 | Feature indices for the scatter player. With one feature, y is the stream index |
+| `--no-viz` | off | Skip `{stem}_scatter.html` |
+| `--no-ipw` | off | Disable IPW sampling and observe weights (`w=1`); default is IPW on |
+
+Example: exact incremental learn + predictions dump:
+
+```bash
+cargo run --release -- \
+  --data-dir ../data \
+  --out-dir out \
+  --file synthetic/sequential_clean/sequentialdata_clean_1.arff \
+  --batch-mode incremental \
+  --write-predictions
+```
+
+Default `parallel` snapshots queries per chunk; scores/labels can differ from exact stream semantics. `incremental` is one point = one mini-batch.
+
+The scatter player is two canvases (ground truth vs predicted) with Play and a stream slider. Labels use colour plus a cycling marker shape (circle, square, triangle, diamond, plus, ×); noise / unassigned (`-1`) is grey ×. On the **predicted** canvas, stream points are small; **active observers** are large filled circles with a dark outline, **idle observers** are large hollow circles (same colours). A table under the player lists active/idle observer counts per label at the current slider time. By default it shows the last `--window` points so concept drift stays visible; tick **show all points** to accumulate. Higher-dimensional data uses features `--viz-x` and `--viz-y` (defaults 0 and 1).
+
+```bash
+cargo run --release -- \
+  --data-dir ../data \
+  --out-dir out \
+  --file example/concept_drift.arff
+```
+
+Then open `out/example/concept_drift/index.html` or `concept_drift_scatter.html`.
+
+## Hyperparameter search
+
+`--search grid` or `--search random` over `--file` (one ARFF) or `--glob` (a folder/family). No SVGs and no `--write-predictions`. Ranking uses `--metric ari|nmi|purity` (default `ari`); with `--glob` that is the **mean** across files (`std` and `n_files` in the CSV).
+
+Without `--search`, `--k` / `--x` / `--t` / `--chi` / `--zeta` / `--rho` / `--target-sampling-rate` must be a single value. Lists or ranges require `--search`.
+
+| Spec | Example | Grid | Random |
+|------|---------|------|--------|
+| Fixed | `--k 100` | that value | that value |
+| List | `--k 50,100` | cartesian product | uniform from the set |
+| Range `lo:hi` | `--k 50:200` | error | inclusive uniform (`k`/`x`/`chi` integer; `t`/`zeta`/`rho`/`target-sampling-rate` float) |
+
+Invalid combos (`x > k`, too few active observers, `chi == 0`, `zeta` outside `[0, 1]`, …) are skipped (grid) or redrawn (random, up to 100 attempts per trial). `--seed` is the model RNG; `--search-seed` (default `0`) only draws random hyperparameters. `--n-trials` is required for `random` and forbidden for `grid`.
+
+Output under the usual report root (`index.html`, `search.csv`, `search_detail.csv`, `search.md`). `search.csv` is one row per trial (best first); `search_detail.csv` is one row per trial × dataset. Both include `target_sampling_rate`; Markdown/HTML show it as `rate`. Evaluation summaries (`summary.csv` / `summary.md` / `index.html`) record the same hyperparameters plus `batch_mode`. `--batch-mode` / `--chunk-size` apply to search as well as a single evaluation.
+
+Grid:
+
+```bash
+cargo run --release -- \
+  --data-dir ../data --out-dir out \
+  --glob 'synthetic/sequential_clean/*.arff' \
+  --search grid --k 50,100 --x 3,5 --t 100,250 --chi 5,15 --zeta 0.3,0.5
+```
+
+Random:
+
+```bash
+cargo run --release -- \
+  --data-dir ../data --out-dir out \
+  --file synthetic/sequential_clean/sequentialdata_clean_1.arff \
+  --search random --n-trials 40 --search-seed 1 \
+  --k 50:200 --x 3:10 --t 50:500 --chi 2:20 --zeta 0.1:0.9 --rho 0.05:0.3
+```
+
+[`scripts/run_synthetic.sh`](scripts/run_synthetic.sh) forwards extra flags, including `--search`.
+
+## Source
+
+- CLI: [`src/`](src/)
+- Library: path `../sdo` or `git = "https://github.com/5imonk/sdo.git"`
