@@ -1,13 +1,35 @@
 use std::collections::HashMap;
 
 use rand_chacha::ChaCha8Rng;
-use sdostream::{batch_age, ObserverIndex, SdoStreamModel};
+use sdostream::{batch_age, query_and_score, ObserverIndex, SdoStreamModel};
 
 use crate::complementarity::{complementarity_weight, ComplementarityParams, NEUTRAL_WEIGHT};
 use crate::config::SdoStreamClustConfig;
 use crate::cutoff::CutoffCache;
 use crate::error::Result;
 use crate::label::ClusterLabelState;
+
+/// One live observer projected for scatter visualization.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ObserverScatterPoint {
+    /// Feature coordinate for the scatter x-axis (viz only).
+    pub x: f64,
+    /// Feature coordinate or stream-index fallback for the scatter y-axis (viz only).
+    pub y: f64,
+    pub active: bool,
+    /// Argmax of historical L_ω (active or idle).
+    pub hard_label: i64,
+    /// Current DFS-component semantic label after the last fit, if any.
+    pub cluster_of: Option<i64>,
+    /// Stable observer identity (monotonic, never reused).
+    pub observer_index: ObserverIndex,
+    /// Model-density cutoff (distance to the x-th other live observer).
+    pub density: Option<f64>,
+    /// Outlier score at the observer coordinates (same metric as stream points).
+    pub score: f64,
+    /// Complementarity weight `w(o)` from current density neighbors.
+    pub complementarity_weight: f64,
+}
 
 /// Clustering stream model: [`SdoStreamModel`] plus cutoffs, DFS components, and labels.
 pub struct SdoStreamClustModel {
@@ -168,15 +190,18 @@ impl SdoStreamClustModel {
         self.labels.hard_label(obs)
     }
 
-    /// Live observers as `(x, y, is_active, hard_label)` for scatter viz.
+    /// Live observers as [`ObserverScatterPoint`] rows for scatter viz.
     ///
     /// `y_idx = None` uses `fallback_y` (stream index on a 1-D plot).
+    /// `neutral_ratio` / `max_weight` feed complementarity weights `w(o)`.
     pub fn observer_scatter_snapshot(
         &self,
         x_idx: usize,
         y_idx: Option<usize>,
         fallback_y: f64,
-    ) -> Vec<(f64, f64, bool, i64)> {
+        neutral_ratio: f64,
+        max_weight: f64,
+    ) -> Vec<ObserverScatterPoint> {
         use crate::batch::UNASSIGNED_LABEL;
         let mut out = Vec::new();
         for obs in self.stream.observer_indices() {
@@ -192,8 +217,23 @@ impl SdoStreamClustModel {
                 _ => fallback_y,
             };
             let active = self.stream.is_active(obs);
-            let label = self.labels.hard_label(obs).unwrap_or(UNASSIGNED_LABEL);
-            out.push((x, y, active, label));
+            let hard_label = self.labels.hard_label(obs).unwrap_or(UNASSIGNED_LABEL);
+            let cluster_of = self.labels.cluster_of(obs);
+            let density = self.cutoffs.model_density(obs);
+            let score = query_and_score(&self.stream, &coords);
+            let complementarity_weight =
+                self.observer_complementarity_weight(obs, neutral_ratio, max_weight);
+            out.push(ObserverScatterPoint {
+                x,
+                y,
+                active,
+                hard_label,
+                cluster_of,
+                observer_index: obs,
+                density,
+                score,
+                complementarity_weight,
+            });
         }
         out
     }
@@ -407,10 +447,14 @@ mod tests {
         let mut model = two_blob();
         model.fit(0.0, &[]);
         let k = model.stream.len();
-        let snap = model.observer_scatter_snapshot(0, None, 0.0);
+        let snap = model.observer_scatter_snapshot(0, None, 0.0, 1.0, 2.0);
         assert_eq!(snap.len(), k);
-        let n_active = snap.iter().filter(|&&(_, _, a, _)| a).count();
+        let n_active = snap.iter().filter(|p| p.active).count();
         assert!(n_active > 0 && n_active <= k);
+        assert!(snap.iter().all(|p| p.score.is_finite()));
+        assert!(snap
+            .iter()
+            .all(|p| p.complementarity_weight.is_finite() && p.complementarity_weight > 0.0));
     }
 
     #[test]

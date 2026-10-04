@@ -28,7 +28,7 @@ pub use batch::{ClustStepOutcome, UNASSIGNED_LABEL};
 pub use config::SdoStreamClustConfig;
 pub use error::{Result, SdoStreamClustError};
 pub use learn::{learn, learn_point};
-pub use model::SdoStreamClustModel;
+pub use model::{ObserverScatterPoint, SdoStreamClustModel};
 pub use pipeline::{process, process_point, PhaseTimings, StreamSession};
 pub use sdo::ObserverIndex;
 pub use sdostream::{

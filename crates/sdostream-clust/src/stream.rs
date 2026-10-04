@@ -6,7 +6,7 @@ use crate::batch::ClustStepOutcome;
 use crate::config::SdoStreamClustConfig;
 use crate::error::{Result, SdoStreamClustError};
 use crate::learn::{learn, learn_point};
-use crate::model::SdoStreamClustModel;
+use crate::model::{ObserverScatterPoint, SdoStreamClustModel};
 use crate::pipeline::{process_point, StreamSession};
 
 /// Streaming SDOclust detector (cutoffs layer on SDOstream).
@@ -183,7 +183,7 @@ impl SdoStreamClust {
         times: Option<&[f64]>,
         x_idx: usize,
         y_idx: Option<usize>,
-    ) -> Result<(Vec<ClustStepOutcome>, Vec<Vec<(f64, f64, bool, i64)>>)> {
+    ) -> Result<(Vec<ClustStepOutcome>, Vec<Vec<ObserverScatterPoint>>)> {
         if n_rows == 0 {
             return Ok((Vec::new(), Vec::new()));
         }
@@ -224,6 +224,17 @@ impl SdoStreamClust {
 
         let mut frames = vec![Vec::new(); n_rows];
         let y_for = |i: usize| i as f64;
+        let neutral_ratio = self.config.neutral_ratio;
+        let max_weight = self.config.max_weight;
+        let snap = |model: &SdoStreamClustModel, i: usize| {
+            model.observer_scatter_snapshot(
+                x_idx,
+                y_idx,
+                y_for(i),
+                neutral_ratio,
+                max_weight,
+            )
+        };
 
         let outcomes = match self.config.stream.batch_mode {
             StreamBatchMode::Incremental => {
@@ -239,7 +250,7 @@ impl SdoStreamClust {
                         &mut self.rng,
                         &mut self.session,
                     ));
-                    frames[i] = self.model.observer_scatter_snapshot(x_idx, y_idx, y_for(i));
+                    frames[i] = snap(&self.model, i);
                 }
                 outcomes
             }
@@ -288,9 +299,7 @@ impl SdoStreamClust {
                         self.session.advance(times_vec[last_i], indices.len());
                     }
                     for &i in &indices {
-                        frames[i] =
-                            self.model
-                                .observer_scatter_snapshot(x_idx, y_idx, y_for(i));
+                        frames[i] = snap(&self.model, i);
                     }
                     row = chunk_end;
                 }
