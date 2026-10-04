@@ -8,11 +8,10 @@ Rust implementation of **SDO** (Sparse Data Observers) for outlier detection and
 
 - **Eager learner**: train once, score many points with `O(log k)` k-NN per sample (M-Tree)
 - **Parallel** training and scoring (`rayon`)
-- **Python bindings** (PyO3 + maturin) with a scikit-learn–style API
 - **Filtered active k-NN** at scoring time: search until `m = ⌈x/2⌉` **active** neighbors (`oversampling_x` is currently `x`); score is the `m`-th active distance
 - **Idle observers** via fraction `ρ`: `k_idle = ⌊ρ·k⌋`, active observers sorted by observation count
-- **SDOstream** — streaming outlier detection ([dSalmon](https://github.com/CN-TU/dSalmon) `SDOstream.h`), same Python wheel as batch SDO
-- **SDOstream-clust** — streaming clustering on observers (`crates/sdostream-clust`; Rust only)
+- **SDOstream** — streaming outlier detection ([dSalmon](https://github.com/CN-TU/dSalmon) `SDOstream.h`)
+- **SDOstream-clust** — streaming clustering on observers (`crates/sdostream-clust`)
 
 ## Project layout
 
@@ -21,14 +20,10 @@ sdo/
 ├── crates/sdo/              # Rust library (batch SDO + shared SdoModel)
 ├── crates/sdostream/        # Rust library (streaming SDOstream, uses sdo)
 ├── crates/sdostream-clust/  # Rust library (streaming clustering, uses sdostream)
-├── crates/sdo-python/       # PyO3 extension (_sdo_native)
-├── python/sdo/              # Python package
-├── tests/                   # pytest
-├── Cargo.toml               # workspace
-└── pyproject.toml            # maturin / pip
+└── Cargo.toml               # workspace
 ```
 
-**Evaluation** (ARFF reports for `sdostream-clust`) lives on the orphan branch `eval/standalone` in a sibling worktree, e.g. `../sdo-eval`. It depends on this library via path or GitHub and contains no Python.
+**Evaluation** (ARFF reports for `sdostream-clust`) lives on the orphan branch `eval/standalone` in a sibling worktree, e.g. `../sdo-eval`. It depends on this library via path or GitHub.
 
 
 **`sdo`** (batch): `SdoConfig` carries `k`, `x`, `rho`, `n_features`, `seed`; `SdoModel::new(&config)` builds the empty M-Tree model. Observer coords live in the M-Tree key, observation counts in the value; stable `ObserverIndex` values and `HashMap`s map to tree handles. `fit` validates that data width matches `n_features` (does not overwrite it).
@@ -46,65 +41,28 @@ sdo/
 ## Requirements
 
 - Rust (stable) and Cargo
-- Python ≥ 3.9, NumPy
-- [maturin](https://www.maturin.rs/) for the Python extension
-
-## Build & install (Python)
-
-```bash
-cd /path/to/sdo
-python3 -m venv .venv
-source .venv/bin/activate
-pip install maturin numpy
-maturin develop --release
-```
-
-Optional dev dependencies:
-
-```bash
-pip install pytest
-```
 
 ## Quick start
 
-```python
-import numpy as np
-from sdo import SDO
+```rust
+use sdo::{fit, score_samples, SdoConfig};
 
-X = np.random.randn(1000, 32).astype(np.float64)  # C-contiguous float64
-
-det = SDO(k=50, x=5, n_features=32, rho=0.3, random_state=42)
-scores = det.fit(X)              # train + scores on X (higher → more outlier-like)
-scores = det.predict(X)          # scores without retraining
+let config = SdoConfig::new(50, 5, 0.3, 32, 42);
+let mut model = fit(&data, n_rows, n_cols, &config)?;
+let scores = score_samples(&mut model, &data, n_rows, n_cols)?;
 ```
 
 ### SDOstream (streaming)
 
 SDOstream always starts with a **full model** of exactly `k` observers. By default they are random points in `[0, 1]^d` at `t0 = 0` with random observation counts in `[0, 1)`.
 
-```python
-from sdo import SDOstream
+```rust
+use sdostream::{SdoStream, SdoStreamConfig};
 
-stream = SDOstream(k=50, x=5, t=10_000.0, n_features=32, rho=0.1, random_state=42)
-X = np.random.randn(1000, 32).astype(np.float64)
-
-scores, sampled = stream.fit_predict(X)   # update model + scores + per-row sample flags
-scores, sampled = stream.learn(X)         # alias for fit_predict
-scores_only = stream.predict(X)           # scores without updating the model
-# Optional: row_wise=True uses per-point fit_predict / score_point (slower)
-```
-
-Optional initial model (modes 2–4):
-
-```python
-# given points + t0 + random counts
-stream = SDOstream(k=50, x=5, t=10_000.0, n_features=32, t0=0.0, initial_points=points)
-
-# given points + t0 + given counts
-stream = SDOstream(
-    k=50, x=5, t=10_000.0, n_features=32, t0=0.0,
-    initial_points=points, initial_counts=counts,
-)
+let config = SdoStreamConfig::new(50, 5, 0.1, 42, 10_000.0, 32);
+let mut stream = SdoStream::new(config)?;
+let outcomes = stream.learn(&data, n_rows, times)?; // times: Option<&[f64]>
+let scores_only = stream.score(&data, n_rows)?;
 ```
 
 | Parameter | Meaning |
@@ -114,49 +72,28 @@ stream = SDOstream(
 | `t` | Memory length `T`; fading `f = exp(-1/T)` |
 | `n_features` | Input dimension (required at construction) |
 | `t0` | Initial observer time (default `0.0`) |
-| `initial_points` | `(k, n_features)` array, or `None` for random unit hypercube |
-| `initial_counts` | length-`k` array, or `None` for uniform random in `[0, 1)` |
+| `initial_points` / `InitialModelSpec` | Given points, or random unit hypercube |
+| `initial_counts` | Given counts, or uniform random in `[0, 1)` |
 | `target_sampling_rate` | Target samples per time unit; sampling window = current batch times |
 | `rho` | Fraction of idle observers |
 
-## Parameters
+## Parameters (batch `sdo`)
 
 | Parameter | Meaning |
 |-----------|---------|
 | `k` | Number of observer points (random sample from training data) |
 | `x` | Number of nearest observers used when counting observations and for scoring (typically 3–10) |
-| `n_features` | Input dimension (required at construction; `fit`/`predict` validate against `X`) |
+| `n_features` | Input dimension (required at construction; `fit`/`score_samples` validate against data width) |
 | `rho` | Fraction of **idle** observers: `k_idle = ⌊ρ·k⌋`, `n_active = k - k_idle` (paper suggests ρ ≈ 0.3) |
-| `random_state` | Seed for reproducible observer selection |
+| `seed` | Seed for reproducible observer selection |
 
 After training, observers are sorted by observation count (descending), with tie-break by smaller stable `observer_index`. An observer is **active** if it ranks above the first idle slot (comparison against the threshold observer at position `n_active`).
 
-## Python API
-
-| Method / attribute | Description |
-|--------------------|-------------|
-| `fit(X)` | Train on `X`; returns float64 outlier scores on `X` |
-| `predict(X)` | Scores on `X` without retraining (batch SDO must be fitted first) |
-| `n_observers_` | Total observers `k` |
-| `n_active_observers_` | `k - ⌊ρ·k⌋` |
-| `observation_counts_` | Per-observer observation counts after training |
-| `threshold_observer_index_` | Index of first idle observer, or `None` if `ρ = 0` |
-
-## Rust library
+## Build & test
 
 ```bash
 cargo test -p sdo
 cargo build -p sdo --release
-```
-
-Public entry points (`crates/sdo`):
-
-```rust
-use sdo::{fit, score_samples, SdoConfig};
-
-let config = SdoConfig::new(50, 5, 0.3, 32, 42);
-let mut model = fit(&data, n_rows, n_cols, &config)?;
-let scores = score_samples(&mut model, &data, n_rows, n_cols)?;
 ```
 
 ## Algorithm (summary)
@@ -170,7 +107,6 @@ let scores = score_samples(&mut model, &data, n_rows, n_cols)?;
 - **[mtree](https://github.com/5imonk/mtree)** — M-Tree index (Euclidean L2, SIMD on x86_64), used by `sdo` (and transitively by `sdostream`)
 - `sdostream` depends on `sdo` via path (`crates/sdostream/Cargo.toml`)
 - `rayon`, `rand`, `rand_chacha`, `thiserror`
-- Python: `pyo3`, `numpy` (build), `maturin`
 
 **License note:** `mtree` is LGPL-3.0. This project is LGPL-3.0 as well; respect license terms when distributing binaries.
 
@@ -182,7 +118,6 @@ cargo test -p sdo --test integration # nur crates/sdo/tests/integration.rs
 cargo test -p sdostream
 cargo test -p sdostream --test integration
 cargo test -p sdostream-clust
-pytest tests/
 ```
 
 Details: [crates/sdo/tests/README.md](crates/sdo/tests/README.md), [crates/sdostream/tests/README.md](crates/sdostream/tests/README.md).
@@ -192,11 +127,6 @@ Details: [crates/sdo/tests/README.md](crates/sdo/tests/README.md), [crates/sdost
 ```bash
 cargo bench -p sdo
 cargo bench -p sdostream
-
-# Python (pytest-benchmark; not on default testpaths)
-maturin develop --release
-pip install -e ".[dev]"
-pytest benches/ --benchmark-only
 ```
 
 Details: [crates/sdo/benches/README.md](crates/sdo/benches/README.md), [crates/sdostream/benches/README.md](crates/sdostream/benches/README.md). HTML-Reports unter `target/criterion/`.

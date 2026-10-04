@@ -260,11 +260,6 @@ impl SdoModel {
         self.k - self.k_idle()
     }
 
-    /// Rank position of the first idle observer in count-sorted order (Python API).
-    pub fn threshold_observer_idx(&self) -> usize {
-        self.n_active_observers()
-    }
-
     /// Sort **all live** observers by count desc, then index asc.
     pub fn indices_sorted_by_count(&self) -> Vec<ObserverIndex> {
         let mut indices: Vec<ObserverIndex> = self.iter_observers().collect();

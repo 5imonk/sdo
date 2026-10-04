@@ -1,7 +1,7 @@
 # SDOstream Parallel-Pfad — Optimierungsideen
 
 Ideen zum Merken, **nicht** als Roadmap oder TODO zum sofortigen Umsetzen.
-Stand: nach Python-/Rust-Benches und Profiling `learn_parallel` (2026-08-05).
+Stand: nach Rust-Benches und Profiling `learn_parallel` (2026-08-05).
 
 Messung: [`benches/PROFILE_FINDINGS.md`](benches/PROFILE_FINDINGS.md)
 (Instant-Phasen + `perf`; Anleitung [`benches/FLAMEGRAPH.md`](benches/FLAMEGRAPH.md)).

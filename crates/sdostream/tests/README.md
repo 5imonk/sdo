@@ -2,7 +2,7 @@
 
 ## Zweck
 
-End-to-End-Tests der **öffentlichen Streaming-API**: `SdoStream`, `SdoStreamConfig`, `fit_predict`, `learn`, `score`, `score_point`. Ergänzen Unit-Tests in `src/` und Python-`pytest` unter [`tests/`](../../tests/).
+End-to-End-Tests der **öffentlichen Streaming-API**: `SdoStream`, `SdoStreamConfig`, `fit_predict`, `learn`, `score`, `score_point`. Ergänzen Unit-Tests in `src/`.
 
 ## Inhalt (`integration.rs`)
 
