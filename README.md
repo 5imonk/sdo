@@ -163,6 +163,7 @@ Defaults match a first clustering pass, not a paper grid search.
 | `--no-weighted-sampling` | off | Disable complementarity-weighted sampling (default on); alias `--no-ipw-sampling` |
 | `--weighted-observe` | off | Enable complementarity-weighted observe hits (default off); alias `--ipw-observe` |
 | `--no-importance-weighted` | off | Shorthand: both off (`w=1`); alias `--no-ipw`. Overrides the two flags above |
+| `--reverse-warmup` | off | Same model: learn the stream reversed first, then forward. ARI/NMI/purity, SVGs, and `predictions.csv` use **forward only**. Scatter embeds both passes; **show warmup** is off by default |
 
 Example: exact incremental learn + predictions dump:
 
@@ -177,7 +178,9 @@ cargo run --release -- \
 
 Default `parallel` snapshots queries per chunk; scores/labels can differ from exact stream semantics. `incremental` is one point = one mini-batch.
 
-The scatter player is two canvases (ground truth vs predicted) with Play and a stream slider. Labels use colour plus a cycling marker shape (circle, square, triangle, diamond, plus, ×); noise / unassigned (`-1`) is grey ×. On the **predicted** canvas, stream points are small; **active observers** are large filled circles with a dark outline, **idle observers** are large hollow circles (same colours). A table under the player lists active/idle observer counts per label at the current slider time. By default it shows the last `--window` points so concept drift stays visible; tick **show all points** to accumulate. Higher-dimensional data uses features `--viz-x` and `--viz-y` (defaults 0 and 1).
+The scatter player is two canvases (ground truth vs predicted) with Play / Pause, batch step `«` `»` (size = `--chunk-size` in parallel mode, else `1`), fast jump `««` `»»` (5× batch), a speed selector (`0.25×`–`4×`), and a stream slider. Labels use colour plus a cycling marker shape (circle, square, triangle, diamond, plus, ×); noise / unassigned (`-1`) is grey ×. On the **predicted** canvas, stream points are small; **active observers** are large filled circles with a dark outline, **idle observers** are large hollow circles (same colours = `hard_label`). Hover an observer for a tooltip; click to pin details in the sidebar (`observer_index`, active/idle, `hard_label`, `cluster_of`, complementarity `r`/`w`, faded `observations`, `obs/age`, raw and normalized L_ω — no coordinates). Stream points are not interactive. Drag to pan, mouse wheel to zoom, Shift+drag to brush-zoom; **Reset view** restores the full bounds. Escape clears the selection (or cancels an in-progress brush). A table under the player lists active/idle observer counts per label at the current slider time. By default it shows the last `--window` points so concept drift stays visible; tick **show all points** to accumulate. Higher-dimensional data uses features `--viz-x` and `--viz-y` (defaults 0 and 1).
+
+Observer fields: **`hard_label`** is the argmax of historical cluster mass \(L_\omega\) (used for colour); **`cluster_of`** is the current DFS-component semantic label after the last fit (may be missing for idle / unassigned observers). **compl r** is \(\min_j d/\mathrm{cutoff}_x\) (argument of `tanh`); **compl w** is the complementarity weight \(w(o)\). **observations** is the faded fit count from the tree; **obs/age** is that count over faded theoretical age (replacement ratio). **Lω** / **Lω̂** are the raw and normalized cluster-observation history.
 
 ```bash
 cargo run --release -- \
@@ -202,7 +205,7 @@ Without `--search`, `--k` / `--x` / `--t` / `--chi` / `--zeta` / `--rho` / `--ta
 
 `tpe` uses multivariate Tree-structured Parzen Estimators ([`optimizer`](https://crates.io/crates/optimizer)) and **maximizes** `--metric`. After suggesting `k`, `x` is capped to `≤ k`. Invalid combos are skipped (grid), redrawn (random, up to 100 attempts per trial), or failed-and-retried without counting toward the budget (TPE). `--seed` is the model RNG; `--search-seed` (default `0`) seeds random draws / the TPE sampler. `--n-trials` is required for `random` and `tpe`, forbidden for `grid`.
 
-Output under the usual report root (`index.html`, `search.csv`, `search_detail.csv`, `search.md`). `search.csv` is one row per trial (best first); `search_detail.csv` is one row per trial × dataset. Both include `target_sampling_rate`, `neutral_ratio`, and `max_weight`; Markdown/HTML show the rate as `rate`. Evaluation summaries (`summary.csv` / `summary.md` / `index.html`) record the same hyperparameters plus `batch_mode`, `e`, `weighted_sampling`, and `weighted_observe`. `--batch-mode` / `--chunk-size` / `--e` apply to search as well as a single evaluation.
+Output under the usual report root (`index.html`, `search.csv`, `search_detail.csv`, `search.md`). `search.csv` is one row per trial (best first); `search_detail.csv` is one row per trial × dataset. Both include `target_sampling_rate`, `neutral_ratio`, and `max_weight`; Markdown/HTML show the rate as `rate`. Evaluation summaries (`summary.csv` / `summary.md` / `index.html`) record the same hyperparameters plus `batch_mode`, `e`, `weighted_sampling`, `weighted_observe`, and `reverse_warmup`. `--batch-mode` / `--chunk-size` / `--e` / `--reverse-warmup` apply to search as well as a single evaluation.
 
 Grid:
 

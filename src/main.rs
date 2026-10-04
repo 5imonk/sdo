@@ -9,7 +9,9 @@ use anyhow::{bail, Context, Result};
 use clap::Parser;
 use rand::SeedableRng;
 use rand_chacha::ChaCha8Rng;
-use sdostream_clust::{SdoStreamClust, SdoStreamClustConfig, StreamBatchMode, UNASSIGNED_LABEL};
+use sdostream_clust::{
+    ObserverScatterPoint, SdoStreamClust, SdoStreamClustConfig, StreamBatchMode, UNASSIGNED_LABEL,
+};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
@@ -135,6 +137,11 @@ struct Args {
         default_value_t = false
     )]
     no_importance_weighted: bool,
+    /// Reverse-stream warmup on the same model, then forward eval.
+    /// Metrics / SVGs / predictions use the forward pass only; scatter keeps both
+    /// (warmup hidden by default, toggle in the player).
+    #[arg(long, default_value_t = false)]
+    reverse_warmup: bool,
 }
 
 impl Args {
@@ -247,9 +254,31 @@ fn batch_mode(args: &Args) -> Result<Option<StreamBatchMode>> {
     }
 }
 
+fn reverse_row_major(features: &[f64], n_rows: usize, n_features: usize) -> Vec<f64> {
+    let mut out = Vec::with_capacity(features.len());
+    for i in (0..n_rows).rev() {
+        let start = i * n_features;
+        out.extend_from_slice(&features[start..start + n_features]);
+    }
+    out
+}
+
+struct FileEval {
+    eval: PointEval,
+    /// Forward-pass only (metrics / SVGs / predictions).
+    y_true: Vec<i64>,
+    y_pred: Vec<i64>,
+    scores_vec: Vec<f64>,
+    /// Scatter stream: reverse+forward when `--reverse-warmup`, else forward.
+    viz_features: Vec<f64>,
+    viz_y_true: Vec<i64>,
+    viz_y_pred: Vec<i64>,
+    viz_frames: Option<Vec<Vec<ObserverScatterPoint>>>,
+    warmup_n: usize,
+}
+
 fn eval_file(args: &Args, hp: &HParams, path: &Path) -> Result<PointEval> {
-    let (eval, _, _, _, _, _) = eval_file_with_preds(args, hp, path, false)?;
-    Ok(eval)
+    Ok(eval_file_with_preds(args, hp, path, false)?.eval)
 }
 
 fn eval_file_with_preds(
@@ -257,17 +286,11 @@ fn eval_file_with_preds(
     hp: &HParams,
     path: &Path,
     snapshot_observers: bool,
-) -> Result<(
-    PointEval,
-    Vec<f64>,
-    Vec<i64>,
-    Vec<i64>,
-    Vec<f64>,
-    Option<Vec<Vec<(f64, f64, bool, i64)>>>,
-)> {
+) -> Result<FileEval> {
     let mut table = load_arff(path)?;
     scale_features_unit_box(&mut table);
     let n_features = table.n_features;
+    let n_rows = table.n_rows;
     let mut config = SdoStreamClustConfig::new(
         hp.k, hp.x, hp.rho, args.seed, hp.t, n_features, hp.chi, hp.zeta,
     )
@@ -290,12 +313,44 @@ fn eval_file_with_preds(
     } else {
         Some(args.viz_y)
     };
-    let (outcomes, observer_frames) = if snapshot_observers {
+
+    let mut warmup_y_pred: Option<Vec<i64>> = None;
+    let mut warmup_frames: Option<Vec<Vec<ObserverScatterPoint>>> = None;
+    if args.reverse_warmup {
+        let rev_features = reverse_row_major(&table.features, n_rows, n_features);
+        let times_rev: Vec<f64> = (0..n_rows).map(|i| i as f64).collect();
+        if snapshot_observers {
+            let (outcomes, frames) = model
+                .learn_with_observer_scatter(
+                    &rev_features,
+                    n_rows,
+                    Some(&times_rev),
+                    args.viz_x,
+                    y_idx,
+                )
+                .context("reverse warmup learn")?;
+            warmup_y_pred = Some(outcomes.iter().map(|o| o.label).collect());
+            warmup_frames = Some(frames);
+        } else {
+            let _ = model
+                .learn(&rev_features, n_rows, Some(&times_rev))
+                .context("reverse warmup learn")?;
+        }
+    }
+
+    let times_fwd: Option<Vec<f64>> = if args.reverse_warmup {
+        Some((0..n_rows).map(|i| (n_rows + i) as f64).collect())
+    } else {
+        None
+    };
+    let times_fwd_ref = times_fwd.as_deref();
+
+    let (outcomes, forward_frames) = if snapshot_observers {
         let (outcomes, frames) = model
             .learn_with_observer_scatter(
                 &table.features,
-                table.n_rows,
-                None,
+                n_rows,
+                times_fwd_ref,
                 args.viz_x,
                 y_idx,
             )
@@ -303,7 +358,7 @@ fn eval_file_with_preds(
         (outcomes, Some(frames))
     } else {
         let outcomes = model
-            .learn(&table.features, table.n_rows, None)
+            .learn(&table.features, n_rows, times_fwd_ref)
             .context("learn")?;
         (outcomes, None)
     };
@@ -320,10 +375,33 @@ fn eval_file_with_preds(
         None
     };
 
-    Ok((
-        PointEval {
+    let (viz_features, viz_y_true, viz_y_pred, viz_frames, warmup_n) =
+        if args.reverse_warmup && snapshot_observers {
+            let warm_pred = warmup_y_pred.expect("warmup preds");
+            let warm_frames = warmup_frames.expect("warmup frames");
+            let mut vf = reverse_row_major(&table.features, n_rows, n_features);
+            vf.extend_from_slice(&table.features);
+            let mut vt: Vec<i64> = table.labels.iter().rev().copied().collect();
+            vt.extend_from_slice(&table.labels);
+            let mut vp = warm_pred;
+            vp.extend_from_slice(&y_pred);
+            let mut frames = warm_frames;
+            frames.extend(forward_frames.expect("forward frames"));
+            (vf, vt, vp, Some(frames), n_rows)
+        } else {
+            (
+                table.features.clone(),
+                table.labels.clone(),
+                y_pred.clone(),
+                forward_frames,
+                0,
+            )
+        };
+
+    Ok(FileEval {
+        eval: PointEval {
             rel_path: rel_display(&args.data_dir, path),
-            n_rows: table.n_rows,
+            n_rows,
             n_features,
             n_noise_true,
             n_unassigned,
@@ -331,17 +409,20 @@ fn eval_file_with_preds(
             window: win,
             elapsed_s: elapsed.as_secs_f64(),
         },
-        table.features,
-        table.labels,
+        y_true: table.labels,
         y_pred,
         scores_vec,
-        observer_frames,
-    ))
+        viz_features,
+        viz_y_true,
+        viz_y_pred,
+        viz_frames,
+        warmup_n,
+    })
 }
 
 fn run_one(args: &Args, hp: &HParams, path: &Path) -> Result<FileResult> {
-    let (eval, features, y_true, y_pred, scores_vec, observer_frames) =
-        eval_file_with_preds(args, hp, path, !args.no_viz)?;
+    let fe = eval_file_with_preds(args, hp, path, !args.no_viz)?;
+    let eval = &fe.eval;
     let stem = path
         .file_stem()
         .and_then(|s| s.to_str())
@@ -352,25 +433,32 @@ fn run_one(args: &Args, hp: &HParams, path: &Path) -> Result<FileResult> {
     let clusters_svg = plots_dir.join(format!("{stem}_clusters.svg"));
     let scores_svg = plots_dir.join(format!("{stem}_scores.svg"));
 
-    plot_label_hist(&hist_svg, &y_pred)?;
-    plot_clusters_over_time(&clusters_svg, &unique_pred_over_time(&y_pred, 400))?;
-    plot_scores_over_time(&scores_svg, &scores_vec, 400)?;
+    plot_label_hist(&hist_svg, &fe.y_pred)?;
+    plot_clusters_over_time(&clusters_svg, &unique_pred_over_time(&fe.y_pred, 400))?;
+    plot_scores_over_time(&scores_svg, &fe.scores_vec, 400)?;
 
     let scatter_html = if args.no_viz {
         None
     } else {
         let scatter_path = plots_dir.join(format!("{stem}_scatter.html"));
+        let viz_step = if args.batch_mode == "incremental" {
+            1
+        } else {
+            args.chunk_size.max(1)
+        };
         write_scatter_html(
             &scatter_path,
             &eval.rel_path,
-            &features,
+            &fe.viz_features,
             eval.n_features,
-            &y_true,
-            &y_pred,
+            &fe.viz_y_true,
+            &fe.viz_y_pred,
             args.viz_x,
             args.viz_y,
             args.window,
-            observer_frames.as_deref(),
+            viz_step,
+            fe.warmup_n,
+            fe.viz_frames.as_deref(),
         )?;
         Some(scatter_path)
     };
@@ -378,9 +466,9 @@ fn run_one(args: &Args, hp: &HParams, path: &Path) -> Result<FileResult> {
     if args.write_predictions {
         write_predictions(
             &plots_dir.join(format!("{stem}_predictions.csv")),
-            &y_true,
-            &y_pred,
-            &scores_vec,
+            &fe.y_true,
+            &fe.y_pred,
+            &fe.scores_vec,
         )?;
     }
 
@@ -397,7 +485,7 @@ fn run_one(args: &Args, hp: &HParams, path: &Path) -> Result<FileResult> {
     );
 
     Ok(FileResult {
-        eval,
+        eval: fe.eval,
         hist_svg,
         clusters_svg,
         scores_svg,
@@ -595,6 +683,7 @@ fn run_search(args: &Args, files: &[PathBuf], report_root: &Path) -> Result<()> 
             e: args.e,
             weighted_sampling,
             weighted_observe,
+            reverse_warmup: args.reverse_warmup,
             data_dir: args.data_dir.display().to_string(),
             out_dir: args.out_dir.display().to_string(),
             file: args
@@ -685,6 +774,7 @@ fn main() -> Result<()> {
         args.e,
         weighted_sampling,
         weighted_observe,
+        args.reverse_warmup,
     )?;
     eprintln!(
         "wrote {} (summary.csv, summary.md, index.html)",
