@@ -9,16 +9,19 @@
 //!   `m` actives, otherwise filtered live kNN (`knn_active(m)`).
 //! - Phase 6: `update_age` updates theoretical `age` for all observers.
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::time::{Duration, Instant};
 
 use rand_chacha::ChaCha8Rng;
 use rayon::prelude::*;
 use sdo::ObserverIndex;
 
+use crate::complementarity::{
+    observer_complementarity_weights, point_complementarity_weights_from_nearest,
+};
 use crate::config::SdoStreamConfig;
 use crate::model::SdoStreamModel;
-use crate::sampler::{batch_time, sample_mask};
+use crate::sampler::{batch_time, sample_count, sample_keys, sample_mask, sample_rank_key};
 use crate::search::{query_point, repair, score};
 
 /// Wall-clock accumulators for parallel-learn phase attribution (profiling).
@@ -209,7 +212,8 @@ pub fn observe(
     timings: &mut Option<&mut PhaseTimings>,
 ) {
     timed(timings, TimingBucket::Fit, || {
-        for (nearest_row, (&point, &now)) in nearest.iter().zip(points.iter().zip(timestamps.iter()))
+        for (nearest_row, (&point, &now)) in
+            nearest.iter().zip(points.iter().zip(timestamps.iter()))
         {
             match observer_weights {
                 Some(weights) => model.observe_with(nearest_row, point, now, fit_only, |obs| {
@@ -261,7 +265,253 @@ pub fn with_timing<T>(
     }
 }
 
-/// One batch of rows: query → sample/replace → repair → fit → predict → age.
+/// Among `available`, pick index with lowest IPW key `s_i / w_i` (ties → smaller index).
+fn pick_lowest_rank(
+    available: &[usize],
+    keys: &[f64],
+    weight_of: impl Fn(usize) -> f64,
+) -> Option<usize> {
+    available.iter().copied().min_by(|&a, &b| {
+        let ka = sample_rank_key(keys[a], Some(weight_of(a)));
+        let kb = sample_rank_key(keys[b], Some(weight_of(b)));
+        ka.partial_cmp(&kb)
+            .unwrap_or(std::cmp::Ordering::Equal)
+            .then_with(|| a.cmp(&b))
+    })
+}
+
+/// Append up to `need` worst-first observers, excluding batch-new (not re-replaceable).
+fn refill_worst_q(
+    model: &SdoStreamModel,
+    chunk_end_time: f64,
+    need: usize,
+    batch_new: &[ObserverIndex],
+    worst_q: &mut VecDeque<ObserverIndex>,
+    timings: &mut Option<&mut PhaseTimings>,
+) {
+    if need == 0 {
+        return;
+    }
+    let exclude: HashSet<ObserverIndex> = batch_new.iter().copied().collect();
+    let fetch = need.saturating_add(exclude.len());
+    let candidates = timed(timings, TimingBucket::Sort, || {
+        model.observers_worst_first(chunk_end_time, fetch)
+    });
+    let mut added = 0;
+    for obs in candidates {
+        if exclude.contains(&obs) || worst_q.iter().any(|&o| o == obs) {
+            continue;
+        }
+        worst_q.push_back(obs);
+        added += 1;
+        if added >= need {
+            break;
+        }
+    }
+}
+
+/// Zero weights for already-sampled batch rows, then recompute `l`.
+fn recompute_ipw_budget(
+    model: &SdoStreamModel,
+    nearest: &[Vec<(ObserverIndex, f64)>],
+    sampled_flags: &[bool],
+    config: &SdoStreamConfig,
+    n: usize,
+    dt: f64,
+    rng: &mut ChaCha8Rng,
+    timings: &mut Option<&mut PhaseTimings>,
+) -> (Vec<f64>, usize) {
+    let mut w = point_complementarity_weights_from_nearest(
+        model,
+        nearest,
+        config.neutral_ratio,
+        config.max_weight,
+    );
+    for (i, &flag) in sampled_flags.iter().enumerate() {
+        if flag {
+            w[i] = 0.0;
+        }
+    }
+    let l = timed(timings, TimingBucket::Rest, || {
+        sample_count(n, config.target_sampling_rate, dt, Some(&w), rng)
+    });
+    (w, l)
+}
+
+/// Iterative complementarity sampling: reuse query `nearest`, refresh `w`/`l` after each replace.
+fn sample_iterative_complementarity(
+    model: &mut SdoStreamModel,
+    config: &SdoStreamConfig,
+    nearest: &mut [Vec<(ObserverIndex, f64)>],
+    points: &[&[f64]],
+    timestamps: &[f64],
+    last_batch_end_time: f64,
+    rng: &mut ChaCha8Rng,
+    timings: &mut Option<&mut PhaseTimings>,
+) -> (Vec<bool>, Vec<ObserverIndex>) {
+    let n = points.len();
+    let mut sampled_flags = vec![false; n];
+    if n == 0 {
+        return (sampled_flags, Vec::new());
+    }
+
+    let dt = batch_time(last_batch_end_time, timestamps[n - 1]);
+    let t_end = timestamps[n - 1];
+    model.refresh_density();
+    let (mut w, mut l) = recompute_ipw_budget(
+        model,
+        nearest,
+        &sampled_flags,
+        config,
+        n,
+        dt,
+        rng,
+        timings,
+    );
+    if l == 0 {
+        return (sampled_flags, Vec::new());
+    }
+
+    let keys = sample_keys(n, rng);
+    let mut available: Vec<usize> = (0..n).collect();
+    let mut worst_q = queue(model, t_end, l, timings);
+    let mut sampled = Vec::with_capacity(n);
+
+    // `l` is redrawn after each replace with sampled weights zeroed; stop when it hits 0.
+    while l > 0 {
+        if available.is_empty() {
+            break;
+        }
+        if worst_q.is_empty() {
+            refill_worst_q(model, t_end, l, &sampled, &mut worst_q, timings);
+            if worst_q.is_empty() {
+                break;
+            }
+        }
+
+        let i = pick_lowest_rank(&available, &keys, |idx| w[idx]).expect("available non-empty");
+
+        match replace(model, points[i], timestamps[i], &mut worst_q) {
+            Some(obs) => {
+                available.retain(|&j| j != i);
+                sampled_flags[i] = true;
+                sampled.push(obs);
+                update(nearest, model, points, &[obs]);
+                model.refresh_density();
+                (w, l) = recompute_ipw_budget(
+                    model,
+                    nearest,
+                    &sampled_flags,
+                    config,
+                    n,
+                    dt,
+                    rng,
+                    timings,
+                );
+            }
+            None => {
+                // Queue drained of live observers; next iteration refills or stops.
+                continue;
+            }
+        }
+    }
+
+    (sampled_flags, sampled)
+}
+
+/// Intermediate batch state after query → sample → repair → observe (before predict/age).
+pub struct ProcessCore {
+    pub nearest: Vec<Vec<(ObserverIndex, f64)>>,
+    pub sampled_flags: Vec<bool>,
+    pub sampled: Vec<ObserverIndex>,
+}
+
+/// Query → sample/replace → repair nearest → observe (optional IPW). No predict/age.
+pub fn process_core(
+    model: &mut SdoStreamModel,
+    config: &SdoStreamConfig,
+    points: &[&[f64]],
+    timestamps: &[f64],
+    fit_only: bool,
+    rng: &mut ChaCha8Rng,
+    last_batch_end_time: f64,
+    mut timings: Option<&mut PhaseTimings>,
+) -> ProcessCore {
+    assert_eq!(points.len(), timestamps.len());
+    let n = points.len();
+    if n == 0 {
+        return ProcessCore {
+            nearest: Vec::new(),
+            sampled_flags: Vec::new(),
+            sampled: Vec::new(),
+        };
+    }
+
+    model.fit(last_batch_end_time);
+    let mut nearest = query(model, points, fit_only, &mut timings);
+
+    let weighted_sampling = config.importance_weighted_sampling && !fit_only;
+    let weighted_observe = config.importance_weighted_observe && !fit_only;
+
+    let (sampled_flags, sampled) = if weighted_sampling {
+        sample_iterative_complementarity(
+            model,
+            config,
+            &mut nearest,
+            points,
+            timestamps,
+            last_batch_end_time,
+            rng,
+            &mut timings,
+        )
+    } else {
+        let mut sampled_flags = mask(
+            config,
+            timestamps,
+            last_batch_end_time,
+            None,
+            rng,
+            &mut timings,
+        );
+        let n_sample = sampled_flags.iter().filter(|&&b| b).count();
+        let sampled = if n_sample == 0 {
+            Vec::new()
+        } else {
+            let mut worst_q = queue(model, timestamps[n - 1], n_sample, &mut timings);
+            timed(&mut timings, TimingBucket::Rest, || {
+                sample(model, points, timestamps, &mut sampled_flags, &mut worst_q)
+            })
+        };
+        (sampled_flags, sampled)
+    };
+
+    timed(&mut timings, TimingBucket::Rest, || {
+        update(&mut nearest, model, points, &sampled);
+    });
+
+    if weighted_observe {
+        model.refresh_density();
+    }
+    let observer_weights = weighted_observe
+        .then(|| observer_complementarity_weights(model, config.neutral_ratio, config.max_weight));
+    observe(
+        model,
+        &nearest,
+        points,
+        timestamps,
+        fit_only,
+        observer_weights.as_ref(),
+        &mut timings,
+    );
+
+    ProcessCore {
+        nearest,
+        sampled_flags,
+        sampled,
+    }
+}
+
+/// One batch of rows: query → sample/replace → repair → observe → fit → predict → age.
 pub fn process(
     model: &mut SdoStreamModel,
     config: &SdoStreamConfig,
@@ -272,55 +522,26 @@ pub fn process(
     last_batch_end_time: f64,
     mut timings: Option<&mut PhaseTimings>,
 ) -> Vec<(f64, bool)> {
-    assert_eq!(points.len(), timestamps.len());
     let n = points.len();
     if n == 0 {
         return Vec::new();
     }
-
-    // Warm faded active cutoff before parallel query (cache may be dirty after prior fit/replace).
-    model.fit(last_batch_end_time);
-    let mut nearest = query(model, points, fit_only, &mut timings);
-
-    let mut sampled_flags = mask(
-        config,
-        timestamps,
-        last_batch_end_time,
-        None,
-        rng,
-        &mut timings,
-    );
-    let n_sample = sampled_flags.iter().filter(|&&b| b).count();
-
-    let sampled = if n_sample == 0 {
-        Vec::new()
-    } else {
-        let mut worst_q = queue(model, timestamps[n - 1], n_sample, &mut timings);
-        timed(&mut timings, TimingBucket::Rest, || {
-            sample(model, points, timestamps, &mut sampled_flags, &mut worst_q)
-        })
-    };
-
-    timed(&mut timings, TimingBucket::Rest, || {
-        update(&mut nearest, model, points, &sampled);
-    });
-
-    observe(
+    let core = process_core(
         model,
-        &nearest,
+        config,
         points,
         timestamps,
         fit_only,
-        None,
-        &mut timings,
+        rng,
+        last_batch_end_time,
+        timings.as_deref_mut(),
     );
-
     timed(&mut timings, TimingBucket::Rest, || {
         let outcomes = predict(
             model,
             points,
-            &nearest,
-            sampled_flags,
+            &core.nearest,
+            core.sampled_flags,
             fit_only,
             timestamps[n - 1],
         );

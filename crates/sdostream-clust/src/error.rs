@@ -14,8 +14,4 @@ pub enum SdoStreamClustError {
     InvalidE { e: usize },
     #[error("nearest radius safeguard must be finite and ≥ 0, got {epsilon}")]
     InvalidNearestRadiusSafeguard { epsilon: f64 },
-    #[error("neutral_ratio must be finite and > 0, got {neutral_ratio}")]
-    InvalidNeutralRatio { neutral_ratio: f64 },
-    #[error("max_weight must be finite and > 1, got {max_weight}")]
-    InvalidMaxWeight { max_weight: f64 },
 }

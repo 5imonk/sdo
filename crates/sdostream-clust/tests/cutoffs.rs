@@ -106,6 +106,7 @@ fn idle_observer_has_no_graph_cutoff() {
     assert!(clust.final_cutoff(idle).is_none());
     assert!(clust.cluster_of(idle).is_none());
     // Idle still has a model-density scale from nearest (active + idle).
+    clust.model_mut().refresh_density_neighbors(t0);
     assert!(clust.model().model_density(idle).is_some());
 }
 

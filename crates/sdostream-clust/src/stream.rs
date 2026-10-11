@@ -224,17 +224,10 @@ impl SdoStreamClust {
 
         let mut frames = vec![Vec::new(); n_rows];
         let y_for = |i: usize| i as f64;
-        let neutral_ratio = self.config.neutral_ratio;
-        let max_weight = self.config.max_weight;
+        let neutral_ratio = self.config.stream.neutral_ratio;
+        let max_weight = self.config.stream.max_weight;
         let snap = |model: &SdoStreamClustModel, i: usize, now: f64| {
-            model.observer_scatter_snapshot(
-                x_idx,
-                y_idx,
-                y_for(i),
-                now,
-                neutral_ratio,
-                max_weight,
-            )
+            model.observer_scatter_snapshot(x_idx, y_idx, y_for(i), now, neutral_ratio, max_weight)
         };
 
         let outcomes = match self.config.stream.batch_mode {

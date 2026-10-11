@@ -60,6 +60,38 @@ fn binomial(n: usize, p: f64, rng: &mut impl Rng) -> usize {
     (0..n).filter(|_| rng.gen::<f64>() < p).count()
 }
 
+/// Draw sample budget `l ~ Binomial(n, p)` with `p` from [`sample_probability`].
+pub fn sample_count(
+    n: usize,
+    target_rate: f64,
+    batch_time: f64,
+    weights: Option<&[f64]>,
+    rng: &mut impl Rng,
+) -> usize {
+    if n == 0 {
+        return 0;
+    }
+    if let Some(w) = weights {
+        assert_eq!(w.len(), n, "weights length must match batch size");
+    }
+    let p = sample_probability(target_rate, batch_time, n, weights);
+    binomial(n, p, rng)
+}
+
+/// Independent keys `s_i ~ U(0,1)` for lowest-key / IPW ranking.
+pub fn sample_keys(n: usize, rng: &mut impl Rng) -> Vec<f64> {
+    (0..n).map(|_| rng.gen::<f64>()).collect()
+}
+
+/// Ranking key for index `i`: `s_i` unweighted, or `s_i / w_i` when weighted.
+pub fn sample_rank_key(s: f64, weight: Option<f64>) -> f64 {
+    match weight {
+        Some(wi) if wi > 0.0 && wi.is_finite() => s / wi,
+        Some(_) => f64::INFINITY,
+        None => s,
+    }
+}
+
 /// Returns a length-`n` mask: `true` where the point is sampled into the observer set.
 ///
 /// Draws `l ~ Binomial(n, p)`, then selects the `l` indices with lowest keys
@@ -79,8 +111,7 @@ pub fn sample_mask(
         assert_eq!(w.len(), n, "weights length must match batch size");
     }
 
-    let p = sample_probability(target_rate, batch_time, n, weights);
-    let l = binomial(n, p, rng);
+    let l = sample_count(n, target_rate, batch_time, weights, rng);
     if l == 0 {
         return mask;
     }
@@ -89,20 +120,10 @@ pub fn sample_mask(
         return mask;
     }
 
+    let keys_s = sample_keys(n, rng);
     let mut keys: Vec<(f64, usize)> = (0..n)
         .map(|i| {
-            let s = rng.gen::<f64>();
-            let key = match weights {
-                Some(w) => {
-                    let wi = w[i];
-                    if wi > 0.0 && wi.is_finite() {
-                        s / wi
-                    } else {
-                        f64::INFINITY
-                    }
-                }
-                None => s,
-            };
+            let key = sample_rank_key(keys_s[i], weights.map(|w| w[i]));
             (key, i)
         })
         .collect();
@@ -150,7 +171,7 @@ mod tests {
     #[test]
     fn probability_weighted_mean_gt_one_can_saturate() {
         let w = [2.0, 2.0, 2.0, 2.0]; // mean=2
-                                     // rate=2, dt=1, n=4 → E[l]=4, p=1
+                                      // rate=2, dt=1, n=4 → E[l]=4, p=1
         let p = sample_probability(2.0, 1.0, 4, Some(&w));
         assert!((p - 1.0).abs() < 1e-12);
     }
@@ -171,6 +192,16 @@ mod tests {
         // w=0.5 → P = 0.25
         let p2 = sample_probability(0.5, 1.0, 1, Some(&[0.5]));
         assert!((p2 - 0.25).abs() < 1e-12);
+    }
+
+    #[test]
+    fn sample_count_matches_mask_cardinality_at_saturation() {
+        let mut rng = ChaCha8Rng::seed_from_u64(42);
+        // Force p=1 → always n samples
+        assert_eq!(sample_count(7, 100.0, 1.0, None, &mut rng), 7);
+        let mut rng = ChaCha8Rng::seed_from_u64(42);
+        let mask = sample_mask(7, 100.0, 1.0, None, &mut rng);
+        assert_eq!(mask.iter().filter(|&&b| b).count(), 7);
     }
 
     #[test]
@@ -207,7 +238,10 @@ mod tests {
                 hits[1] += 1;
             }
         }
-        assert!(singles > 100, "expected many single-sample draws, got {singles}");
+        assert!(
+            singles > 100,
+            "expected many single-sample draws, got {singles}"
+        );
         assert!(
             hits[1] > hits[0] * 3,
             "high weight should be sampled much more often: hits={hits:?} singles={singles}"

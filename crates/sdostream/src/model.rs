@@ -7,6 +7,7 @@ use sdo::{
 };
 
 use crate::config::SdoStreamConfig;
+use crate::cutoff::CutoffCache;
 use crate::error::{Result, SdoStreamError};
 use crate::observer::{batch_age, faded_age, faded_obs_count, StreamMeta};
 use crate::rank_cache::RankCache;
@@ -17,16 +18,26 @@ pub struct SdoStreamModel {
     pub(crate) stream_meta: HashMap<ObserverIndex, StreamMeta>,
     pub(crate) fading: f64,
     rank_cache: RwLock<RankCache>,
+    /// Model-density nearest lists / cutoffs (AllLive, rank = x).
+    /// Present only when complementarity IPW is enabled.
+    density: Option<CutoffCache>,
+    /// Set when observers change while a density cache exists; cleared by [`Self::refresh_density`].
+    density_stale: bool,
 }
 
 impl SdoStreamModel {
     /// Empty model (no observers yet); hyperparameters from `config`.
     pub fn new(config: &SdoStreamConfig) -> Self {
+        let density = config
+            .uses_complementarity()
+            .then(|| CutoffCache::new(config.density_cutoff_config()));
         Self {
             core: SdoModel::new(&config.base),
             stream_meta: HashMap::new(),
             fading: config.fading(),
             rank_cache: RwLock::new(RankCache::new()),
+            density_stale: density.is_some(),
+            density,
         }
     }
 
@@ -220,6 +231,89 @@ impl SdoStreamModel {
             .knn_filtered(point, k_neighbors, |obs| self.is_active(obs))
     }
 
+    /// k-nearest other live observers from a stored observer.
+    pub fn knn_from_observer(
+        &self,
+        obs: ObserverIndex,
+        k_neighbors: usize,
+        include_self: bool,
+    ) -> Option<Vec<(ObserverIndex, f64)>> {
+        self.core.knn_from_observer(obs, k_neighbors, include_self)
+    }
+
+    /// Live k-NN from an observer with optional distance bounds (`min < dist ≤ max`).
+    pub fn knn_live_from_observer_min(
+        &self,
+        obs: ObserverIndex,
+        k_neighbors: usize,
+        include_self: bool,
+        min_radius: Option<f64>,
+        max_radius: Option<f64>,
+    ) -> Option<Vec<(ObserverIndex, f64)>> {
+        self.core.knn_filtered_from_observer_min(
+            obs,
+            k_neighbors,
+            include_self,
+            true,
+            min_radius,
+            max_radius,
+            |_| true,
+        )
+    }
+
+    fn mark_density_stale(&mut self) {
+        if self.density.is_some() {
+            self.density_stale = true;
+        }
+    }
+
+    /// Whether a density/`CutoffCache` is allocated (complementarity IPW enabled at construction).
+    pub fn has_density_cache(&self) -> bool {
+        self.density.is_some()
+    }
+
+    /// Repair density nearest lists / cutoffs (AllLive; no active fit required).
+    /// No-op when there is no cache or the cache is already fresh.
+    pub fn refresh_density(&mut self) {
+        if self.density.is_none() || !self.density_stale {
+            return;
+        }
+        let mut cache = {
+            let slot = self.density.as_mut().expect("density slot");
+            let cfg = slot.config().clone();
+            std::mem::replace(slot, CutoffCache::vacant(cfg))
+        };
+        cache.refresh(self, 0.0);
+        *self.density.as_mut().expect("density slot") = cache;
+        self.density_stale = false;
+    }
+
+    /// Model-density cutoff (x-th other live observer) from the density cache.
+    ///
+    /// `None` when IPW is off, the cache is stale (call [`Self::refresh_density`]), or `obs` is missing.
+    pub fn model_density(&self, obs: ObserverIndex) -> Option<f64> {
+        let cache = self.density.as_ref()?;
+        if self.density_stale {
+            return None;
+        }
+        cache.cutoff(obs)
+    }
+
+    /// Up to `n` nearest other live observers from the density cache.
+    ///
+    /// `None` when IPW is off or the cache is stale (call [`Self::refresh_density`]).
+    pub fn density_nearest(&self, obs: ObserverIndex, n: usize) -> Option<&[(ObserverIndex, f64)]> {
+        let cache = self.density.as_ref()?;
+        if self.density_stale {
+            return None;
+        }
+        cache.nearest_prefix(obs, n)
+    }
+
+    pub fn density_cache(&self) -> Option<&CutoffCache> {
+        self.density.as_ref()
+    }
+
     /// k-nearest **active** observers from a stored observer (after [`Self::fit`]).
     pub fn knn_active_from_observer(
         &self,
@@ -334,6 +428,7 @@ impl SdoStreamModel {
             handle.observer_index,
             now,
         );
+        self.mark_density_stale();
         Ok(handle)
     }
 
@@ -349,6 +444,7 @@ impl SdoStreamModel {
             .write()
             .expect("rank cache lock")
             .on_remove(worst);
+        // insert() marks density stale when a cache exists.
         self.insert(coords, now)
     }
 
@@ -466,6 +562,22 @@ mod tests {
     use crate::init::{InitialCounts, InitialModelSpec, InitialPoints};
     use rand_chacha::rand_core::SeedableRng;
     use rand_chacha::ChaCha8Rng;
+
+    #[test]
+    fn density_cache_only_when_complementarity_enabled() {
+        let with_ipw = SdoStreamConfig::new(4, 2, 0.5, 0, 100.0, 2);
+        assert!(with_ipw.uses_complementarity());
+        assert!(SdoStreamModel::new(&with_ipw).has_density_cache());
+
+        let plain = SdoStreamConfig::new(4, 2, 0.5, 0, 100.0, 2)
+            .with_importance_weighted_sampling(false)
+            .with_importance_weighted_observe(false);
+        assert!(!plain.uses_complementarity());
+        let mut model = SdoStreamModel::new(&plain);
+        assert!(!model.has_density_cache());
+        model.refresh_density(); // no-op
+        assert!(model.model_density(0).is_none());
+    }
 
     #[test]
     fn active_cutoff_uses_faded_counts_not_raw() {
