@@ -36,7 +36,7 @@ pub use model::SdoStreamModel;
 pub use observer::batch_age;
 pub use pipeline::{
     mask, observe, predict, process, process_core, process_point, query, queue, replace, sample,
-    update, with_timing, PhaseTimings, ProcessCore, StreamSession,
+    sample_replace, update, with_timing, PhaseTimings, ProcessCore, StreamSession,
 };
 pub use sampler::{batch_time, sample_count, sample_keys, sample_probability, sample_rank_key};
 pub use sdo::{

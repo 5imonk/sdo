@@ -156,7 +156,7 @@ pub fn queue(
 
 /// sample/replace each row with the next worst observer from `queue`.
 #[doc(hidden)]
-pub fn sample(
+pub fn sample_replace(
     model: &mut SdoStreamModel,
     points: &[&[f64]],
     timestamps: &[f64],
@@ -181,8 +181,45 @@ pub fn sample(
     sampled
 }
 
+/// Phase 2: complementarity-IPW or unweighted mask + replace.
+pub fn sample(
+    model: &mut SdoStreamModel,
+    config: &SdoStreamConfig,
+    nearest: &mut [Vec<(ObserverIndex, f64)>],
+    points: &[&[f64]],
+    timestamps: &[f64],
+    fit_only: bool,
+    last_batch_end_time: f64,
+    rng: &mut ChaCha8Rng,
+    timings: &mut Option<&mut PhaseTimings>,
+) -> (Vec<bool>, Vec<ObserverIndex>) {
+    if config.importance_weighted_sampling && !fit_only {
+        return sample_iterative_complementarity(
+            model,
+            config,
+            nearest,
+            points,
+            timestamps,
+            last_batch_end_time,
+            rng,
+            timings,
+        );
+    }
+
+    let mut sampled_flags = mask(config, timestamps, last_batch_end_time, None, rng, timings);
+    let n_sample = sampled_flags.iter().filter(|&&b| b).count();
+    let sampled = if n_sample == 0 {
+        Vec::new()
+    } else {
+        let mut worst_q = queue(model, timestamps[timestamps.len() - 1], n_sample, timings);
+        timed(timings, TimingBucket::Rest, || {
+            sample_replace(model, points, timestamps, &mut sampled_flags, &mut worst_q)
+        })
+    };
+    (sampled_flags, sampled)
+}
+
 /// Repair each row's `nearest` (batch inserts, stale removal).
-#[doc(hidden)]
 pub fn update(
     nearest: &mut [Vec<(ObserverIndex, f64)>],
     model: &SdoStreamModel,
@@ -197,25 +234,27 @@ pub fn update(
         });
 }
 
-/// Observe each row with the nearest neighbors.
-///
-/// When `observer_weights` is `Some`, each hit observer `o` gets
-/// `observer_weights[o]` (missing → `1.0`); otherwise every hit is `+1`.
-#[doc(hidden)]
+/// Observe each row; optional complementarity-IPW hit weights (`w(o)`).
 pub fn observe(
     model: &mut SdoStreamModel,
+    config: &SdoStreamConfig,
     nearest: &[Vec<(ObserverIndex, f64)>],
     points: &[&[f64]],
     timestamps: &[f64],
     fit_only: bool,
-    observer_weights: Option<&HashMap<ObserverIndex, f64>>,
     timings: &mut Option<&mut PhaseTimings>,
 ) {
+    let weighted = config.importance_weighted_observe && !fit_only;
+    if weighted {
+        model.refresh_density();
+    }
+    let observer_weights: Option<HashMap<ObserverIndex, f64>> = weighted
+        .then(|| observer_complementarity_weights(model, config.neutral_ratio, config.max_weight));
     timed(timings, TimingBucket::Fit, || {
         for (nearest_row, (&point, &now)) in
             nearest.iter().zip(points.iter().zip(timestamps.iter()))
         {
-            match observer_weights {
+            match observer_weights.as_ref() {
                 Some(weights) => model.observe_with(nearest_row, point, now, fit_only, |obs| {
                     weights.get(&obs).copied().unwrap_or(1.0)
                 }),
@@ -226,7 +265,6 @@ pub fn observe(
 }
 
 /// Predict each row's score.
-#[doc(hidden)]
 pub fn predict(
     model: &mut SdoStreamModel,
     points: &[&[f64]],
@@ -358,16 +396,8 @@ fn sample_iterative_complementarity(
     let dt = batch_time(last_batch_end_time, timestamps[n - 1]);
     let t_end = timestamps[n - 1];
     model.refresh_density();
-    let (mut w, mut l) = recompute_ipw_budget(
-        model,
-        nearest,
-        &sampled_flags,
-        config,
-        n,
-        dt,
-        rng,
-        timings,
-    );
+    let (mut w, mut l) =
+        recompute_ipw_budget(model, nearest, &sampled_flags, config, n, dt, rng, timings);
     if l == 0 {
         return (sampled_flags, Vec::new());
     }
@@ -450,57 +480,29 @@ pub fn process_core(
     model.fit(last_batch_end_time);
     let mut nearest = query(model, points, fit_only, &mut timings);
 
-    let weighted_sampling = config.importance_weighted_sampling && !fit_only;
-    let weighted_observe = config.importance_weighted_observe && !fit_only;
-
-    let (sampled_flags, sampled) = if weighted_sampling {
-        sample_iterative_complementarity(
-            model,
-            config,
-            &mut nearest,
-            points,
-            timestamps,
-            last_batch_end_time,
-            rng,
-            &mut timings,
-        )
-    } else {
-        let mut sampled_flags = mask(
-            config,
-            timestamps,
-            last_batch_end_time,
-            None,
-            rng,
-            &mut timings,
-        );
-        let n_sample = sampled_flags.iter().filter(|&&b| b).count();
-        let sampled = if n_sample == 0 {
-            Vec::new()
-        } else {
-            let mut worst_q = queue(model, timestamps[n - 1], n_sample, &mut timings);
-            timed(&mut timings, TimingBucket::Rest, || {
-                sample(model, points, timestamps, &mut sampled_flags, &mut worst_q)
-            })
-        };
-        (sampled_flags, sampled)
-    };
+    let (sampled_flags, sampled) = sample(
+        model,
+        config,
+        &mut nearest,
+        points,
+        timestamps,
+        fit_only,
+        last_batch_end_time,
+        rng,
+        &mut timings,
+    );
 
     timed(&mut timings, TimingBucket::Rest, || {
         update(&mut nearest, model, points, &sampled);
     });
 
-    if weighted_observe {
-        model.refresh_density();
-    }
-    let observer_weights = weighted_observe
-        .then(|| observer_complementarity_weights(model, config.neutral_ratio, config.max_weight));
     observe(
         model,
+        config,
         &nearest,
         points,
         timestamps,
         fit_only,
-        observer_weights.as_ref(),
         &mut timings,
     );
 
