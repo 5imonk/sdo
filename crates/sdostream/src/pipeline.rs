@@ -12,12 +12,14 @@
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::time::{Duration, Instant};
 
+use rand::Rng;
+use rand_chacha::rand_core::SeedableRng;
 use rand_chacha::ChaCha8Rng;
 use rayon::prelude::*;
 use sdo::ObserverIndex;
 
 use crate::complementarity::{
-    observer_complementarity_weights, point_complementarity_weights_from_nearest,
+    complementarity_weight, observer_complementarity_weights, ComplementarityParams,
 };
 use crate::config::SdoStreamConfig;
 use crate::model::SdoStreamModel;
@@ -348,7 +350,7 @@ fn refill_worst_q(
     }
 }
 
-/// Zero weights for already-sampled batch rows, then recompute `l`.
+/// Refresh `w` only for unsampled rows (sampled weights stay frozen); redraw `l` on full `n`.
 fn recompute_ipw_budget(
     model: &SdoStreamModel,
     nearest: &[Vec<(ObserverIndex, f64)>],
@@ -356,24 +358,22 @@ fn recompute_ipw_budget(
     config: &SdoStreamConfig,
     n: usize,
     dt: f64,
+    w: &mut [f64],
     rng: &mut ChaCha8Rng,
     timings: &mut Option<&mut PhaseTimings>,
-) -> (Vec<f64>, usize) {
-    let mut w = point_complementarity_weights_from_nearest(
-        model,
-        nearest,
-        config.neutral_ratio,
-        config.max_weight,
-    );
-    for (i, &flag) in sampled_flags.iter().enumerate() {
-        if flag {
-            w[i] = 0.0;
+) -> usize {
+    debug_assert_eq!(w.len(), n);
+    debug_assert_eq!(nearest.len(), n);
+    debug_assert_eq!(sampled_flags.len(), n);
+    let params = ComplementarityParams::new(config.neutral_ratio, config.max_weight);
+    for (i, neighbors) in nearest.iter().enumerate() {
+        if !sampled_flags[i] {
+            w[i] = complementarity_weight(neighbors, |obs| model.model_density(obs), params);
         }
     }
-    let l = timed(timings, TimingBucket::Rest, || {
-        sample_count(n, config.target_sampling_rate, dt, Some(&w), rng)
-    });
-    (w, l)
+    timed(timings, TimingBucket::Rest, || {
+        sample_count(n, config.target_sampling_rate, dt, Some(w), rng)
+    })
 }
 
 /// Iterative complementarity sampling: reuse query `nearest`, refresh `w`/`l` after each replace.
@@ -395,9 +395,21 @@ fn sample_iterative_complementarity(
 
     let dt = batch_time(last_batch_end_time, timestamps[n - 1]);
     let t_end = timestamps[n - 1];
+    // Same seed for every budget redraw; only unsampled weights/`p` may change `l`.
+    let ipw_budget_seed = rng.gen::<u64>();
+    let mut w = vec![0.0; n];
     model.refresh_density();
-    let (mut w, mut l) =
-        recompute_ipw_budget(model, nearest, &sampled_flags, config, n, dt, rng, timings);
+    let mut l = recompute_ipw_budget(
+        model,
+        nearest,
+        &sampled_flags,
+        config,
+        n,
+        dt,
+        &mut w,
+        &mut ChaCha8Rng::seed_from_u64(ipw_budget_seed),
+        timings,
+    );
     if l == 0 {
         return (sampled_flags, Vec::new());
     }
@@ -407,7 +419,7 @@ fn sample_iterative_complementarity(
     let mut worst_q = queue(model, t_end, l, timings);
     let mut sampled = Vec::with_capacity(n);
 
-    // `l` is redrawn after each replace with sampled weights zeroed; stop when it hits 0.
+    // `l` is redrawn after each replace; sampled `w` stay frozen; stop when `l` hits 0.
     while l > 0 {
         if available.is_empty() {
             break;
@@ -428,14 +440,15 @@ fn sample_iterative_complementarity(
                 sampled.push(obs);
                 update(nearest, model, points, &[obs]);
                 model.refresh_density();
-                (w, l) = recompute_ipw_budget(
+                l = recompute_ipw_budget(
                     model,
                     nearest,
                     &sampled_flags,
                     config,
                     n,
                     dt,
-                    rng,
+                    &mut w,
+                    &mut ChaCha8Rng::seed_from_u64(ipw_budget_seed),
                     timings,
                 );
             }
