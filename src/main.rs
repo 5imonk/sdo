@@ -318,7 +318,7 @@ fn eval_file_with_preds(
     let mut warmup_frames: Option<Vec<Vec<ObserverScatterPoint>>> = None;
     if args.reverse_warmup {
         let rev_features = reverse_row_major(&table.features, n_rows, n_features);
-        let times_rev: Vec<f64> = (0..n_rows).map(|i| i as f64).collect();
+        let times_rev: Vec<f64> = (1..=n_rows).map(|i| i as f64).collect();
         if snapshot_observers {
             let (outcomes, frames) = model
                 .learn_with_observer_scatter(
@@ -338,12 +338,12 @@ fn eval_file_with_preds(
         }
     }
 
-    let times_fwd: Option<Vec<f64>> = if args.reverse_warmup {
-        Some((0..n_rows).map(|i| (n_rows + i) as f64).collect())
+    let times_fwd: Vec<f64> = if args.reverse_warmup {
+        ((n_rows + 1)..=(2 * n_rows)).map(|i| i as f64).collect()
     } else {
-        None
+        (1..=n_rows).map(|i| i as f64).collect()
     };
-    let times_fwd_ref = times_fwd.as_deref();
+    let times_fwd_ref = Some(times_fwd.as_slice());
 
     let (outcomes, forward_frames) = if snapshot_observers {
         let (outcomes, frames) = model

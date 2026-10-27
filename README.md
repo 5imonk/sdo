@@ -95,7 +95,7 @@ NO_IMPORTANCE_WEIGHTED=1 ./scripts/run_example_real.sh
 
 ## Expected data
 
-Numeric ARFF: `@data` then comma-separated floats, **last column = class**. There is no time attribute; timestamps are `0, 1, …, n−1`. After load, each feature column is min-max scaled to `[0, 1]` (constant columns become `0.5`) so points sit in the same box as the random unit-square observer init. Source ARFF files are not rewritten.
+Numeric ARFF: `@data` then comma-separated floats, **last column = class**. There is no time attribute; timestamps are `1, 2, …, n`. With `--reverse-warmup` the reversed pass uses `1 … n` and the forward pass continues at `n+1 … 2n`. After load, each feature column is min-max scaled to `[0, 1]` (constant columns become `0.5`) so points sit in the same box as the random unit-square observer init. Source ARFF files are not rewritten.
 
 Typical layout under `--data-dir`:
 
