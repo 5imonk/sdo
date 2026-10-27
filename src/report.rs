@@ -549,7 +549,7 @@ th { background: #f4f4f4; }
     fs::write(out_dir.join("search.csv"), csv)?;
     fs::write(out_dir.join("search_detail.csv"), detail)?;
     fs::write(out_dir.join("search.md"), md)?;
-    fs::write(out_dir.join("index.html"), html)?;
+    fs::write(out_dir.join("search.html"), html)?;
     Ok(())
 }
 

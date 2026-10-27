@@ -715,7 +715,7 @@ fn run_search(args: &Args, files: &[PathBuf], report_root: &Path) -> Result<()> 
         )),
     );
     eprintln!(
-        "wrote {} (search.csv, search_detail.csv, search.md, index.html)",
+        "wrote {} (search.csv, search_detail.csv, search.md, search.html)",
         report_root.display()
     );
     Ok(())
