@@ -350,7 +350,7 @@ fn refill_worst_q(
     }
 }
 
-/// Refresh `w` only for unsampled rows (sampled weights stay frozen); redraw `l` on full `n`.
+/// Refresh `w` only for unsampled rows (sampled weights are set to 1); redraw `l` on full `n`.
 fn recompute_ipw_budget(
     model: &SdoStreamModel,
     nearest: &[Vec<(ObserverIndex, f64)>],
@@ -369,6 +369,8 @@ fn recompute_ipw_budget(
     for (i, neighbors) in nearest.iter().enumerate() {
         if !sampled_flags[i] {
             w[i] = complementarity_weight(neighbors, |obs| model.model_density(obs), params);
+        } else {
+            w[i] = 1.0;
         }
     }
     timed(timings, TimingBucket::Rest, || {
@@ -419,13 +421,14 @@ fn sample_iterative_complementarity(
     let mut worst_q = queue(model, t_end, l, timings);
     let mut sampled = Vec::with_capacity(n);
 
-    // `l` is redrawn after each replace; sampled `w` stay frozen; stop when `l` hits 0.
-    while l > 0 {
+    // `l` is redrawn after each replace; sampled `w` set to 1 if sampled; stop when remaining budget is 0.
+    while l > sampled.len() {
         if available.is_empty() {
             break;
         }
         if worst_q.is_empty() {
-            refill_worst_q(model, t_end, l, &sampled, &mut worst_q, timings);
+            let need = l.saturating_sub(sampled.len());
+            refill_worst_q(model, t_end, need, &sampled, &mut worst_q, timings);
             if worst_q.is_empty() {
                 break;
             }
