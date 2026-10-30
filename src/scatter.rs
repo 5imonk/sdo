@@ -103,6 +103,7 @@ pub fn write_scatter_html(
     let mut obs_cluster = Vec::new();
     let mut obs_r = Vec::new();
     let mut obs_compl = Vec::new();
+    let mut obs_cutoff = Vec::new();
     let mut obs_observations = Vec::new();
     let mut obs_norm_obs = Vec::new();
     let mut obs_cluster_hist = Vec::new();
@@ -124,6 +125,7 @@ pub fn write_scatter_html(
         obs_cluster.reserve(cap);
         obs_r.reserve(cap);
         obs_compl.reserve(cap);
+        obs_cutoff.reserve(cap);
         obs_observations.reserve(cap);
         obs_norm_obs.reserve(cap);
         obs_cluster_hist.reserve(cap);
@@ -145,6 +147,7 @@ pub fn write_scatter_html(
                 obs_cluster.push(p.cluster_of);
                 obs_r.push(p.complementarity_ratio);
                 obs_compl.push(p.complementarity_weight);
+                obs_cutoff.push(p.final_cutoff);
                 obs_observations.push(p.observations);
                 obs_norm_obs.push(p.normalized_observations);
                 obs_cluster_hist.push(p.cluster_observations.clone());
@@ -170,6 +173,8 @@ pub fn write_scatter_html(
     write_opt_f64_array(&mut json, &obs_r);
     json.push_str(",\"obs_compl\":");
     write_f64_array(&mut json, &obs_compl);
+    json.push_str(",\"obs_cutoff\":");
+    write_opt_f64_array(&mut json, &obs_cutoff);
     json.push_str(",\"obs_observations\":");
     write_f64_array(&mut json, &obs_observations);
     json.push_str(",\"obs_norm_obs\":");
@@ -273,10 +278,12 @@ button {{ padding: 0.3rem 0.7rem; }}
   <input type="range" id="slider" min="0" max="0" value="0" step="1">
   <span id="tlabel">0 / 0</span>
   <label><input type="checkbox" id="all"> show all points</label>
+  <label><input type="checkbox" id="clusterof"> colour observers by cluster_of</label>
+  <label id="cutoff-label" style="display:none"><input type="checkbox" id="cutoff"> show cutoff</label>
   <label id="warmup-label" style="display:none"><input type="checkbox" id="showwarmup"> show warmup</label>
   <button type="button" id="resetview">Reset view</button>
 </div>
-<p class="hint">Predicted: small dots = stream points; large filled = active observers; large hollow = idle. Colour = hard_label. Hover observers for a tooltip; click for the sidebar. « / » step by batch size (model update); «« / »» jump 5× that. Drag to pan, wheel to zoom, Shift+drag to brush-zoom. Escape clears selection / brush. With reverse warmup, uncheck <em>show warmup</em> (default) to scrub only the forward eval pass.</p>
+<p class="hint">Predicted: small dots = stream points; large filled = active observers; large hollow = idle. Colour defaults to hard_label; <em>colour observers by cluster_of</em> switches observer colour (a cross marks where cluster_of ≠ hard_label). <em>show cutoff</em> draws the final cutoff radius (two feature axes only). Hover observers for a tooltip; click for the sidebar. « / » step by batch size (model update); «« / »» jump 5× that. Drag to pan, wheel to zoom, Shift+drag to brush-zoom. Escape clears selection / brush. With reverse warmup, uncheck <em>show warmup</em> (default) to scrub only the forward eval pass.</p>
 <div class="legend" id="obscounts"></div>
 <div id="tooltip"></div>
 <script type="application/json" id="data">{json}</script>
@@ -299,6 +306,9 @@ button {{ padding: 0.3rem 0.7rem; }}
   const speedSel = document.getElementById("speed");
   const tlabel = document.getElementById("tlabel");
   const allBox = document.getElementById("all");
+  const clusterOfBox = document.getElementById("clusterof");
+  const cutoffBox = document.getElementById("cutoff");
+  const cutoffLabel = document.getElementById("cutoff-label");
   const showWarmupBox = document.getElementById("showwarmup");
   const warmupLabel = document.getElementById("warmup-label");
   const resetBtn = document.getElementById("resetview");
@@ -307,6 +317,7 @@ button {{ padding: 0.3rem 0.7rem; }}
   const detailBody = document.getElementById("detail-body");
   const detailMissing = document.getElementById("detail-missing");
   if (warmupN > 0) warmupLabel.style.display = "";
+  if (!D.y_is_time) cutoffLabel.style.display = "";
   function showWarmup() {{ return warmupN > 0 && showWarmupBox.checked; }}
   function tMin() {{ return showWarmup() ? 0 : warmupN; }}
   function tMax() {{ return Math.max(tMin(), n - 1); }}
@@ -472,6 +483,7 @@ button {{ padding: 0.3rem 0.7rem; }}
       cluster_of: D.obs_cluster[base],
       complementarity_ratio: D.obs_r[base],
       complementarity_weight: D.obs_compl[base],
+      final_cutoff: D.obs_cutoff[base],
       observations: D.obs_observations[base],
       normalized_observations: D.obs_norm_obs[base],
       cluster_observations: D.obs_cluster_hist[base],
@@ -508,6 +520,7 @@ button {{ padding: 0.3rem 0.7rem; }}
       "active: " + (o.active ? "yes" : "no") + "<br>" +
       "hard_label: " + fmtLabel(o.hard_label) + "<br>" +
       "cluster_of: " + fmtLabel(o.cluster_of) + "<br>" +
+      "cutoff: " + fmtNum(o.final_cutoff, 4) + "<br>" +
       "compl r: " + fmtNum(o.complementarity_ratio, 4) + "<br>" +
       "compl w: " + fmtNum(o.complementarity_weight, 4) + "<br>" +
       "obs: " + fmtNum(o.observations, 4) + "<br>" +
@@ -557,6 +570,7 @@ button {{ padding: 0.3rem 0.7rem; }}
       "<dt>active</dt><dd>" + (o.active ? "yes" : "no") + "</dd>" +
       "<dt>hard_label</dt><dd>" + fmtLabel(o.hard_label) + "</dd>" +
       "<dt>cluster_of</dt><dd>" + fmtLabel(o.cluster_of) + "</dd>" +
+      "<dt>cutoff</dt><dd>" + fmtNum(o.final_cutoff, 6) + "</dd>" +
       "<dt>compl r</dt><dd>" + fmtNum(o.complementarity_ratio, 6) + "</dd>" +
       "<dt>compl w</dt><dd>" + fmtNum(o.complementarity_weight, 6) + "</dd>" +
       "<dt>observations</dt><dd>" + fmtNum(o.observations, 6) + "</dd>" +
@@ -581,14 +595,27 @@ button {{ padding: 0.3rem 0.7rem; }}
       const lab = labels[i];
       marker(ctx, p.px, p.py, withObs ? rp : r, shapeFor(lab), colorFor(lab));
     }}
+    const byCluster = withObs && clusterOfBox.checked;
+    const showCutoff = withObs && !D.y_is_time && cutoffBox.checked;
     let obsR = Math.max(6, r * 1.8);
     if (withObs && ok > 0 && t >= lo) {{
+      const xScale = (w - 16) / (view.xmax - view.xmin);
+      const yScale = (h - 16) / (view.ymax - view.ymin);
       for (let j = 0; j < ok; j++) {{
         const o = obsAt(t, j);
         if (o.x == null || o.y == null) continue;
         const p = toPx(canvas, o.x, o.y);
-        const lab = o.hard_label;
+        const lab = byCluster ? (o.cluster_of == null ? -1 : o.cluster_of) : o.hard_label;
         const col = colorFor(lab);
+        if (showCutoff && o.active && o.final_cutoff != null && o.final_cutoff > 0) {{
+          ctx.beginPath();
+          ctx.ellipse(p.px, p.py, o.final_cutoff * xScale, o.final_cutoff * yScale, 0, 0, Math.PI * 2);
+          ctx.strokeStyle = col;
+          ctx.globalAlpha = 0.45;
+          ctx.lineWidth = 1;
+          ctx.stroke();
+          ctx.globalAlpha = 1;
+        }}
         const selected = selectedIndex != null && o.observer_index === selectedIndex;
         ctx.beginPath();
         ctx.arc(p.px, p.py, obsR, 0, Math.PI * 2);
@@ -612,6 +639,18 @@ button {{ padding: 0.3rem 0.7rem; }}
             ctx.stroke();
           }}
         }}
+        const clusterLab = o.cluster_of == null ? -1 : o.cluster_of;
+        if (byCluster && clusterLab !== o.hard_label) {{
+          const arm = obsR * 0.55;
+          ctx.beginPath();
+          ctx.moveTo(p.px - arm, p.py - arm);
+          ctx.lineTo(p.px + arm, p.py + arm);
+          ctx.moveTo(p.px + arm, p.py - arm);
+          ctx.lineTo(p.px - arm, p.py + arm);
+          ctx.strokeStyle = "#111";
+          ctx.lineWidth = 1.6;
+          ctx.stroke();
+        }}
       }}
     }}
     return obsR;
@@ -624,7 +663,9 @@ button {{ padding: 0.3rem 0.7rem; }}
     let totA = 0, totI = 0;
     const base = t * ok;
     for (let j = 0; j < ok; j++) {{
-      const lab = D.obs_label[base + j];
+      const lab = clusterOfBox.checked
+        ? (D.obs_cluster[base + j] == null ? -1 : D.obs_cluster[base + j])
+        : D.obs_label[base + j];
       const active = D.obs_active[base + j];
       if (!counts.has(lab)) counts.set(lab, {{a:0, i:0}});
       const c = counts.get(lab);
@@ -727,6 +768,8 @@ button {{ padding: 0.3rem 0.7rem; }}
     render();
   }});
   allBox.addEventListener("change", render);
+  clusterOfBox.addEventListener("change", render);
+  cutoffBox.addEventListener("change", render);
   showWarmupBox.addEventListener("change", function () {{
     stopPlay();
     syncSliderRange();
