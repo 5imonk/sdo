@@ -28,6 +28,8 @@ pub struct ObserverScatterPoint {
     pub complementarity_ratio: Option<f64>,
     /// Complementarity weight `w(o)` from current density neighbors.
     pub complementarity_weight: f64,
+    /// DFS radius `ζ · graph_cutoff + (1 − ζ) · global` for an active observer.
+    pub final_cutoff: Option<f64>,
     /// Faded fit observation count at snapshot time.
     pub observations: f64,
     /// `observations / faded_age` (replacement ratio); `None` if age ≤ 0.
@@ -196,6 +198,11 @@ impl SdoStreamClustModel {
                     None
                 }
             });
+            let final_cutoff = if active {
+                self.graph.stored_final_cutoff(obs)
+            } else {
+                None
+            };
             out.push(ObserverScatterPoint {
                 x,
                 y,
@@ -205,6 +212,7 @@ impl SdoStreamClustModel {
                 observer_index: obs,
                 complementarity_ratio,
                 complementarity_weight,
+                final_cutoff,
                 observations,
                 normalized_observations,
                 cluster_observations: self.labels.raw_distribution(obs),

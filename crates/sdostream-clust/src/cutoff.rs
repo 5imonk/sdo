@@ -139,7 +139,13 @@ impl ClusterGraph {
     ) -> Option<f64> {
         let graph = self.graph_cutoff(model, obs, now)?;
         let global = self.graph.global();
-        Some(self.zeta * graph + (1.0 - self.zeta) * global)
+        Some(final_of(graph, self.zeta, global))
+    }
+
+    /// Stored DFS radius without refreshing the graph (`None` if idle / missing).
+    pub(crate) fn stored_final_cutoff(&self, obs: ObserverIndex) -> Option<f64> {
+        let local = self.graph.cutoff(obs)?;
+        Some(final_of(local, self.zeta, self.graph.global()))
     }
 
     pub(crate) fn clusters(&self) -> &[Vec<ObserverIndex>] {
