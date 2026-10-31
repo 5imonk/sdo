@@ -10,6 +10,11 @@ publish = false
 name = "sdostream-clust-eval"
 path = "src/main.rs"
 
+[features]
+default = []
+## Brute-force oracle + breakpoint hooks for CutoffCache nearest/cutoff repair.
+cutoff_debug = ["sdostream-clust/cutoff_debug"]
+
 [dependencies]
 # Local sibling checkout (worktree / clone next to this tree).
 sdostream-clust = { path = "../sdo/crates/sdostream-clust" }

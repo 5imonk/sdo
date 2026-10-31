@@ -283,7 +283,7 @@ button {{ padding: 0.3rem 0.7rem; }}
   <label id="warmup-label" style="display:none"><input type="checkbox" id="showwarmup"> show warmup</label>
   <button type="button" id="resetview">Reset view</button>
 </div>
-<p class="hint">Predicted: small dots = stream points; large filled = active observers; large hollow = idle. Colour defaults to hard_label; <em>colour observers by cluster_of</em> switches observer colour (a cross marks where cluster_of ≠ hard_label). <em>show cutoff</em> draws the final cutoff radius (two feature axes only). Hover observers for a tooltip; click for the sidebar. « / » step by batch size (model update); «« / »» jump 5× that. Drag to pan, wheel to zoom, Shift+drag to brush-zoom. Escape clears selection / brush. With reverse warmup, uncheck <em>show warmup</em> (default) to scrub only the forward eval pass.</p>
+<p class="hint">Predicted: small dots = stream points; large filled = active observers; large hollow = idle. Colour defaults to hard_label; <em>colour observers by cluster_of</em> switches observer colour (a cross marks where cluster_of ≠ hard_label). <em>show cutoff</em> draws the final cutoff radius (two feature axes only); a clicked observer keeps a darker, thicker ellipse even when that box is off. Hover observers for a tooltip; click for the sidebar. « / » step by batch size (model update); «« / »» jump 5× that. Drag to pan, wheel to zoom, Shift+drag to brush-zoom. Escape clears selection / brush. With reverse warmup, uncheck <em>show warmup</em> (default) to scrub only the forward eval pass.</p>
 <div class="legend" id="obscounts"></div>
 <div id="tooltip"></div>
 <script type="application/json" id="data">{json}</script>
@@ -649,6 +649,18 @@ button {{ padding: 0.3rem 0.7rem; }}
           ctx.lineTo(p.px - arm, p.py + arm);
           ctx.strokeStyle = "#111";
           ctx.lineWidth = 1.6;
+          ctx.stroke();
+        }}
+      }}
+      if (!D.y_is_time && selectedIndex != null) {{
+        const o = findObsByIndex(t, selectedIndex);
+        if (o && o.active && o.x != null && o.y != null && o.final_cutoff != null && o.final_cutoff > 0) {{
+          const p = toPx(canvas, o.x, o.y);
+          ctx.beginPath();
+          ctx.ellipse(p.px, p.py, o.final_cutoff * xScale, o.final_cutoff * yScale, 0, 0, Math.PI * 2);
+          ctx.globalAlpha = 1;
+          ctx.strokeStyle = "#111";
+          ctx.lineWidth = 2.5;
           ctx.stroke();
         }}
       }}
