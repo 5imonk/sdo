@@ -99,6 +99,12 @@ impl SdoModel {
         self.live.coords(obs)
     }
 
+    /// M-Tree observer–observer distance including identity epsilons
+    /// (`d + |ε_a − ε_b|`). See [`crate::tree_index::TreeIndex::distance_between`].
+    pub fn distance_between(&self, a: ObserverIndex, b: ObserverIndex) -> Option<f64> {
+        self.live.distance_between(a, b)
+    }
+
     pub fn insert_observer<I: Hash>(
         &mut self,
         coords: Vec<f64>,

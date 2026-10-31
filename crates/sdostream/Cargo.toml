@@ -5,6 +5,11 @@ edition.workspace = true
 license.workspace = true
 description = "SDOstream — streaming outlier detection (dSalmon-style)"
 
+[features]
+default = []
+## Brute-force oracle + breakpoint hooks for CutoffCache nearest/cutoff repair.
+cutoff_debug = []
+
 [dependencies]
 sdo = { path = "../sdo" }
 mtree = { git = "https://github.com/5imonk/mtree", branch = "main" }

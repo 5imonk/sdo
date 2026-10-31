@@ -1,4 +1,4 @@
-use sdostream::SdoStreamConfig;
+use sdostream::{CutoffConfig, SdoStreamConfig};
 
 use crate::error::{Result, SdoStreamClustError};
 
@@ -74,6 +74,17 @@ impl SdoStreamClustConfig {
         self.nearest_radius_safeguard = epsilon;
         self.nearest_chi_safeguard = extra_chi;
         self
+    }
+
+    /// Shared nearest-list config: density ranks from stream + graph `χ` / safeguards.
+    pub fn cutoff_config(&self) -> CutoffConfig {
+        CutoffConfig {
+            x: self.stream.x(),
+            x_safeguard: self.stream.density_rank_safeguard,
+            chi: Some(self.effective_chi()),
+            chi_safeguard: self.nearest_chi_safeguard,
+            radius_safeguard: self.nearest_radius_safeguard,
+        }
     }
 
     pub fn with_batch_mode(mut self, mode: sdostream::StreamBatchMode) -> Self {

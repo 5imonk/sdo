@@ -1,6 +1,6 @@
 use sdo::SdoConfig;
 
-use crate::cutoff::{CutoffConfig, CutoffScope};
+use crate::cutoff::CutoffConfig;
 use crate::error::{Result, SdoStreamError};
 use crate::init::InitialModelSpec;
 
@@ -52,7 +52,7 @@ impl SdoStreamConfig {
             batch_mode: StreamBatchMode::Incremental,
             initial: InitialModelSpec::default(),
             target_sampling_rate: 2.0,
-            density_rank_safeguard: 0,
+            density_rank_safeguard: 1,
             density_radius_safeguard: 0.2,
             importance_weighted_sampling: true,
             importance_weighted_observe: false,
@@ -61,11 +61,13 @@ impl SdoStreamConfig {
         }
     }
 
+    /// Cutoff config for pure stream / density (no graph condition 1).
     pub fn density_cutoff_config(&self) -> CutoffConfig {
         CutoffConfig {
-            scope: CutoffScope::AllLive,
-            rank: self.x(),
-            rank_safeguard: self.density_rank_safeguard,
+            x: self.x(),
+            x_safeguard: self.density_rank_safeguard,
+            chi: None,
+            chi_safeguard: 0,
             radius_safeguard: self.density_radius_safeguard,
         }
     }

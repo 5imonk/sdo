@@ -195,8 +195,8 @@ pub fn sample(
     rng: &mut ChaCha8Rng,
     timings: &mut Option<&mut PhaseTimings>,
 ) -> (Vec<bool>, Vec<ObserverIndex>) {
-    if config.importance_weighted_sampling && !fit_only {
-        return sample_iterative_complementarity(
+    let result = if config.importance_weighted_sampling && !fit_only {
+        sample_iterative_complementarity(
             model,
             config,
             nearest,
@@ -205,20 +205,23 @@ pub fn sample(
             last_batch_end_time,
             rng,
             timings,
-        );
-    }
-
-    let mut sampled_flags = mask(config, timestamps, last_batch_end_time, None, rng, timings);
-    let n_sample = sampled_flags.iter().filter(|&&b| b).count();
-    let sampled = if n_sample == 0 {
-        Vec::new()
+        )
     } else {
-        let mut worst_q = queue(model, timestamps[timestamps.len() - 1], n_sample, timings);
-        timed(timings, TimingBucket::Rest, || {
-            sample_replace(model, points, timestamps, &mut sampled_flags, &mut worst_q)
-        })
+        let mut sampled_flags = mask(config, timestamps, last_batch_end_time, None, rng, timings);
+        let n_sample = sampled_flags.iter().filter(|&&b| b).count();
+        let sampled = if n_sample == 0 {
+            Vec::new()
+        } else {
+            let mut worst_q = queue(model, timestamps[timestamps.len() - 1], n_sample, timings);
+            timed(timings, TimingBucket::Rest, || {
+                sample_replace(model, points, timestamps, &mut sampled_flags, &mut worst_q)
+            })
+        };
+        (sampled_flags, sampled)
     };
-    (sampled_flags, sampled)
+    // Drop for_removal markers; hard-repair any nearest lists that broke during the batch.
+    model.end_cutoff_sampling_batch();
+    result
 }
 
 /// Repair each row's `nearest` (batch inserts, stale removal).
@@ -442,6 +445,7 @@ fn sample_iterative_complementarity(
                 sampled_flags[i] = true;
                 sampled.push(obs);
                 update(nearest, model, points, &[obs]);
+                // Nearest lists already updated incrementally in replace(); only re-read cutoffs.
                 model.refresh_density();
                 l = recompute_ipw_budget(
                     model,

@@ -18,17 +18,17 @@ pub struct SdoStreamModel {
     pub(crate) stream_meta: HashMap<ObserverIndex, StreamMeta>,
     pub(crate) fading: f64,
     rank_cache: RwLock<RankCache>,
-    /// Model-density nearest lists / cutoffs (AllLive, rank = x).
-    /// Present only when complementarity IPW is enabled.
-    density: Option<CutoffCache>,
-    /// Set when observers change while a density cache exists; cleared by [`Self::refresh_density`].
-    density_stale: bool,
+    /// Shared nearest-list cache (density and optional graph cutoffs).
+    ///
+    /// Allocated when complementarity IPW is enabled, and/or when clustering enables graph
+    /// ranks via [`Self::enable_cutoff_cache`] / [`Self::set_cutoff_config`].
+    cutoff: Option<CutoffCache>,
 }
 
 impl SdoStreamModel {
     /// Empty model (no observers yet); hyperparameters from `config`.
     pub fn new(config: &SdoStreamConfig) -> Self {
-        let density = config
+        let cutoff = config
             .uses_complementarity()
             .then(|| CutoffCache::new(config.density_cutoff_config()));
         Self {
@@ -36,8 +36,7 @@ impl SdoStreamModel {
             stream_meta: HashMap::new(),
             fading: config.fading(),
             rank_cache: RwLock::new(RankCache::new()),
-            density_stale: density.is_some(),
-            density,
+            cutoff,
         }
     }
 
@@ -144,6 +143,18 @@ impl SdoStreamModel {
         }
     }
 
+    /// Like [`Self::is_active`], but returns `false` when the active cutoff is cold
+    /// (e.g. mid-sampling after insert/replace invalidated the cache).
+    ///
+    /// Prefer this inside nearest-list maintenance so density-only paths never panic;
+    /// graph ranks are refreshed properly after the next [`Self::fit`].
+    pub fn is_active_or_false(&self, obs: ObserverIndex) -> bool {
+        if self.core.active_cutoff_cached().is_none() {
+            return false;
+        }
+        self.is_active(obs)
+    }
+
     /// Whether `obs` is SDO-active under the faded count cutoff stored on [`Self::core`].
     ///
     /// Requires a prior [`Self::fit`] after the last cutoff-invalidating core mutation.
@@ -175,6 +186,11 @@ impl SdoStreamModel {
 
     pub fn coords(&self, obs: ObserverIndex) -> Option<Vec<f64>> {
         self.core.coords(obs)
+    }
+
+    /// M-Tree metric between two observers (`d + |ε_a − ε_b|`).
+    pub fn distance_between(&self, a: ObserverIndex, b: ObserverIndex) -> Option<f64> {
+        self.core.distance_between(a, b)
     }
 
     /// Raw fit observation count stored in the tree (unfaded).
@@ -261,57 +277,152 @@ impl SdoStreamModel {
         )
     }
 
-    fn mark_density_stale(&mut self) {
-        if self.density.is_some() {
-            self.density_stale = true;
-        }
-    }
-
-    /// Whether a density/`CutoffCache` is allocated (complementarity IPW enabled at construction).
+    /// Whether a [`CutoffCache`] is allocated.
     pub fn has_density_cache(&self) -> bool {
-        self.density.is_some()
+        self.cutoff.is_some()
     }
 
-    /// Repair density nearest lists / cutoffs (AllLive; no active fit required).
-    /// No-op when there is no cache or the cache is already fresh.
+    /// Allocate or replace the cutoff cache (used by clustering to enable `chi`).
+    pub fn enable_cutoff_cache(&mut self, config: crate::cutoff::CutoffConfig) {
+        self.cutoff = Some(CutoffCache::new(config));
+    }
+
+    /// Update cutoff config in place (e.g. set `chi` from clust).
+    pub fn set_cutoff_config(&mut self, config: crate::cutoff::CutoffConfig) {
+        match self.cutoff.as_mut() {
+            Some(cache) => cache.set_config(config),
+            None => self.cutoff = Some(CutoffCache::new(config)),
+        }
+    }
+
+    /// Ensure nearest lists exist and are hard-valid (lazy). No-op without a cache.
     pub fn refresh_density(&mut self) {
-        if self.density.is_none() || !self.density_stale {
-            return;
-        }
-        let mut cache = {
-            let slot = self.density.as_mut().expect("density slot");
-            let cfg = slot.config().clone();
-            std::mem::replace(slot, CutoffCache::vacant(cfg))
+        let mut cache = match self.cutoff.take() {
+            Some(c) => c,
+            None => return,
         };
-        cache.refresh(self, 0.0);
-        *self.density.as_mut().expect("density slot") = cache;
-        self.density_stale = false;
+        cache.ensure_ready(self);
+        self.cutoff = Some(cache);
     }
 
-    /// Model-density cutoff (x-th other live observer) from the density cache.
-    ///
-    /// `None` when IPW is off, the cache is stale (call [`Self::refresh_density`]), or `obs` is missing.
+    /// End of a sampling replace batch: purge `for_removal`, repair hard violations.
+    pub fn end_cutoff_sampling_batch(&mut self) {
+        let mut cache = match self.cutoff.take() {
+            Some(c) => c,
+            None => return,
+        };
+        cache.end_sampling_batch(self);
+        cache.recompute_global(self);
+        self.cutoff = Some(cache);
+    }
+
+    /// After fit / active flips: validate + repair against the **current** lagged global,
+    /// then refresh the median. Prefer [`Self::ensure_cutoffs_after_fit`] when the caller
+    /// wants to choose DFS global before committing a new median (clust).
+    pub fn refresh_cutoffs_after_fit(&mut self) {
+        self.ensure_cutoffs_after_fit();
+        self.recompute_cutoff_global();
+    }
+
+    /// Drop dead observers, recompute density/graph cutoffs after active flips, repair
+    /// Hard 1–3 against the **lagged** global. Does **not** update `global`.
+    pub fn ensure_cutoffs_after_fit(&mut self) {
+        let mut cache = match self.cutoff.take() {
+            Some(c) => c,
+            None => return,
+        };
+        cache.ensure_valid_after_fit(self);
+        self.cutoff = Some(cache);
+    }
+
+    /// Repair nearest lists so Hard 3 holds for `global` (stricter ball when global grows).
+    pub fn ensure_cutoffs_for_global(&mut self, global: f64) {
+        let mut cache = match self.cutoff.take() {
+            Some(c) => c,
+            None => return,
+        };
+        cache.ensure_valid_for_global(self, global);
+        self.cutoff = Some(cache);
+    }
+
+    /// Median of graph (or density) cutoffs without writing lagged `global`.
+    pub fn median_cutoff_value(&self) -> f64 {
+        self.cutoff
+            .as_ref()
+            .map(|c| c.median_cutoff(self))
+            .unwrap_or(0.0)
+    }
+
+    /// Model-density cutoff (x-th other live observer) from the shared nearest list.
     pub fn model_density(&self, obs: ObserverIndex) -> Option<f64> {
-        let cache = self.density.as_ref()?;
-        if self.density_stale {
-            return None;
-        }
-        cache.cutoff(obs)
+        self.cutoff.as_ref()?.density_cutoff(obs)
     }
 
-    /// Up to `n` nearest other live observers from the density cache.
-    ///
-    /// `None` when IPW is off or the cache is stale (call [`Self::refresh_density`]).
-    pub fn density_nearest(&self, obs: ObserverIndex, n: usize) -> Option<&[(ObserverIndex, f64)]> {
-        let cache = self.density.as_ref()?;
-        if self.density_stale {
-            return None;
-        }
-        cache.nearest_prefix(obs, n)
+    /// Graph cutoff (χ-th active neighbor); `None` if graph ranks are disabled / missing.
+    pub fn model_graph_cutoff(&self, obs: ObserverIndex) -> Option<f64> {
+        self.cutoff.as_ref()?.graph_cutoff(obs)
+    }
+
+    /// Up to `n` live nearest neighbors from the cutoff cache.
+    pub fn density_nearest(&self, obs: ObserverIndex, n: usize) -> Option<Vec<(ObserverIndex, f64)>> {
+        self.cutoff.as_ref()?.live_nearest_prefix(obs, n)
     }
 
     pub fn density_cache(&self) -> Option<&CutoffCache> {
-        self.density.as_ref()
+        self.cutoff.as_ref()
+    }
+
+    pub fn cutoff_cache_mut(&mut self) -> Option<&mut CutoffCache> {
+        self.cutoff.as_mut()
+    }
+
+    /// Lagged global from the cutoff cache (`0` if absent / not ready).
+    pub fn cutoff_global(&self) -> f64 {
+        self.cutoff
+            .as_ref()
+            .map(|c| c.global())
+            .unwrap_or(0.0)
+    }
+
+    pub fn cutoff_global_ready(&self) -> bool {
+        self.cutoff
+            .as_ref()
+            .map(|c| c.global_ready())
+            .unwrap_or(false)
+    }
+
+    pub fn commit_cutoff_global(&mut self, global: f64) {
+        if let Some(c) = self.cutoff.as_mut() {
+            c.commit_global(global);
+        }
+    }
+
+    pub fn recompute_cutoff_global(&mut self) {
+        let mut cache = match self.cutoff.take() {
+            Some(c) => c,
+            None => return,
+        };
+        cache.recompute_global(self);
+        self.cutoff = Some(cache);
+    }
+
+    /// Truncate a nearest list (tests / repair experiments).
+    pub fn shrink_cutoff_nearest(&mut self, obs: ObserverIndex, keep: usize) {
+        let mut cache = match self.cutoff.take() {
+            Some(c) => c,
+            None => return,
+        };
+        cache.shrink_nearest(self, obs, keep);
+        self.cutoff = Some(cache);
+    }
+
+    fn with_cutoff_mut(&mut self, f: impl FnOnce(&mut CutoffCache, &SdoStreamModel)) {
+        let mut cache = match self.cutoff.take() {
+            Some(c) => c,
+            None => return,
+        };
+        f(&mut cache, self);
+        self.cutoff = Some(cache);
     }
 
     /// k-nearest **active** observers from a stored observer (after [`Self::fit`]).
@@ -428,7 +539,10 @@ impl SdoStreamModel {
             handle.observer_index,
             now,
         );
-        self.mark_density_stale();
+        // Incremental nearest update (no replaced observer).
+        self.with_cutoff_mut(|cache, model| {
+            cache.on_insert(model, handle.observer_index, None);
+        });
         Ok(handle)
     }
 
@@ -444,8 +558,25 @@ impl SdoStreamModel {
             .write()
             .expect("rank cache lock")
             .on_remove(worst);
-        // insert() marks density stale when a cache exists.
-        self.insert(coords, now)
+        let handle = self.core.insert_observer(coords, 1.0, &now.to_bits())?;
+        self.stream_meta.insert(
+            handle.observer_index,
+            StreamMeta {
+                obs_at: now,
+                age: 1.0,
+                age_at: now,
+            },
+        );
+        self.rank_cache.write().expect("rank cache lock").on_insert(
+            self,
+            handle.observer_index,
+            now,
+        );
+        // New observer's list + propagate; `worst` stays as for_removal until batch end.
+        self.with_cutoff_mut(|cache, model| {
+            cache.on_insert(model, handle.observer_index, Some(worst));
+        });
+        Ok(handle)
     }
 
     /// Apply fit from repaired `nearest`; updates **obs_count** only (not `age`).

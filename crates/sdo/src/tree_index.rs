@@ -54,6 +54,22 @@ impl TreeIndex {
         self.tree.get(*entry).map(|n| n.key().coords().to_vec())
     }
 
+    /// M-Tree metric between two live observers: `‖coords‖₂ + |ε_a − ε_b|`.
+    ///
+    /// Must match tree kNN/annulus distances. Plain Euclidean without the identity
+    /// epsilons is **not** unique when two observers share coordinates.
+    pub(crate) fn distance_between(&self, a: ObserverIndex, b: ObserverIndex) -> Option<f64> {
+        if a == b {
+            return Some(0.0);
+        }
+        let entry_a = self.entry_by_observer.get(&a)?;
+        let entry_b = self.entry_by_observer.get(&b)?;
+        let node_a = self.tree.get(*entry_a)?;
+        let node_b = self.tree.get(*entry_b)?;
+        let base = EuclideanDistance::distance_slice(node_a.key().coords(), node_b.key().coords());
+        Some(base + (node_a.epsilon() - node_b.epsilon()).abs())
+    }
+
     /// Insert under a known observer index (maps + tree).
     ///
     /// `identity` is the M-Tree uniqueness source (row index, timestamp bits, …), not the slot.

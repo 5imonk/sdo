@@ -5,6 +5,11 @@ edition.workspace = true
 license.workspace = true
 description = "SDOstream-clust — streaming clustering cutoffs on Sparse Data Observers"
 
+[features]
+default = []
+## Forwarded: brute-force oracle + breakpoint hooks for CutoffCache repair.
+cutoff_debug = ["sdostream/cutoff_debug"]
+
 [dependencies]
 sdo = { path = "../sdo" }
 sdostream = { path = "../sdostream" }

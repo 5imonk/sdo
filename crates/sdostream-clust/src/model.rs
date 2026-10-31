@@ -53,17 +53,13 @@ pub struct SdoStreamClustModel {
 impl SdoStreamClustModel {
     pub fn from_initial(config: &SdoStreamClustConfig, rng: &mut ChaCha8Rng) -> Result<Self> {
         config.validate()?;
-        let stream = SdoStreamModel::from_initial(&config.stream, rng)?;
+        let mut stream = SdoStreamModel::from_initial(&config.stream, rng)?;
+        // Always enable the shared nearest cache with graph χ (even without IPW).
+        stream.set_cutoff_config(config.cutoff_config());
         let chi = config.effective_chi();
         Ok(Self {
             stream,
-            graph: ClusterGraph::new(
-                chi,
-                config.nearest_chi_safeguard,
-                config.nearest_radius_safeguard,
-                config.zeta,
-                config.e,
-            ),
+            graph: ClusterGraph::new(config.zeta, config.e, config.nearest_radius_safeguard),
             labels: ClusterLabelState::new(),
             chi,
             zeta: config.zeta,
@@ -184,7 +180,7 @@ impl SdoStreamClustModel {
             let (complementarity_ratio, complementarity_weight) =
                 match self.stream.density_nearest(obs, x_nn) {
                     Some(neighbors) => complementarity_ratio_and_weight(
-                        neighbors,
+                        &neighbors,
                         |other| self.stream.model_density(other),
                         params,
                     ),
@@ -199,7 +195,7 @@ impl SdoStreamClustModel {
                 }
             });
             let final_cutoff = if active {
-                self.graph.stored_final_cutoff(obs)
+                self.graph.stored_final_cutoff(&self.stream, obs)
             } else {
                 None
             };

@@ -133,7 +133,7 @@ pub fn observer_complementarity_weight(
         return NEUTRAL_WEIGHT;
     };
     complementarity_weight(
-        neighbors,
+        &neighbors,
         |other| model.model_density(other),
         ComplementarityParams::new(neutral_ratio, max_weight),
     )
@@ -153,7 +153,7 @@ pub fn observer_complementarity_weights(
         .map(|obs| {
             let w = match model.density_nearest(obs, x) {
                 Some(neighbors) => {
-                    complementarity_weight(neighbors, |other| model.model_density(other), params)
+                    complementarity_weight(&neighbors, |other| model.model_density(other), params)
                 }
                 None => NEUTRAL_WEIGHT,
             };

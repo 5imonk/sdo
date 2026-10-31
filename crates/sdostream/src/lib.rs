@@ -9,6 +9,8 @@ mod batch;
 mod complementarity;
 mod config;
 mod cutoff;
+#[cfg(feature = "cutoff_debug")]
+pub mod cutoff_debug;
 mod error;
 mod init;
 pub mod learn;
@@ -28,7 +30,7 @@ pub use complementarity::{
     NEUTRAL_WEIGHT,
 };
 pub use config::{SdoStreamConfig, StreamBatchMode};
-pub use cutoff::{CutoffCache, CutoffConfig, CutoffScope, ObserverCutoff};
+pub use cutoff::{CutoffCache, CutoffConfig, NearestNeighbor, ObserverCutoff};
 pub use error::{Result, SdoStreamError};
 pub use init::{InitialCounts, InitialModelSpec, InitialPoints};
 pub use learn::{learn, learn_point};
