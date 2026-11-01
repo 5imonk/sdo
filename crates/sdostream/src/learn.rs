@@ -103,7 +103,7 @@ mod phase_profile {
     }
 
     fn run_case(k: usize, dim: usize, n: usize, chunk_size: usize, repeats: usize) -> PhaseTimings {
-        // Disable complementarity IPW: iterative density refresh per replace dominates wall time.
+        // Disable complementarity IPW: density refresh + weight compute add overhead in benches.
         let config = SdoStreamConfig::new(k, 5, 0.1, 42, 10_000.0, dim)
             .with_batch_mode(StreamBatchMode::Parallel { chunk_size })
             .with_importance_weighted_sampling(false);

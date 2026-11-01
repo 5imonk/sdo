@@ -23,6 +23,7 @@ pub use model::{ObserverScatterPoint, SdoStreamClustModel};
 pub use pipeline::{process, process_point, PhaseTimings, StreamSession};
 pub use sdo::ObserverIndex;
 pub use sdostream::{
-    InitialCounts, InitialModelSpec, InitialPoints, SdoStreamConfig, StreamBatchMode,
+    ComplementarityRatioAgg, InitialCounts, InitialModelSpec, InitialPoints, SdoStreamConfig,
+    StreamBatchMode,
 };
 pub use stream::SdoStreamClust;

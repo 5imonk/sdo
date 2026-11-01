@@ -1,4 +1,7 @@
-//! Batch sampling: draw `l ~ Binomial(n, p)`, then keep the `l` points with lowest keys.
+//! Parallel batch sampling: draw `l ~ Binomial(n, p)`, then keep the `l` points with lowest keys.
+//!
+//! This is the sole sampling mechanism used by the stream pipeline (including complementarity
+//! IPW). Weights are computed once before the draw — there is no iterative re-weighting.
 //!
 //! - Unweighted: `p = (target_rate * batch_time) / n`, keys `s_i ~ U(0,1)`.
 //! - Weighted (IPW): `p = (target_rate * batch_time * mean(w)) / n`, keys `s_i / w_i`
