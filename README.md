@@ -147,13 +147,14 @@ Defaults match a first clustering pass, not a paper grid search.
 | `--x` | 5 | Neighbours for fit / score / labelling |
 | `--t` | 250 | Memory length `T` (fading) |
 | `--chi` | 0.15 | Graph cutoff `χ`: proportion of `k` in `(0, 1]` (resolved as `max(3, ⌊χ·k⌋)`), or absolute integer rank `≥ 3` |
-| `--zeta` | 0.5 | Mix `ζ` of graph vs. global cutoff |
+| `--zeta` | 0.5 | Mix `ζ`: `final = ζ · graph_cutoff + (1 − ζ) · median` of the χ-neighbor graph cutoffs |
 | `--rho` | 0.1 | Idle-observer fraction |
 | `--e` | 3 | Minimum DFS component size for a cluster |
 | `--seed` | 0 | RNG (init + sampling) |
 | `--target-sampling-rate` | 0.2 | Target samples per time unit |
 | `--neutral-ratio` | 1.0 | Density ratio `r` where complementarity weight is neutral (`w = 1`) |
 | `--max-weight` | 2.0 | Asymptotic max complementarity weight (`w → max_weight`) |
+| `--ratio-agg` | `geometric-mean` | Aggregation of neighbor ratios `d / cutoff_x` into complementarity `r`: `max`, `min`, `mean`, `median`, `geometric-mean` |
 | `--batch-mode` | `parallel` | Or `incremental` (evaluation and `--search`) |
 | `--chunk-size` | 16 | Used with `--batch-mode parallel` |
 | `--window` | 1000 | Trailing window for extra metrics **and** the scatter player (last-N points; `--window 0` shows all) |
@@ -180,7 +181,7 @@ Default `parallel` snapshots queries per chunk; scores/labels can differ from ex
 
 The scatter player is two canvases (ground truth vs predicted) with Play / Pause, batch step `«` `»` (size = `--chunk-size` in parallel mode, else `1`), fast jump `««` `»»` (5× batch), a speed selector (`0.25×`–`4×`), and a stream slider. Labels use colour plus a cycling marker shape (circle, square, triangle, diamond, plus, ×); noise / unassigned (`-1`) is grey ×. On the **predicted** canvas, stream points are small; **active observers** are large filled circles with a dark outline, **idle observers** are large hollow circles (colour = `hard_label` by default). **colour observers by cluster_of** recolors observers (and the count table) by `cluster_of`; a dark cross marks observers whose `cluster_of` differs from `hard_label`. **show cutoff** (two feature axes only) draws each active observer's final cutoff as an ellipse in data coordinates. Clicking an observer draws that ellipse darker and thicker, even when **show cutoff** is off. Hover an observer for a tooltip; click to pin details in the sidebar (`observer_index`, active/idle, `hard_label`, `cluster_of`, final cutoff, complementarity `r`/`w`, faded `observations`, `obs/age`, raw and normalized L_ω — no coordinates). Stream points are not interactive. Drag to pan, mouse wheel to zoom, Shift+drag to brush-zoom; **Reset view** restores the full bounds. Escape clears the selection (or cancels an in-progress brush). A table under the player lists active/idle observer counts per label at the current slider time. By default it shows the last `--window` points so concept drift stays visible; tick **show all points** to accumulate. Higher-dimensional data uses features `--viz-x` and `--viz-y` (defaults 0 and 1).
 
-Observer fields: **`hard_label`** is the argmax of historical cluster mass \(L_\omega\) (default colour); **`cluster_of`** is the current DFS-component semantic label after the last fit (may be missing for idle / unassigned observers). **cutoff** is the final radius \(\zeta\cdot\mathrm{graph\_cutoff}+(1-\zeta)\cdot\mathrm{global}\) used for DFS edges (`None` if idle). **compl r** is \(\min_j d/\mathrm{cutoff}_x\) (argument of `tanh`); **compl w** is the complementarity weight \(w(o)\). **observations** is the faded fit count from the tree; **obs/age** is that count over faded theoretical age (replacement ratio). **Lω** / **Lω̂** are the raw and normalized cluster-observation history.
+Observer fields: **`hard_label`** is the argmax of historical cluster mass \(L_\omega\) (default colour); **`cluster_of`** is the current DFS-component semantic label after the last fit (may be missing for idle / unassigned observers). **cutoff** is the final radius \(\zeta\cdot\mathrm{graph\_cutoff}+(1-\zeta)\cdot\mathrm{median}\) of the χ-neighbor graph cutoffs used for DFS edges (`None` if idle). **compl r** is the aggregation (`--ratio-agg`, default geometric mean) of \(d/\mathrm{cutoff}_x\) over density neighbors (argument of `tanh`); **compl w** is the complementarity weight \(w(o)\). **observations** is the faded fit count from the tree; **obs/age** is that count over faded theoretical age (replacement ratio). **Lω** / **Lω̂** are the raw and normalized cluster-observation history.
 
 ```bash
 cargo run --release -- \
@@ -195,7 +196,7 @@ Then open `out/example/concept_drift/index.html` or `concept_drift_scatter.html`
 
 `--search grid`, `--search random`, or `--search tpe` over `--file` (one ARFF) or `--glob` (a folder/family). No SVGs and no `--write-predictions`. Ranking uses `--metric ari|nmi|purity` (default `ari`); with `--glob` that is the **mean** across files (`std` and `n_files` in the CSV).
 
-Without `--search`, `--k` / `--x` / `--t` / `--chi` / `--zeta` / `--rho` / `--target-sampling-rate` / `--neutral-ratio` / `--max-weight` must be a single value. Lists or ranges require `--search`. `--e`, `--no-weighted-sampling` / `--weighted-observe`, and `--no-importance-weighted` are global meta switches (not searched). Prefer **relative** `--chi` in `(0, 1]` when searching so χ scales with `k`.
+Without `--search`, `--k` / `--x` / `--t` / `--chi` / `--zeta` / `--rho` / `--target-sampling-rate` / `--neutral-ratio` / `--max-weight` must be a single value. Lists or ranges require `--search`. `--e`, `--ratio-agg`, `--no-weighted-sampling` / `--weighted-observe`, and `--no-importance-weighted` are global meta switches (not searched). Prefer **relative** `--chi` in `(0, 1]` when searching so χ scales with `k`.
 
 | Spec | Example | Grid | Random | TPE |
 |------|---------|------|--------|-----|
@@ -205,7 +206,7 @@ Without `--search`, `--k` / `--x` / `--t` / `--chi` / `--zeta` / `--rho` / `--ta
 
 `tpe` uses multivariate Tree-structured Parzen Estimators ([`optimizer`](https://crates.io/crates/optimizer)) and **maximizes** `--metric`. After suggesting `k`, `x` is capped to `≤ k`. Invalid combos are skipped (grid), redrawn (random, up to 100 attempts per trial), or failed-and-retried without counting toward the budget (TPE). `--seed` is the model RNG; `--search-seed` (default `0`) seeds random draws / the TPE sampler. `--n-trials` is required for `random` and `tpe`, forbidden for `grid`.
 
-Output under the usual report root (`search.html`, `search.csv`, `search_detail.csv`, `search.md`). Search does not write `index.html`, so a later evaluation in the same folder does not replace the search page. `search.csv` is one row per trial (best first); `search_detail.csv` is one row per trial × dataset. Both include `target_sampling_rate`, `neutral_ratio`, and `max_weight`; Markdown/HTML show the rate as `rate`. Evaluation summaries (`summary.csv` / `summary.md` / `index.html`) record the same hyperparameters plus `batch_mode`, `e`, `weighted_sampling`, `weighted_observe`, and `reverse_warmup`. `--batch-mode` / `--chunk-size` / `--e` / `--reverse-warmup` apply to search as well as a single evaluation.
+Output under the usual report root (`search.html`, `search.csv`, `search_detail.csv`, `search.md`). Search does not write `index.html`, so a later evaluation in the same folder does not replace the search page. `search.csv` is one row per trial (best first); `search_detail.csv` is one row per trial × dataset. Both include `target_sampling_rate`, `neutral_ratio`, and `max_weight`; Markdown/HTML show the rate as `rate`. Evaluation summaries (`summary.csv` / `summary.md` / `index.html`) record the same hyperparameters plus `batch_mode`, `e`, `weighted_sampling`, `weighted_observe`, `ratio_agg`, and `reverse_warmup`. `--batch-mode` / `--chunk-size` / `--e` / `--ratio-agg` / `--reverse-warmup` apply to search as well as a single evaluation.
 
 Grid:
 

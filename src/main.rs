@@ -6,11 +6,12 @@ mod scatter;
 mod tpe_search;
 
 use anyhow::{bail, Context, Result};
-use clap::Parser;
+use clap::{Parser, ValueEnum};
 use rand::SeedableRng;
 use rand_chacha::ChaCha8Rng;
 use sdostream_clust::{
-    ObserverScatterPoint, SdoStreamClust, SdoStreamClustConfig, StreamBatchMode, UNASSIGNED_LABEL,
+    ComplementarityRatioAgg, ObserverScatterPoint, SdoStreamClust, SdoStreamClustConfig,
+    StreamBatchMode, UNASSIGNED_LABEL,
 };
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -30,6 +31,38 @@ use report::{
 use scatter::write_scatter_html;
 
 const DEFAULT_FILE: &str = "synthetic/sequential_clean/sequentialdata_clean_1.arff";
+
+/// Aggregation of neighbor ratios `d / cutoff_x` into complementarity `r`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+enum RatioAgg {
+    Max,
+    Min,
+    Mean,
+    Median,
+    GeometricMean,
+}
+
+impl RatioAgg {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Max => "max",
+            Self::Min => "min",
+            Self::Mean => "mean",
+            Self::Median => "median",
+            Self::GeometricMean => "geometric-mean",
+        }
+    }
+
+    fn to_lib(self) -> ComplementarityRatioAgg {
+        match self {
+            Self::Max => ComplementarityRatioAgg::Max,
+            Self::Min => ComplementarityRatioAgg::Min,
+            Self::Mean => ComplementarityRatioAgg::Mean,
+            Self::Median => ComplementarityRatioAgg::Median,
+            Self::GeometricMean => ComplementarityRatioAgg::GeometricMean,
+        }
+    }
+}
 
 #[derive(Parser, Debug)]
 #[command(
@@ -137,6 +170,9 @@ struct Args {
         default_value_t = false
     )]
     no_importance_weighted: bool,
+    /// How neighbor ratios `d / cutoff_x` are reduced to complementarity `r`.
+    #[arg(long, value_enum, default_value = "geometric-mean")]
+    ratio_agg: RatioAgg,
     /// Reverse-stream warmup on the same model, then forward eval.
     /// Metrics / SVGs / predictions use the forward pass only; scatter keeps both
     /// (warmup hidden by default, toggle in the player).
@@ -301,7 +337,8 @@ fn eval_file_with_preds(
     let (weighted_sampling, weighted_observe) = args.ipw_flags();
     config = config
         .with_importance_weighted_sampling(weighted_sampling)
-        .with_importance_weighted_observe(weighted_observe);
+        .with_importance_weighted_observe(weighted_observe)
+        .with_complementarity_ratio_agg(args.ratio_agg.to_lib());
     if let Some(mode) = batch_mode(args)? {
         config = config.with_batch_mode(mode);
     }
@@ -683,6 +720,7 @@ fn run_search(args: &Args, files: &[PathBuf], report_root: &Path) -> Result<()> 
             e: args.e,
             weighted_sampling,
             weighted_observe,
+            ratio_agg: args.ratio_agg.as_str().to_string(),
             reverse_warmup: args.reverse_warmup,
             data_dir: args.data_dir.display().to_string(),
             out_dir: args.out_dir.display().to_string(),
@@ -774,6 +812,7 @@ fn main() -> Result<()> {
         args.e,
         weighted_sampling,
         weighted_observe,
+        args.ratio_agg.as_str(),
         args.reverse_warmup,
     )?;
     eprintln!(
