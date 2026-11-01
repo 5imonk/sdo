@@ -1,4 +1,4 @@
-use sdostream::{CutoffConfig, SdoStreamConfig};
+use sdostream::{ComplementarityRatioAgg, CutoffConfig, SdoStreamConfig};
 
 use crate::error::{Result, SdoStreamClustError};
 
@@ -10,14 +10,10 @@ pub struct SdoStreamClustConfig {
     pub stream: SdoStreamConfig,
     /// Graph-cutoff χ input: either a proportion in `(0, 1]` or an absolute rank `≥ 3`.
     pub chi: f64,
-    /// Mix weight in `[0, 1]`: `final = ζ · graph_cutoff + (1 − ζ) · global`.
+    /// Mix weight in `[0, 1]`: `final = ζ · graph_cutoff + (1 − ζ) · neighbor_median`.
     pub zeta: f64,
     /// Minimum DFS component size (`e ≥ 1`) for a component to count as a cluster.
     pub e: usize,
-    /// Extra radius factor `ε ≥ 0` for the **graph** nearest lists.
-    pub nearest_radius_safeguard: f64,
-    /// Extra active neighbors kept beyond `χ` for the graph lists.
-    pub nearest_chi_safeguard: usize,
 }
 
 impl SdoStreamClustConfig {
@@ -36,8 +32,6 @@ impl SdoStreamClustConfig {
             chi,
             zeta,
             e: 3,
-            nearest_radius_safeguard: 0.2,
-            nearest_chi_safeguard: 0,
         }
     }
 
@@ -70,20 +64,11 @@ impl SdoStreamClustConfig {
         self
     }
 
-    pub fn with_nearest_safeguard(mut self, epsilon: f64, extra_chi: usize) -> Self {
-        self.nearest_radius_safeguard = epsilon;
-        self.nearest_chi_safeguard = extra_chi;
-        self
-    }
-
-    /// Shared nearest-list config: density ranks from stream + graph `χ` / safeguards.
+    /// Shared cutoff config: density rank `x` from stream + graph `χ`.
     pub fn cutoff_config(&self) -> CutoffConfig {
         CutoffConfig {
             x: self.stream.x(),
-            x_safeguard: self.stream.density_rank_safeguard,
             chi: Some(self.effective_chi()),
-            chi_safeguard: self.nearest_chi_safeguard,
-            radius_safeguard: self.nearest_radius_safeguard,
         }
     }
 
@@ -128,6 +113,11 @@ impl SdoStreamClustConfig {
         self
     }
 
+    pub fn with_complementarity_ratio_agg(mut self, agg: ComplementarityRatioAgg) -> Self {
+        self.stream = self.stream.with_complementarity_ratio_agg(agg);
+        self
+    }
+
     pub fn importance_weighted_sampling(&self) -> bool {
         self.stream.importance_weighted_sampling
     }
@@ -164,11 +154,6 @@ impl SdoStreamClustConfig {
         }
         if self.e == 0 {
             return Err(SdoStreamClustError::InvalidE { e: self.e });
-        }
-        if !self.nearest_radius_safeguard.is_finite() || self.nearest_radius_safeguard < 0.0 {
-            return Err(SdoStreamClustError::InvalidNearestRadiusSafeguard {
-                epsilon: self.nearest_radius_safeguard,
-            });
         }
         Ok(())
     }

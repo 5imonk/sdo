@@ -1,5 +1,5 @@
 use approx::assert_abs_diff_eq;
-use sdostream::{InitialCounts, InitialModelSpec, InitialPoints, ObserverIndex};
+use sdostream::{median_f64, InitialCounts, InitialModelSpec, InitialPoints, ObserverIndex};
 
 use sdostream_clust::{SdoStreamClust, SdoStreamClustConfig};
 
@@ -34,9 +34,6 @@ fn rejects_invalid_chi_zeta() {
     assert!(bad_chi_frac.validate().is_err());
     let bad_zeta = SdoStreamClustConfig::new(5, 3, 0.4, 0, 10.0, 1, 3.0, 1.5);
     assert!(bad_zeta.validate().is_err());
-    let bad_eps =
-        SdoStreamClustConfig::new(5, 3, 0.4, 0, 10.0, 1, 3.0, 0.5).with_nearest_safeguard(-0.1, 0);
-    assert!(bad_eps.validate().is_err());
     let bad_e = SdoStreamClustConfig::new(5, 3, 0.4, 0, 10.0, 1, 3.0, 0.5).with_e(0);
     assert!(bad_e.validate().is_err());
 }
@@ -66,28 +63,20 @@ fn final_cutoff_matches_zeta_mix() {
     assert!(!actives.is_empty());
     let obs = actives[0];
     let graph = clust.graph_cutoff(obs).expect("active graph");
-    let global = clust.global_cutoff();
-    let final_c = clust.final_cutoff(obs).expect("active final");
-    let expected = 0.6 * graph + 0.4 * global;
-    assert_abs_diff_eq!(final_c, expected, epsilon = 1e-12);
-}
-
-#[test]
-fn global_is_median_of_active_graph_cutoffs() {
-    let mut clust = SdoStreamClust::new(config()).unwrap();
-    let actives = active_sorted(&mut clust);
-    let mut graphs: Vec<f64> = actives
+    let chi = clust.model().chi();
+    let neighbors = clust
+        .model()
+        .stream()
+        .knn_active_from_observer(obs, chi, false)
+        .unwrap_or_default();
+    let mut neighbor_cutoffs: Vec<f64> = neighbors
         .iter()
-        .map(|&obs| clust.graph_cutoff(obs).expect("active"))
+        .filter_map(|&(n, _)| clust.graph_cutoff(n))
         .collect();
-    graphs.sort_by(|a, b| a.partial_cmp(b).unwrap());
-    let n = graphs.len();
-    let expected = if n % 2 == 1 {
-        graphs[n / 2]
-    } else {
-        (graphs[n / 2 - 1] + graphs[n / 2]) / 2.0
-    };
-    assert_abs_diff_eq!(clust.global_cutoff(), expected, epsilon = 1e-12);
+    let neighbor_med = median_f64(&mut neighbor_cutoffs);
+    let final_c = clust.final_cutoff(obs).expect("active final");
+    let expected = 0.6 * graph + 0.4 * neighbor_med;
+    assert_abs_diff_eq!(final_c, expected, epsilon = 1e-12);
 }
 
 #[test]
@@ -105,8 +94,8 @@ fn idle_observer_has_no_graph_cutoff() {
     assert!(clust.graph_cutoff(idle).is_none());
     assert!(clust.final_cutoff(idle).is_none());
     assert!(clust.cluster_of(idle).is_none());
-    // Idle still has a model-density scale from nearest (active + idle).
-    clust.model_mut().refresh_density_neighbors(t0);
+    // Idle still has a model-density scale from live neighbors.
+    clust.model_mut().refresh_density(t0);
     assert!(clust.model().model_density(idle).is_some());
 }
 

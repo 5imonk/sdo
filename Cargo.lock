@@ -292,7 +292,7 @@ checksum = "f8ca58f447f06ed17d5fc4043ce1b10dd205e060fb3ce5b979b8ed8e59ff3f79"
 [[package]]
 name = "mtree"
 version = "0.1.0"
-source = "git+https://github.com/5imonk/mtree?branch=main#1d0c73e178b3746426c2528401c66f85a0f7f2a2"
+source = "git+https://github.com/5imonk/mtree?branch=main#9d71d05bfde133bf7a08bf201696b396cd321c72"
 dependencies = [
  "num-traits",
  "rayon",

@@ -2,7 +2,7 @@ use rand_chacha::ChaCha8Rng;
 use sdostream::{
     batch_age, complementarity_ratio_and_weight, observer_complementarity_weight,
     point_complementarity_weight, point_complementarity_weights, ComplementarityParams,
-    ObserverIndex, SdoStreamModel, NEUTRAL_WEIGHT,
+    ComplementarityRatioAgg, ObserverIndex, SdoStreamModel, NEUTRAL_WEIGHT,
 };
 
 use crate::config::SdoStreamClustConfig;
@@ -24,11 +24,11 @@ pub struct ObserverScatterPoint {
     pub cluster_of: Option<i64>,
     /// Stable observer identity (monotonic, never reused).
     pub observer_index: ObserverIndex,
-    /// Complementarity ratio `r = max_j d / cutoff_x` (argument of `tanh`); `None` if cold.
+    /// Complementarity ratio `r = agg_j(d / cutoff_x)` (argument of `tanh`); `None` if cold.
     pub complementarity_ratio: Option<f64>,
     /// Complementarity weight `w(o)` from current density neighbors.
     pub complementarity_weight: f64,
-    /// DFS radius `ζ · graph_cutoff + (1 − ζ) · global` for an active observer.
+    /// DFS radius `ζ · graph_cutoff + (1 − ζ) · median(χ neighbor graph_cutoffs)`.
     pub final_cutoff: Option<f64>,
     /// Faded fit observation count at snapshot time.
     pub observations: f64,
@@ -54,12 +54,12 @@ impl SdoStreamClustModel {
     pub fn from_initial(config: &SdoStreamClustConfig, rng: &mut ChaCha8Rng) -> Result<Self> {
         config.validate()?;
         let mut stream = SdoStreamModel::from_initial(&config.stream, rng)?;
-        // Always enable the shared nearest cache with graph χ (even without IPW).
+        // Always enable the shared cutoff cache with graph χ (even without IPW).
         stream.set_cutoff_config(config.cutoff_config());
         let chi = config.effective_chi();
         Ok(Self {
             stream,
-            graph: ClusterGraph::new(config.zeta, config.e, config.nearest_radius_safeguard),
+            graph: ClusterGraph::new(config.zeta, config.e, chi),
             labels: ClusterLabelState::new(),
             chi,
             zeta: config.zeta,
@@ -108,8 +108,8 @@ impl SdoStreamClustModel {
         );
     }
 
-    /// Repair density-neighbor lists on the stream model (AllLive).
-    pub fn refresh_density_neighbors(&mut self, _now: f64) {
+    /// Ensure density cutoffs are cached on the stream model.
+    pub fn refresh_density(&mut self, _now: f64) {
         self.stream.refresh_density();
     }
 
@@ -118,12 +118,7 @@ impl SdoStreamClustModel {
         self.graph.graph_cutoff(&mut self.stream, obs, now)
     }
 
-    /// Lagged global cutoff (median of graph cutoffs from the last cluster refresh).
-    pub fn global_cutoff(&mut self, now: f64) -> f64 {
-        self.graph.global_cutoff(&mut self.stream, now)
-    }
-
-    /// Weighted cutoff: `ζ · graph_cutoff + (1 − ζ) · global`.
+    /// Weighted cutoff: `ζ · graph_cutoff + (1 − ζ) · median(χ neighbor graph_cutoffs)`.
     pub fn final_cutoff(&mut self, obs: ObserverIndex, now: f64) -> Option<f64> {
         self.graph.final_cutoff(&mut self.stream, obs, now)
     }
@@ -157,10 +152,11 @@ impl SdoStreamClustModel {
         now: f64,
         neutral_ratio: f64,
         max_weight: f64,
+        agg: ComplementarityRatioAgg,
     ) -> Vec<ObserverScatterPoint> {
         use crate::batch::UNASSIGNED_LABEL;
         let x_nn = self.stream.x();
-        let params = ComplementarityParams::new(neutral_ratio, max_weight);
+        let params = ComplementarityParams::new(neutral_ratio, max_weight, agg);
         let mut out = Vec::new();
         for obs in self.stream.observer_indices() {
             let Some(coords) = self.stream.coords(obs) else {
@@ -178,7 +174,7 @@ impl SdoStreamClustModel {
             let hard_label = self.labels.hard_label(obs).unwrap_or(UNASSIGNED_LABEL);
             let cluster_of = self.labels.cluster_of(obs);
             let (complementarity_ratio, complementarity_weight) =
-                match self.stream.density_nearest(obs, x_nn) {
+                match self.stream.knn_from_observer(obs, x_nn, false) {
                     Some(neighbors) => complementarity_ratio_and_weight(
                         &neighbors,
                         |other| self.stream.model_density(other),
@@ -224,8 +220,9 @@ impl SdoStreamClustModel {
         point: &[f64],
         neutral_ratio: f64,
         max_weight: f64,
+        agg: ComplementarityRatioAgg,
     ) -> f64 {
-        point_complementarity_weight(&self.stream, point, neutral_ratio, max_weight)
+        point_complementarity_weight(&self.stream, point, neutral_ratio, max_weight, agg)
     }
 
     /// Sampling weights `w(p)` for a batch of points.
@@ -234,8 +231,9 @@ impl SdoStreamClustModel {
         points: &[&[f64]],
         neutral_ratio: f64,
         max_weight: f64,
+        agg: ComplementarityRatioAgg,
     ) -> Vec<f64> {
-        point_complementarity_weights(&self.stream, points, neutral_ratio, max_weight)
+        point_complementarity_weights(&self.stream, points, neutral_ratio, max_weight, agg)
     }
 
     /// Observe/hit weight `w(o)` via the stream density cache.
@@ -244,8 +242,9 @@ impl SdoStreamClustModel {
         obs: ObserverIndex,
         neutral_ratio: f64,
         max_weight: f64,
+        agg: ComplementarityRatioAgg,
     ) -> f64 {
-        observer_complementarity_weight(&self.stream, obs, neutral_ratio, max_weight)
+        observer_complementarity_weight(&self.stream, obs, neutral_ratio, max_weight, agg)
     }
 
     /// Model-density cutoff from the stream density cache.
@@ -253,7 +252,7 @@ impl SdoStreamClustModel {
         self.stream.model_density(obs)
     }
 
-    /// A-priori point label from repaired `nearest`.
+    /// A-priori point label from a fresh `nearest` list.
     pub fn prior_label_from_nearest(
         &self,
         nearest: &[(ObserverIndex, f64)],
@@ -264,7 +263,7 @@ impl SdoStreamClustModel {
             .label_from_nearest(nearest, |obs| self.stream.is_active(obs), x, skip)
     }
 
-    /// Label a point from repaired `nearest` (up to `x` actives); fallback kNN if short.
+    /// Label a point from fresh `nearest` (up to `x` actives); fallback kNN if short.
     pub fn label_from_nearest(
         &self,
         point: &[f64],
@@ -288,7 +287,8 @@ impl SdoStreamClustModel {
             self.labels
                 .label_from_nearest(nearest, |obs| self.stream.is_active(obs), x, skip)
         } else {
-            let fallback = self.stream.knn_active(point, x);
+            let seed = sdostream::seed_from_nearest(nearest, |obs| self.stream.has_observer(obs));
+            let fallback = self.stream.knn_active(point, x, seed);
             self.labels
                 .label_from_nearest(&fallback, |obs| self.stream.is_active(obs), x, skip)
         }
@@ -350,9 +350,19 @@ mod tests {
     fn point_near_blob_has_lower_complementarity_than_gap() {
         let mut model = two_blob();
         model.fit(0.0, &[]);
-        model.refresh_density_neighbors(0.0);
-        let near = model.point_complementarity_weights(&[&[0.05]], 1.0, 2.0)[0];
-        let gap = model.point_complementarity_weights(&[&[5.0]], 1.0, 2.0)[0];
+        model.refresh_density(0.0);
+        let near = model.point_complementarity_weights(
+            &[&[0.05]],
+            1.0,
+            2.0,
+            ComplementarityRatioAgg::GeometricMean,
+        )[0];
+        let gap = model.point_complementarity_weights(
+            &[&[5.0]],
+            1.0,
+            2.0,
+            ComplementarityRatioAgg::GeometricMean,
+        )[0];
         assert!(near < gap, "near={near} gap={gap}");
     }
 
@@ -368,13 +378,18 @@ mod tests {
         let mut rng = ChaCha8Rng::seed_from_u64(0);
         let mut model = SdoStreamClustModel::from_initial(&config, &mut rng).unwrap();
         model.fit(0.0, &[]);
-        model.refresh_density_neighbors(0.0);
+        model.refresh_density(0.0);
 
         let mut packed = None;
         let mut isolated = None;
         for obs in model.stream.observer_indices() {
             let x = model.stream.coords(obs).unwrap()[0];
-            let w = model.observer_complementarity_weight(obs, 1.0, 2.0);
+            let w = model.observer_complementarity_weight(
+                obs,
+                1.0,
+                2.0,
+                ComplementarityRatioAgg::GeometricMean,
+            );
             if x > 50.0 {
                 isolated = Some(w);
             } else if packed.is_none() {
@@ -390,20 +405,21 @@ mod tests {
     fn observer_scatter_snapshot_covers_k() {
         let mut model = two_blob();
         model.fit(0.0, &[]);
-        model.refresh_density_neighbors(0.0);
+        model.refresh_density(0.0);
         let k = model.stream.len();
-        let snap = model.observer_scatter_snapshot(0, None, 0.0, 0.0, 1.0, 2.0);
+        let snap = model.observer_scatter_snapshot(
+            0,
+            None,
+            0.0,
+            0.0,
+            1.0,
+            2.0,
+            ComplementarityRatioAgg::GeometricMean,
+        );
         assert_eq!(snap.len(), k);
         assert!(snap
             .iter()
             .all(|p| p.complementarity_weight.is_finite() && p.complementarity_weight > 0.0));
-    }
-
-    #[test]
-    fn cold_point_weights_are_neutral_without_cutoffs() {
-        let model = two_blob();
-        let w = model.point_complementarity_weights(&[&[0.0]], 1.0, 2.0);
-        assert!((w[0] - NEUTRAL_WEIGHT).abs() < 1e-12);
     }
 
     #[test]
@@ -418,20 +434,22 @@ mod tests {
         let mut rng = ChaCha8Rng::seed_from_u64(0);
         let mut model = SdoStreamClustModel::from_initial(&config, &mut rng).unwrap();
         model.fit(0.0, &[]);
-        model.refresh_density_neighbors(0.0);
+        model.refresh_density(0.0);
 
         let p0 = [5.0];
         let p1 = [5.05];
-        let w1_before = model.point_complementarity_weight(&p1, 1.0, 2.0);
+        let w1_before =
+            model.point_complementarity_weight(&p1, 1.0, 2.0, ComplementarityRatioAgg::GeometricMean);
 
         let worst = model.stream.worst_index(0.0).expect("live observers");
         model
             .stream
             .replace(worst, p0.to_vec(), 0.0)
             .expect("replace gap point");
-        model.refresh_density_neighbors(0.0);
+        model.refresh_density(0.0);
 
-        let w1_after = model.point_complementarity_weight(&p1, 1.0, 2.0);
+        let w1_after =
+            model.point_complementarity_weight(&p1, 1.0, 2.0, ComplementarityRatioAgg::GeometricMean);
         assert!(
             w1_after < w1_before,
             "nearby gap should look less complementary after neighbor lands: before={w1_before} after={w1_after}"

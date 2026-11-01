@@ -11,7 +11,7 @@ Wiederholen: [`FLAMEGRAPH.md`](FLAMEGRAPH.md), Instant-Test
 ## Kurzfazit
 
 **Query (M-Tree kNN) dominiert.** Fit ist sekundär, Sort vernachlässigbar.
-Ein großer Teil von „Rest“ ist Repair (`update_nearest`). Parallel-Query zahlt spürbar
+Historisch lag ein großer Teil von „Rest“ bei Repair (`update_nearest`; inzwischen seeded Re-Query). Parallel-Query zahlt spürbar
 Lock-Contention im M-Tree.
 
 ---

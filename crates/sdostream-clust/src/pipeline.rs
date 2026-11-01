@@ -25,7 +25,7 @@ fn row_sampled_observers(
     out
 }
 
-/// Score and cluster label per row from repaired `nearest`.
+/// Score and cluster label per row from fresh `nearest`.
 fn predict(
     model: &SdoStreamClustModel,
     points: &[&[f64]],
@@ -54,7 +54,7 @@ fn predict(
         .collect()
 }
 
-/// One batch: stream core (query/sample/repair/observe) → cluster fit → predict → age.
+/// One batch: stream core (query/sample/requery/observe) → cluster fit → predict → age.
 pub fn process(
     model: &mut SdoStreamClustModel,
     config: &SdoStreamClustConfig,

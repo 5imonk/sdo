@@ -226,8 +226,17 @@ impl SdoStreamClust {
         let y_for = |i: usize| i as f64;
         let neutral_ratio = self.config.stream.neutral_ratio;
         let max_weight = self.config.stream.max_weight;
+        let agg = self.config.stream.complementarity_ratio_agg;
         let snap = |model: &SdoStreamClustModel, i: usize, now: f64| {
-            model.observer_scatter_snapshot(x_idx, y_idx, y_for(i), now, neutral_ratio, max_weight)
+            model.observer_scatter_snapshot(
+                x_idx,
+                y_idx,
+                y_for(i),
+                now,
+                neutral_ratio,
+                max_weight,
+                agg,
+            )
         };
 
         let outcomes = match self.config.stream.batch_mode {
@@ -348,10 +357,6 @@ impl SdoStreamClust {
     pub fn graph_cutoff(&mut self, obs: ObserverIndex) -> Option<f64> {
         self.model
             .graph_cutoff(obs, self.session.last_batch_end_time)
-    }
-
-    pub fn global_cutoff(&mut self) -> f64 {
-        self.model.global_cutoff(self.session.last_batch_end_time)
     }
 
     pub fn final_cutoff(&mut self, obs: ObserverIndex) -> Option<f64> {

@@ -58,53 +58,6 @@
     {
       "type": "lldb",
       "request": "launch",
-      "name": "Debug eval: concept_drift + cutoff_debug",
-      "cargo": {
-        "args": [
-          "build",
-          "--bin=sdostream-clust-eval",
-          "--features=cutoff_debug",
-          "--manifest-path=${workspaceFolder}/../sdo-eval/Cargo.toml"
-        ],
-        "filter": {
-          "name": "sdostream-clust-eval",
-          "kind": "bin"
-        }
-      },
-      "args": [
-        "--data-dir",
-        "../data",
-        "--out-dir",
-        "out",
-        "--file",
-        "example/concept_drift.arff",
-        "--k",
-        "286",
-        "--x",
-        "4",
-        "--t",
-        "1531.386728450463",
-        "--chi",
-        "0.032195409449263156",
-        "--zeta",
-        "1",
-        "--rho",
-        "0.24215221760197903",
-        "--target-sampling-rate",
-        "0.3482008765665494",
-        "--neutral-ratio",
-        "1.4855594311770326",
-        "--max-weight",
-        "3.642358699512825"
-      ],
-      "cwd": "${workspaceFolder}/../sdo-eval",
-      "sourceLanguages": [
-        "rust"
-      ]
-    },
-    {
-      "type": "lldb",
-      "request": "launch",
       "name": "Debug eval: glob family (sequential_clean)",
       "cargo": {
         "args": [
@@ -219,59 +172,6 @@
       "request": "attach",
       "name": "Attach: sdostream-clust-eval",
       "pid": "${command:pickProcess}",
-      "sourceLanguages": [
-        "rust"
-      ]
-    },
-    {
-      "type": "lldb",
-      "request": "launch",
-      "name": "Debug: cutoff_debug (sdostream unit)",
-      "cargo": {
-        "args": [
-          "test",
-          "--no-run",
-          "--package=sdostream",
-          "--lib",
-          "--features=cutoff_debug"
-        ],
-        "filter": {
-          "name": "sdostream",
-          "kind": "lib"
-        }
-      },
-      "args": [
-        "cutoff_debug::",
-        "--nocapture",
-        "--test-threads=1"
-      ],
-      "cwd": "${workspaceFolder}",
-      "sourceLanguages": [
-        "rust"
-      ]
-    },
-    {
-      "type": "lldb",
-      "request": "launch",
-      "name": "Debug: cutoff_debug (sdostream-clust cutoffs)",
-      "cargo": {
-        "args": [
-          "test",
-          "--no-run",
-          "--package=sdostream-clust",
-          "--test=cutoffs",
-          "--features=cutoff_debug"
-        ],
-        "filter": {
-          "name": "cutoffs",
-          "kind": "test"
-        }
-      },
-      "args": [
-        "--nocapture",
-        "--test-threads=1"
-      ],
-      "cwd": "${workspaceFolder}",
       "sourceLanguages": [
         "rust"
       ]

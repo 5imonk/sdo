@@ -7,8 +7,6 @@ description = "SDOstream-clust — streaming clustering cutoffs on Sparse Data O
 
 [features]
 default = []
-## Forwarded: brute-force oracle + breakpoint hooks for CutoffCache repair.
-cutoff_debug = ["sdostream/cutoff_debug"]
 
 [dependencies]
 sdo = { path = "../sdo" }

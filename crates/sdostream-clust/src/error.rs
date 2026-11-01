@@ -12,6 +12,4 @@ pub enum SdoStreamClustError {
     InvalidZeta { zeta: f64 },
     #[error("e must be a positive integer, got {e}")]
     InvalidE { e: usize },
-    #[error("nearest radius safeguard must be finite and ≥ 0, got {epsilon}")]
-    InvalidNearestRadiusSafeguard { epsilon: f64 },
 }

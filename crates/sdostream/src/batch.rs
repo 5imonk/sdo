@@ -21,7 +21,7 @@ pub struct StepOutcome {
     pub sampled: bool,
 }
 
-/// Phase 4 input: repaired neighbors plus row time.
+/// Phase 4 input: fresh neighbors plus row time.
 #[derive(Debug, Clone)]
 pub struct RowFit {
     pub time: f64,

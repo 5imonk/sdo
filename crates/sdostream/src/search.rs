@@ -1,22 +1,37 @@
-use mtree::distance::EuclideanDistance;
 use rayon::prelude::*;
-use sdo::{ObserverIndex, SdoError};
+use sdo::ObserverIndex;
 
-use crate::model::SdoStreamModel;
+use crate::model::{seed_from_nearest, SdoStreamModel};
 
-pub use sdo::search::{active_fraction, median_active_count, oversampling_x};
+pub use sdo::search::{active_fraction, median_active_count};
 
 /// Phase 1: kNN with `x` neighbors into `nearest`.
+///
+/// Optional `seed` speeds repeated queries for the same needle after model changes.
 pub fn query_point(
     model: &SdoStreamModel,
     point: &[f64],
     fit_only: bool,
+    seed: Option<ObserverIndex>,
 ) -> Vec<(ObserverIndex, f64)> {
+    // Request `x` neighbors (oversampling unused while filtered active kNN is primary).
+    let x = model.x();
     if fit_only {
-        model.knn(point, oversampling_x(&model.core))
+        model.knn(point, x, seed)
     } else {
-        model.knn_active(point, oversampling_x(&model.core))
+        model.knn_active(point, x, seed)
     }
+}
+
+/// Re-query one point using the previous nearest list as seed hint.
+pub fn requery_point(
+    model: &SdoStreamModel,
+    point: &[f64],
+    fit_only: bool,
+    previous: &[(ObserverIndex, f64)],
+) -> Vec<(ObserverIndex, f64)> {
+    let seed = seed_from_nearest(previous, |obs| model.has_observer(obs));
+    query_point(model, point, fit_only, seed)
 }
 
 /// Up to `count` active observers from `nearest`, preserving distance order.
@@ -40,36 +55,6 @@ fn max(nearest: &[(ObserverIndex, f64)]) -> Option<f64> {
         .max_by(|a, b| a.partial_cmp(b).unwrap())
 }
 
-/// Nearest order: smaller distance first; on tie prefer older observer (smaller index).
-fn nearest_cmp(a: &(ObserverIndex, f64), b: &(ObserverIndex, f64)) -> std::cmp::Ordering {
-    a.1.partial_cmp(&b.1)
-        .unwrap_or(std::cmp::Ordering::Equal)
-        .then_with(|| a.0.cmp(&b.0))
-}
-
-// Incorporate batch new observers into the nearest list.
-fn insert(
-    nearest: &mut Vec<(ObserverIndex, f64)>,
-    model: &SdoStreamModel,
-    point: &[f64],
-    farthest_neighbor: (ObserverIndex, f64),
-    batch_new: &[ObserverIndex],
-) {
-    for &obs in batch_new {
-        if !model.has_observer(obs) {
-            continue;
-        }
-        let coords = model.core.coords(obs).expect("observer coords");
-        let d_new = EuclideanDistance::distance_slice(&coords, point);
-        let candidate = (obs, d_new);
-        let insert_new = nearest_cmp(&candidate, &farthest_neighbor) == std::cmp::Ordering::Less;
-        if insert_new {
-            nearest.push(candidate);
-        }
-    }
-    nearest.sort_by(nearest_cmp);
-}
-
 fn count_active(nearest: &[(ObserverIndex, f64)], model: &SdoStreamModel, need: usize) -> usize {
     nearest
         .iter()
@@ -78,32 +63,14 @@ fn count_active(nearest: &[(ObserverIndex, f64)], model: &SdoStreamModel, need: 
         .count()
 }
 
-/// Repair `nearest` after batch sample/replace: insert closer batch-new first, then drop stale.
-pub fn repair(
-    nearest: &mut Vec<(ObserverIndex, f64)>,
-    model: &SdoStreamModel,
-    point: &[f64],
-    batch_new: &[ObserverIndex],
-) {
-    // Sorted ascending: last entry is farthest. Empty → accept all inserts.
-    let far = nearest
-        .last()
-        .copied()
-        .unwrap_or((ObserverIndex::MAX, f64::INFINITY));
-    // 1) Try each newly sampled observer against the pre-repair farthest (distance + index tie-break).
-    insert(nearest, model, point, far, batch_new);
-    // 2) Only after all inserts: remove observers that were replaced this batch.
-    nearest.retain(|&(obs, _)| model.has_observer(obs));
-}
-
-/// Score from active neighbors in order (typically `nearest_active_x`): distance at index `m-1`.
+/// Score from active neighbors in order: distance at index `m-1`.
 fn score_internal(
     active: &[(ObserverIndex, f64)],
     model: &SdoStreamModel,
-) -> Result<f64, SdoError> {
+) -> Result<f64, sdo::SdoError> {
     let m = median_active_count(model.x());
     if active.len() < m {
-        return Err(SdoError::InsufficientActiveNeighbors {
+        return Err(sdo::SdoError::InsufficientActiveNeighbors {
             needed: m,
             found: active.len(),
         });
@@ -111,8 +78,7 @@ fn score_internal(
     Ok(active[m - 1].1)
 }
 
-/// Score with active `nearest(m)` when `>= m` actives; else farthest distance in `nearest`
-/// (active or idle).
+/// Score with active `nearest(m)` when `>= m` actives; else farthest distance in `nearest`.
 fn score_or_fallback(nearest: &[(ObserverIndex, f64)], model: &SdoStreamModel, x: usize) -> f64 {
     let m = median_active_count(x);
     let active = active(nearest, model, m);
@@ -123,23 +89,28 @@ fn score_or_fallback(nearest: &[(ObserverIndex, f64)], model: &SdoStreamModel, x
     max(nearest).unwrap_or(0.0)
 }
 
-fn query_and_score_internal(model: &SdoStreamModel, point: &[f64]) -> Option<f64> {
+fn query_and_score_internal(
+    model: &SdoStreamModel,
+    point: &[f64],
+    seed: Option<ObserverIndex>,
+) -> Option<f64> {
     let m = median_active_count(model.x());
-    let active = model.knn_active(point, m);
+    let active = model.knn_active(point, m, seed);
     if active.len() < m {
         return None;
     }
     Some(score_internal(&active, model).expect("m active distances"))
 }
 
-/// Phase 5: score from repaired `nearest` when it already has `m` actives; else filtered requery.
+/// Phase 5: score from fresh `nearest` when it has `m` actives; else seeded active requery.
 pub fn score(nearest: &[(ObserverIndex, f64)], model: &SdoStreamModel, point: &[f64]) -> f64 {
     let x = model.x();
     let m = median_active_count(x);
     let c = count_active(nearest, model, m);
+    let seed = seed_from_nearest(nearest, |obs| model.has_observer(obs));
 
     let refreshed = if c < m {
-        model.knn_active(point, m)
+        model.knn_active(point, m, seed)
     } else {
         Vec::new()
     };
@@ -150,17 +121,25 @@ pub fn score(nearest: &[(ObserverIndex, f64)], model: &SdoStreamModel, point: &[
         return score_internal(&active, model).expect("m active distances");
     }
 
-    query_and_score(model, point)
+    query_and_score_seeded(model, point, seed)
 }
 
 /// Score one point via filtered live kNN for `m` active neighbors.
 pub fn query_and_score(model: &SdoStreamModel, point: &[f64]) -> f64 {
-    if let Some(score) = query_and_score_internal(model, point) {
+    query_and_score_seeded(model, point, None)
+}
+
+fn query_and_score_seeded(
+    model: &SdoStreamModel,
+    point: &[f64],
+    seed: Option<ObserverIndex>,
+) -> f64 {
+    if let Some(score) = query_and_score_internal(model, point, seed) {
         return score;
     }
     // Rare: fewer than m actives in the tree — fall back to live neighbors.
     log::warn!("fewer than m actives in the tree, falling back to live neighbors");
-    let fresh = model.knn(point, oversampling_x(&model.core));
+    let fresh = model.knn(point, model.x(), seed);
     score_or_fallback(&fresh, model, model.x())
 }
 
@@ -192,35 +171,20 @@ mod tests {
     use rand_chacha::ChaCha8Rng;
 
     #[test]
-    fn nearest_cmp_prefers_older_on_equal_distance() {
-        let older = (1usize, 1.0);
-        let younger = (5usize, 1.0);
-        assert_eq!(nearest_cmp(&older, &younger), std::cmp::Ordering::Less);
-        let mut nearest = vec![older, younger];
-        nearest.sort_by(nearest_cmp);
-        assert_eq!(nearest.last().copied(), Some(younger));
-    }
-
-    #[test]
-    fn insert_uses_index_tiebreak_against_farthest() {
-        let mut nearest = vec![(10usize, 1.0), (20usize, 2.0)];
-        let far = *nearest.last().unwrap();
-        // Same distance as farthest (20), but older index → closer under tie-break → insert.
-        let candidate_older = (5usize, 2.0);
+    fn seed_from_nearest_skips_dead() {
+        let initial = InitialModelSpec {
+            points: InitialPoints::Given(vec![0.0, 1.0]),
+            t0: 0.0,
+            counts: InitialCounts::Given(vec![1.0, 1.0]),
+        };
+        let config = crate::SdoStreamConfig::new(2, 1, 0.0, 0, 10.0, 1).with_initial(initial);
+        let mut rng = ChaCha8Rng::seed_from_u64(0);
+        let model = SdoStreamModel::from_initial(&config, &mut rng).unwrap();
+        let live = model.observer_indices()[0];
+        let nearest = vec![(999, 0.1), (live, 0.2)];
         assert_eq!(
-            nearest_cmp(&candidate_older, &far),
-            std::cmp::Ordering::Less
-        );
-        nearest.push(candidate_older);
-        nearest.sort_by(nearest_cmp);
-        assert_eq!(nearest.last().map(|e| e.0), Some(20));
-
-        // Same distance as farthest, younger index → not closer → do not insert.
-        let far = *nearest.last().unwrap();
-        let candidate_younger = (30usize, 2.0);
-        assert_ne!(
-            nearest_cmp(&candidate_younger, &far),
-            std::cmp::Ordering::Less
+            seed_from_nearest(&nearest, |obs| model.has_observer(obs)),
+            Some(live)
         );
     }
 
@@ -243,7 +207,7 @@ mod tests {
         for point in [[0.25], [1.5], [3.5], [-1.0]] {
             let scored = query_and_score(&model, &point);
             let m = median_active_count(model.x());
-            let manual = model.knn_active(&point, m)[m - 1].1;
+            let manual = model.knn_active(&point, m, None)[m - 1].1;
             assert!(
                 (scored - manual).abs() < 1e-12,
                 "point={point:?}: score_point={scored} vs manual={manual}"

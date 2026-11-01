@@ -11,8 +11,8 @@ Messung: [`benches/PROFILE_FINDINGS.md`](benches/PROFILE_FINDINGS.md)
 Im `StreamBatchMode::Parallel`-Pfad sind bereits parallel (Rayon):
 
 - Phase 1: Query / kNN auf Modell-Snapshot (`query_chunk`)
-- Phase 3: Repair (`update_nearest`)
-- Phase 5: Predict (`score_point`)
+- Phase 3: Seeded Re-Query nach Replace (kein manuelles Nearest-Repair mehr)
+- Phase 5: Predict (`score`)
 
 Sequentiell (Modell-Mutation):
 
