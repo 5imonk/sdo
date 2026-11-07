@@ -10,11 +10,12 @@
 //! - Phase 6: `update_age` updates theoretical `age` for all observers.
 
 use std::collections::{HashMap, VecDeque};
-use std::time::{Duration, Instant};
 
 use rand_chacha::ChaCha8Rng;
 use rayon::prelude::*;
 use sdo::ObserverIndex;
+#[cfg(feature = "profile")]
+use sdo::{maybe_profile_scope, SectionGuard, ProfileReport, ProfileSection};
 
 use crate::complementarity::{
     observer_complementarity_weights, point_complementarity_weights_from_nearest,
@@ -23,48 +24,6 @@ use crate::config::SdoStreamConfig;
 use crate::model::SdoStreamModel;
 use crate::sampler::{batch_time, sample_mask};
 use crate::search::{query_point, requery_point, score};
-
-/// Wall-clock accumulators for parallel-learn phase attribution (profiling).
-#[derive(Debug, Default, Clone)]
-pub struct PhaseTimings {
-    pub query: Duration,
-    pub sort: Duration,
-    pub fit: Duration,
-    pub rest: Duration,
-}
-
-impl PhaseTimings {
-    pub fn total(&self) -> Duration {
-        self.query + self.sort + self.fit + self.rest
-    }
-}
-
-#[derive(Clone, Copy)]
-enum TimingBucket {
-    Query,
-    Sort,
-    Fit,
-    Rest,
-}
-
-fn timed<T>(
-    timings: &mut Option<&mut PhaseTimings>,
-    bucket: TimingBucket,
-    f: impl FnOnce() -> T,
-) -> T {
-    let start = timings.is_some().then(Instant::now);
-    let out = f();
-    if let (Some(t), Some(t0)) = (timings.as_deref_mut(), start) {
-        let dt = t0.elapsed();
-        match bucket {
-            TimingBucket::Query => t.query += dt,
-            TimingBucket::Sort => t.sort += dt,
-            TimingBucket::Fit => t.fit += dt,
-            TimingBucket::Rest => t.rest += dt,
-        }
-    }
-    out
-}
 
 /// Session state for batch timing and row index.
 #[derive(Debug, Clone, Copy)]
@@ -114,14 +73,26 @@ pub fn query(
     model: &SdoStreamModel,
     points: &[&[f64]],
     fit_only: bool,
-    timings: &mut Option<&mut PhaseTimings>,
+    #[cfg(feature = "profile")] report: &mut Option<&mut ProfileReport>,
 ) -> Vec<Vec<(ObserverIndex, f64)>> {
-    timed(timings, TimingBucket::Query, || {
+    let run = || {
         points
             .par_iter()
-            .map(|&point| query_point(model, point, fit_only, None))
+            .map(|&point| {
+                #[cfg(feature = "profile")]
+                let _guard = SectionGuard::new(ProfileSection::Query);
+                query_point(model, point, fit_only, None)
+            })
             .collect()
-    })
+    };
+    #[cfg(feature = "profile")]
+    {
+        maybe_profile_scope(ProfileSection::Query, report, run)
+    }
+    #[cfg(not(feature = "profile"))]
+    {
+        run()
+    }
 }
 
 /// Sample/replace mask: `true` if row should be sampled/replaced.
@@ -132,13 +103,21 @@ pub fn mask(
     last_batch_end_time: f64,
     weights: Option<&[f64]>,
     rng: &mut ChaCha8Rng,
-    timings: &mut Option<&mut PhaseTimings>,
+    #[cfg(feature = "profile")] report: &mut Option<&mut ProfileReport>,
 ) -> Vec<bool> {
     let n = timestamps.len();
-    timed(timings, TimingBucket::Rest, || {
+    #[cfg(feature = "profile")]
+    {
+        maybe_profile_scope(ProfileSection::Sample, report, || {
+            let dt = batch_time(last_batch_end_time, timestamps[n - 1]);
+            sample_mask(n, config.target_sampling_rate, dt, weights, rng)
+        })
+    }
+    #[cfg(not(feature = "profile"))]
+    {
         let dt = batch_time(last_batch_end_time, timestamps[n - 1]);
         sample_mask(n, config.target_sampling_rate, dt, weights, rng)
-    })
+    }
 }
 
 /// Up to `limit` live observers, worst-first (normalized by `obs_count/age`) at `now` (batch replace queue).
@@ -147,11 +126,17 @@ pub fn queue(
     model: &SdoStreamModel,
     chunk_end_time: f64,
     limit: usize,
-    timings: &mut Option<&mut PhaseTimings>,
+    #[cfg(feature = "profile")] report: &mut Option<&mut ProfileReport>,
 ) -> VecDeque<ObserverIndex> {
-    timed(timings, TimingBucket::Sort, || {
-        model.observers_worst_first(chunk_end_time, limit).into()
-    })
+    let run = || model.observers_worst_first(chunk_end_time, limit).into();
+    #[cfg(feature = "profile")]
+    {
+        maybe_profile_scope(ProfileSection::Sort, report, run)
+    }
+    #[cfg(not(feature = "profile"))]
+    {
+        run()
+    }
 }
 
 /// sample/replace each row with the next worst observer from `queue`.
@@ -200,18 +185,39 @@ pub fn sample(
     _fit_only: bool,
     last_batch_end_time: f64,
     rng: &mut ChaCha8Rng,
-    timings: &mut Option<&mut PhaseTimings>,
+    #[cfg(feature = "profile")] report: &mut Option<&mut ProfileReport>,
 ) -> (Vec<bool>, Vec<ObserverIndex>) {
     // Optional IPW: density → w(p) from nearest (same path for fit and predict).
     let weights: Option<Vec<f64>> = if config.importance_weighted_sampling {
-        model.refresh_density();
-        Some(point_complementarity_weights_from_nearest(
+        #[cfg(feature = "profile")]
+        {
+            maybe_profile_scope(ProfileSection::Density, report, || {
+                model.refresh_density();
+            });
+        }
+        #[cfg(not(feature = "profile"))]
+        {
+            model.refresh_density();
+        }
+        #[cfg(feature = "profile")]
+        let w = maybe_profile_scope(ProfileSection::Sample, report, || {
+            point_complementarity_weights_from_nearest(
+                model,
+                nearest,
+                config.neutral_ratio,
+                config.max_weight,
+                config.complementarity_ratio_agg,
+            )
+        });
+        #[cfg(not(feature = "profile"))]
+        let w = point_complementarity_weights_from_nearest(
             model,
             nearest,
             config.neutral_ratio,
             config.max_weight,
             config.complementarity_ratio_agg,
-        ))
+        );
+        Some(w)
     } else {
         None
     };
@@ -222,21 +228,44 @@ pub fn sample(
         last_batch_end_time,
         weights.as_deref(),
         rng,
-        timings,
+        #[cfg(feature = "profile")]
+        report,
     );
     let n_sample = sampled_flags.iter().filter(|&&b| b).count();
     let sampled = if n_sample == 0 {
         Vec::new()
     } else {
-        let mut worst_q = queue(model, timestamps[timestamps.len() - 1], n_sample, timings);
-        timed(timings, TimingBucket::Rest, || {
+        let mut worst_q = queue(
+            model,
+            timestamps[timestamps.len() - 1],
+            n_sample,
+            #[cfg(feature = "profile")]
+            report,
+        );
+        #[cfg(feature = "profile")]
+        {
+            maybe_profile_scope(ProfileSection::Sample, report, || {
+                sample_replace(model, points, timestamps, &mut sampled_flags, &mut worst_q)
+            })
+        }
+        #[cfg(not(feature = "profile"))]
+        {
             sample_replace(model, points, timestamps, &mut sampled_flags, &mut worst_q)
-        })
+        }
     };
 
     if !sampled.is_empty() {
         // Keep density cache coherent after live-set changes from replace.
-        model.refresh_density();
+        #[cfg(feature = "profile")]
+        {
+            maybe_profile_scope(ProfileSection::Density, report, || {
+                model.refresh_density();
+            });
+        }
+        #[cfg(not(feature = "profile"))]
+        {
+            model.refresh_density();
+        }
         // TODO: check whether w(p) for newly sampled points changed strongly after this
         // density refresh (and whether budget / selection should be revised). For now only
         // recompute all observer densities.
@@ -251,13 +280,29 @@ pub fn requery(
     model: &SdoStreamModel,
     points: &[&[f64]],
     fit_only: bool,
+    #[cfg(feature = "profile")] report: &mut Option<&mut ProfileReport>,
 ) {
-    nearest
-        .par_iter_mut()
-        .zip(points.par_iter())
-        .for_each(|(nearest_row, &point)| {
-            *nearest_row = requery_point(model, point, fit_only, nearest_row);
+    #[cfg(feature = "profile")]
+    {
+        maybe_profile_scope(ProfileSection::Requery, report, || {
+            nearest
+                .par_iter_mut()
+                .zip(points.par_iter())
+                .for_each(|(nearest_row, &point)| {
+                    let _guard = SectionGuard::new(ProfileSection::Requery);
+                    *nearest_row = requery_point(model, point, fit_only, nearest_row);
+                });
         });
+    }
+    #[cfg(not(feature = "profile"))]
+    {
+        nearest
+            .par_iter_mut()
+            .zip(points.par_iter())
+            .for_each(|(nearest_row, &point)| {
+                *nearest_row = requery_point(model, point, fit_only, nearest_row);
+            });
+    }
 }
 
 /// Observe each row; optional complementarity-IPW hit weights (`w(o)`).
@@ -268,21 +313,59 @@ pub fn observe(
     points: &[&[f64]],
     timestamps: &[f64],
     fit_only: bool,
-    timings: &mut Option<&mut PhaseTimings>,
+    #[cfg(feature = "profile")] report: &mut Option<&mut ProfileReport>,
 ) {
     let weighted = config.importance_weighted_observe && !fit_only;
     if weighted {
-        model.refresh_density();
+        #[cfg(feature = "profile")]
+        {
+            maybe_profile_scope(ProfileSection::Density, report, || {
+                model.refresh_density();
+            });
+        }
+        #[cfg(not(feature = "profile"))]
+        {
+            model.refresh_density();
+        }
     }
-    let observer_weights: Option<HashMap<ObserverIndex, f64>> = weighted.then(|| {
-        observer_complementarity_weights(
-            model,
-            config.neutral_ratio,
-            config.max_weight,
-            config.complementarity_ratio_agg,
-        )
-    });
-    timed(timings, TimingBucket::Fit, || {
+    let observer_weights: Option<HashMap<ObserverIndex, f64>> = if weighted {
+        let run = || {
+            observer_complementarity_weights(
+                model,
+                config.neutral_ratio,
+                config.max_weight,
+                config.complementarity_ratio_agg,
+            )
+        };
+        #[cfg(feature = "profile")]
+        {
+            Some(maybe_profile_scope(ProfileSection::Observe, report, run))
+        }
+        #[cfg(not(feature = "profile"))]
+        {
+            Some(run())
+        }
+    } else {
+        None
+    };
+
+    #[cfg(feature = "profile")]
+    {
+        maybe_profile_scope(ProfileSection::Observe, report, || {
+            for (nearest_row, (&point, &now)) in
+                nearest.iter().zip(points.iter().zip(timestamps.iter()))
+            {
+                match observer_weights.as_ref() {
+                    Some(weights) => model.observe_with(nearest_row, point, now, fit_only, |obs| {
+                        weights.get(&obs).copied().unwrap_or(1.0)
+                    }),
+                    None => model.observe(nearest_row, point, now, fit_only, 1.0),
+                }
+            }
+        });
+    }
+    #[cfg(not(feature = "profile"))]
+    {
         for (nearest_row, (&point, &now)) in
             nearest.iter().zip(points.iter().zip(timestamps.iter()))
         {
@@ -293,7 +376,7 @@ pub fn observe(
                 None => model.observe(nearest_row, point, now, fit_only, 1.0),
             }
         }
-    });
+    }
 }
 
 /// Predict each row's score.
@@ -304,6 +387,7 @@ pub fn predict(
     sampled_flags: Vec<bool>,
     fit_only: bool,
     chunk_end_time: f64,
+    #[cfg(feature = "profile")] report: &mut Option<&mut ProfileReport>,
 ) -> Vec<(f64, bool)> {
     if fit_only {
         return sampled_flags
@@ -312,26 +396,26 @@ pub fn predict(
             .collect();
     }
 
-    model.fit(chunk_end_time);
-    points
-        .par_iter()
-        .zip(nearest.par_iter())
-        .zip(sampled_flags.into_par_iter())
-        .map(|((&point, nearest_row), sampled)| (score(nearest_row, model, point), sampled))
-        .collect()
-}
-
-/// Run wall-clock timing into a [`PhaseTimings`] bucket (for external orchestrators).
-#[doc(hidden)]
-pub fn with_timing<T>(
-    timings: &mut Option<&mut PhaseTimings>,
-    rest: bool,
-    f: impl FnOnce() -> T,
-) -> T {
-    if rest {
-        timed(timings, TimingBucket::Rest, f)
-    } else {
-        f()
+    let run = || {
+        model.fit(chunk_end_time);
+        points
+            .par_iter()
+            .zip(nearest.par_iter())
+            .zip(sampled_flags.into_par_iter())
+            .map(|((&point, nearest_row), sampled)| {
+                #[cfg(feature = "profile")]
+                let _guard = SectionGuard::new(ProfileSection::Predict);
+                (score(nearest_row, model, point), sampled)
+            })
+            .collect()
+    };
+    #[cfg(feature = "profile")]
+    {
+        maybe_profile_scope(ProfileSection::Predict, report, run)
+    }
+    #[cfg(not(feature = "profile"))]
+    {
+        run()
     }
 }
 
@@ -351,7 +435,7 @@ pub fn process_core(
     fit_only: bool,
     rng: &mut ChaCha8Rng,
     last_batch_end_time: f64,
-    mut timings: Option<&mut PhaseTimings>,
+    #[cfg(feature = "profile")] mut report: Option<&mut ProfileReport>,
 ) -> ProcessCore {
     assert_eq!(points.len(), timestamps.len());
     let n = points.len();
@@ -364,7 +448,13 @@ pub fn process_core(
     }
 
     model.fit(last_batch_end_time);
-    let mut nearest = query(model, points, fit_only, &mut timings);
+    let mut nearest = query(
+        model,
+        points,
+        fit_only,
+        #[cfg(feature = "profile")]
+        &mut report,
+    );
 
     let (sampled_flags, sampled) = sample(
         model,
@@ -375,15 +465,21 @@ pub fn process_core(
         fit_only,
         last_batch_end_time,
         rng,
-        &mut timings,
+        #[cfg(feature = "profile")]
+        &mut report,
     );
 
     // After any replace: warm active cutoff and re-query nearest for observe/predict.
     if !sampled.is_empty() {
-        timed(&mut timings, TimingBucket::Rest, || {
-            model.fit(timestamps[n - 1]);
-            requery(&mut nearest, model, points, fit_only);
-        });
+        model.fit(timestamps[n - 1]);
+        requery(
+            &mut nearest,
+            model,
+            points,
+            fit_only,
+            #[cfg(feature = "profile")]
+            &mut report,
+        );
     }
 
     observe(
@@ -393,7 +489,8 @@ pub fn process_core(
         points,
         timestamps,
         fit_only,
-        &mut timings,
+        #[cfg(feature = "profile")]
+        &mut report,
     );
 
     ProcessCore {
@@ -412,7 +509,7 @@ pub fn process(
     fit_only: bool,
     rng: &mut ChaCha8Rng,
     last_batch_end_time: f64,
-    mut timings: Option<&mut PhaseTimings>,
+    #[cfg(feature = "profile")] mut report: Option<&mut ProfileReport>,
 ) -> Vec<(f64, bool)> {
     let n = points.len();
     if n == 0 {
@@ -426,20 +523,30 @@ pub fn process(
         fit_only,
         rng,
         last_batch_end_time,
-        timings.as_deref_mut(),
+        #[cfg(feature = "profile")]
+        report.as_deref_mut(),
     );
-    timed(&mut timings, TimingBucket::Rest, || {
-        let outcomes = predict(
-            model,
-            points,
-            &core.nearest,
-            core.sampled_flags,
-            fit_only,
-            timestamps[n - 1],
-        );
+    let outcomes = predict(
+        model,
+        points,
+        &core.nearest,
+        core.sampled_flags,
+        fit_only,
+        timestamps[n - 1],
+        #[cfg(feature = "profile")]
+        &mut report,
+    );
+    #[cfg(feature = "profile")]
+    {
+        maybe_profile_scope(ProfileSection::Age, &mut report, || {
+            model.age(timestamps);
+        });
+    }
+    #[cfg(not(feature = "profile"))]
+    {
         model.age(timestamps);
-        outcomes
-    })
+    }
+    outcomes
 }
 
 /// Single row via `process_chunk` (incremental).
@@ -460,6 +567,7 @@ pub fn process_point(
         fit_only,
         rng,
         session.last_batch_end_time,
+        #[cfg(feature = "profile")]
         None,
     );
     outcomes.pop().unwrap_or((0.0, false))
@@ -621,6 +729,7 @@ mod tests {
             false,
             &mut rng,
             0.0,
+            #[cfg(feature = "profile")]
             None,
         );
         assert_eq!(outcomes.len(), 1);

@@ -20,8 +20,10 @@ pub use config::SdoStreamClustConfig;
 pub use error::{Result, SdoStreamClustError};
 pub use learn::{learn, learn_point};
 pub use model::{ObserverScatterPoint, SdoStreamClustModel};
-pub use pipeline::{process, process_point, PhaseTimings, StreamSession};
+pub use pipeline::{process, process_point, StreamSession};
 pub use sdo::ObserverIndex;
+#[cfg(feature = "profile")]
+pub use sdo::{ProfileReport, ProfileSection, SectionStats};
 pub use sdostream::{
     ComplementarityRatioAgg, InitialCounts, InitialModelSpec, InitialPoints, SdoStreamConfig,
     StreamBatchMode,

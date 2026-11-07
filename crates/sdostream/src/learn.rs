@@ -1,9 +1,11 @@
 use rand_chacha::ChaCha8Rng;
+#[cfg(feature = "profile")]
+use sdo::ProfileReport;
 
 use crate::batch::StepOutcome;
 use crate::config::SdoStreamConfig;
 use crate::model::SdoStreamModel;
-use crate::pipeline::{process, process_point, PhaseTimings, StreamSession};
+use crate::pipeline::{process, process_point, StreamSession};
 
 /// Learn one point (fit + predict), advancing the session.
 pub fn learn_point(
@@ -19,7 +21,9 @@ pub fn learn_point(
     StepOutcome { score, sampled }
 }
 
-/// Like [`learn_chunk`], optionally accumulating wall-clock phase timings.
+/// Learn a row-major batch in chunks.
+///
+/// With `--features profile`, optionally accumulate a [`ProfileReport`].
 pub fn learn(
     model: &mut SdoStreamModel,
     config: &SdoStreamConfig,
@@ -30,7 +34,7 @@ pub fn learn(
     chunk_size: usize,
     rng: &mut ChaCha8Rng,
     session: &mut StreamSession,
-    mut timings: Option<&mut PhaseTimings>,
+    #[cfg(feature = "profile")] mut report: Option<&mut ProfileReport>,
 ) -> Vec<StepOutcome> {
     let mut out: Vec<StepOutcome> = vec![
         StepOutcome {
@@ -65,7 +69,8 @@ pub fn learn(
             false,
             rng,
             session.last_batch_end_time,
-            timings.as_deref_mut(),
+            #[cfg(feature = "profile")]
+            report.as_deref_mut(),
         );
 
         for (idx, (score, sampled)) in indices.iter().zip(batch.iter()) {
@@ -84,25 +89,24 @@ pub fn learn(
     out
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "profile"))]
 mod phase_profile {
     use super::*;
     use crate::config::StreamBatchMode;
-    use crate::pipeline::PhaseTimings;
     use crate::stream::SdoStream;
     use rand::Rng;
     use rand_chacha::rand_core::SeedableRng;
+    use sdo::{ProfileReport, ProfileSection};
     use std::fs;
     use std::path::PathBuf;
 
-    fn pct(part: std::time::Duration, total: std::time::Duration) -> f64 {
-        if total.as_secs_f64() <= 0.0 {
-            return 0.0;
-        }
-        100.0 * part.as_secs_f64() / total.as_secs_f64()
-    }
-
-    fn run_case(k: usize, dim: usize, n: usize, chunk_size: usize, repeats: usize) -> PhaseTimings {
+    fn run_case(
+        k: usize,
+        dim: usize,
+        n: usize,
+        chunk_size: usize,
+        repeats: usize,
+    ) -> ProfileReport {
         // Disable complementarity IPW: density refresh + weight compute add overhead in benches.
         let config = SdoStreamConfig::new(k, 5, 0.1, 42, 10_000.0, dim)
             .with_batch_mode(StreamBatchMode::Parallel { chunk_size })
@@ -110,52 +114,24 @@ mod phase_profile {
         let mut rng = ChaCha8Rng::seed_from_u64(0);
         let data: Vec<f64> = (0..n * dim).map(|_| rng.gen::<f64>()).collect();
 
-        let mut acc = PhaseTimings::default();
+        let mut acc = ProfileReport::default();
         for _ in 0..repeats {
             let mut stream = SdoStream::new(config.clone()).unwrap();
-            let (_, timings) = stream.learn_with_phase_timings(&data, n, None).unwrap();
-            acc.query += timings.query;
-            acc.sort += timings.sort;
-            acc.fit += timings.fit;
-            acc.rest += timings.rest;
+            let (_, report) = stream.learn_with_profile(&data, n, None).unwrap();
+            acc.merge(&report);
         }
         acc
     }
 
-    fn format_report(k: usize, dim: usize, t: &PhaseTimings) -> String {
-        let total = t.total();
+    fn format_block(k: usize, dim: usize, chunk_size: usize, t: &ProfileReport) -> String {
         format!(
-            "k={k} dim={dim} chunk_size=512 n=10000 (wall-clock phase timers; release recommended)\n\
-             query: {:.3}s ({:.1}%)\n\
-             fit:   {:.3}s ({:.1}%)\n\
-             sort:  {:.3}s ({:.1}%)\n\
-             rest:  {:.3}s ({:.1}%)\n\
-             total: {:.3}s\n\
-             dominant: {}\n",
-            t.query.as_secs_f64(),
-            pct(t.query, total),
-            t.fit.as_secs_f64(),
-            pct(t.fit, total),
-            t.sort.as_secs_f64(),
-            pct(t.sort, total),
-            t.rest.as_secs_f64(),
-            pct(t.rest, total),
-            total.as_secs_f64(),
-            {
-                let mut parts = [
-                    ("Query", t.query),
-                    ("Fit", t.fit),
-                    ("Sort", t.sort),
-                    ("Rest", t.rest),
-                ];
-                parts.sort_by(|a, b| b.1.cmp(&a.1));
-                parts[0].0
-            }
+            "k={k} dim={dim} chunk_size={chunk_size} n=10000 (profile feature; release recommended)\n\
+             {}\n",
+            t.format_report().trim_end()
         )
-        .to_string()
     }
 
-    /// Profiles Query vs Fit vs Sort for learn_parallel (same params as Criterion bench).
+    /// Profiles pipeline sections for learn_parallel (same params as Criterion bench).
     ///
     /// `perf` / `cargo flamegraph` need CAP_PERFMON; this is the fallback attribution.
     #[test]
@@ -163,16 +139,23 @@ mod phase_profile {
         let repeats = 3usize;
         let mut report = String::from(
             "# learn_parallel phase profile\n\
-             # Method: Instant wall-clock around process phases (query / sort / fit / rest)\n\
-             # (cargo flamegraph blocked: kernel.perf_event_paranoid=4, no passwordless sudo)\n\n",
+             # Method: Instant wall-clock + M-Tree query/visit counters per ProfileSection\n\
+             # cargo test -p sdostream --features profile --release profile_learn_parallel_phases -- --nocapture\n\n",
         );
 
+        let chunk_size = 128usize;
         for &(k, dim) in &[(50usize, 32usize), (200, 32)] {
-            let t = run_case(k, dim, 10_000, 512, repeats);
-            let block = format_report(k, dim, &t);
+            let t = run_case(k, dim, 10_000, chunk_size, repeats);
+            let block = format_block(k, dim, chunk_size, &t);
             println!("{block}");
             report.push_str(&block);
             report.push('\n');
+
+            // Sanity: parallel learn should issue queries.
+            assert!(
+                t.section(ProfileSection::Query).query_calls > 0,
+                "expected Query section to record M-Tree calls"
+            );
         }
 
         let out = PathBuf::from(env!("CARGO_MANIFEST_DIR"))

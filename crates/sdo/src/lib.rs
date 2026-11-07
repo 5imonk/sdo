@@ -4,6 +4,8 @@ mod config;
 mod error;
 mod model;
 mod observer;
+#[cfg(feature = "profile")]
+pub mod profile;
 mod score;
 pub mod search;
 mod train;
@@ -14,6 +16,11 @@ pub use error::{Result, SdoError};
 pub use model::{ActiveCutoff, ObserverHandle, SdoModel};
 pub use mtree::{DuplicateKey, EntryId, UpdateKeyError};
 pub use observer::{observer_ge, observer_gt};
+#[cfg(feature = "profile")]
+pub use profile::{
+    maybe_profile_scope, profile_scope, record_query, SectionGuard, ProfileReport, ProfileSection,
+    SectionStats,
+};
 pub use score::{median_distances, score_samples};
 pub use search::{active_fraction, median_active_count};
 pub use train::fit;

@@ -128,6 +128,8 @@ impl TreeIndex {
         k_neighbors: usize,
         seed: Option<ObserverIndex>,
     ) -> Vec<(ObserverIndex, f64)> {
+        #[cfg(feature = "profile")]
+        crate::profile::record_query();
         if self.tree.size() == 0 || k_neighbors == 0 {
             return Vec::new();
         }
@@ -148,6 +150,8 @@ impl TreeIndex {
         seed: Option<ObserverIndex>,
         is_active: impl Fn(EntryId, &f64) -> bool,
     ) -> Vec<(ObserverIndex, f64)> {
+        #[cfg(feature = "profile")]
+        crate::profile::record_query();
         if self.tree.size() == 0 || k_neighbors == 0 {
             return Vec::new();
         }
@@ -167,6 +171,8 @@ impl TreeIndex {
         k_neighbors: usize,
         include_self: bool,
     ) -> Option<Vec<(ObserverIndex, f64)>> {
+        #[cfg(feature = "profile")]
+        crate::profile::record_query();
         let entry = self.entry_id(obs)?;
         if k_neighbors == 0 {
             return Some(Vec::new());
@@ -185,6 +191,8 @@ impl TreeIndex {
         include_self: bool,
         is_active: impl Fn(EntryId, &f64) -> bool,
     ) -> Option<Vec<(ObserverIndex, f64)>> {
+        #[cfg(feature = "profile")]
+        crate::profile::record_query();
         let entry = self.entry_id(obs)?;
         if k_neighbors == 0 {
             return Some(Vec::new());
@@ -203,6 +211,8 @@ impl TreeIndex {
         min_radius: Option<f64>,
         max_radius: f64,
     ) -> Option<Vec<(ObserverIndex, f64)>> {
+        #[cfg(feature = "profile")]
+        crate::profile::record_query();
         let entry = self.entry_id(obs)?;
         let node = self.tree.get(entry)?;
         let needle = node.key().clone();

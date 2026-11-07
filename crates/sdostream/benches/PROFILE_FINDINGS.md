@@ -4,7 +4,7 @@ Stand: 2026-08-05. Bench-Parameter wie Criterion `learn_parallel`:
 `chunk_size=512`, `n=10_000`, `dim=32`, `x=5`, `rho=0.1`, `(k ∈ {50, 200})`.
 
 Wiederholen: [`FLAMEGRAPH.md`](FLAMEGRAPH.md), Instant-Test
-`cargo test -p sdostream --release profile_learn_parallel_phases -- --nocapture`.
+`cargo test -p sdostream --features profile --release profile_learn_parallel_phases -- --nocapture`.
 
 ---
 

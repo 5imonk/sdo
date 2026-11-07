@@ -1,4 +1,5 @@
 use approx::assert_abs_diff_eq;
+use rand::SeedableRng;
 use sdostream::{median_f64, InitialCounts, InitialModelSpec, InitialPoints, ObserverIndex};
 
 use sdostream_clust::{SdoStreamClust, SdoStreamClustConfig};
@@ -97,6 +98,97 @@ fn idle_observer_has_no_graph_cutoff() {
     // Idle still has a model-density scale from live neighbors.
     clust.model_mut().refresh_density(t0);
     assert!(clust.model().model_density(idle).is_some());
+}
+
+/// χ-th (or farthest, if fewer) distance among `others`, using the tree metric.
+fn brute_rank(distances: &mut [f64], rank: usize) -> Option<f64> {
+    if rank == 0 || distances.is_empty() {
+        return None;
+    }
+    distances.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+    let d = if distances.len() >= rank {
+        distances[rank - 1]
+    } else {
+        *distances.last()?
+    };
+    (d.is_finite() && d > 0.0).then_some(d)
+}
+
+fn distances_to(
+    stream: &sdostream::SdoStreamModel,
+    obs: ObserverIndex,
+    candidates: &[ObserverIndex],
+) -> Vec<f64> {
+    candidates
+        .iter()
+        .filter(|&&other| other != obs)
+        .filter_map(|&other| stream.distance_between(obs, other))
+        .collect()
+}
+
+#[test]
+fn after_stream_graph_cutoff_is_chi_th_active_and_density_is_xth_live() {
+    // zeta = 1 so final_cutoff == graph_cutoff (no neighbor-median mix).
+    // k and χ are in the range where the scatter viz showed the wrong rank.
+    let k = 128usize;
+    let x = 6usize;
+    let chi = 13.0;
+    let rho = 0.15;
+    let n_rows = 400usize;
+    let mut clust = SdoStreamClust::new(
+        SdoStreamClustConfig::new(k, x, rho, 7, 500.0, 2, chi, 1.0)
+            .with_target_sampling_rate(1.0),
+    )
+    .unwrap();
+    assert_eq!(clust.model().chi(), 13);
+    assert_eq!(clust.model().zeta(), 1.0);
+
+    let mut data = Vec::with_capacity(n_rows * 2);
+    let mut rng = rand_chacha::ChaCha8Rng::seed_from_u64(11);
+    for _ in 0..n_rows {
+        data.push(rand::Rng::gen::<f64>(&mut rng));
+        data.push(rand::Rng::gen::<f64>(&mut rng));
+    }
+    let outcomes = clust.learn(&data, n_rows, None).unwrap();
+    let n_replaced = outcomes.iter().filter(|o| o.sampled).count();
+    assert!(
+        n_replaced > k,
+        "expected more than one full replacement cycle, got {n_replaced}"
+    );
+
+    clust.model_mut().refresh_density(0.0);
+    let chi_rank = clust.model().chi();
+    let live = clust.model().stream().observer_indices();
+    let actives = clust.model().stream().active_observer_indices();
+    assert!(actives.len() > chi_rank, "actives {}", actives.len());
+
+    for &obs in &actives {
+        let expected = {
+            let stream = clust.model().stream();
+            let mut dists = distances_to(stream, obs, &actives);
+            brute_rank(&mut dists, chi_rank).expect("brute graph")
+        };
+        let got = clust.graph_cutoff(obs).expect("graph cutoff");
+        assert!(
+            (got - expected).abs() < 1e-9,
+            "obs={obs} graph_cutoff={got} brute χ={chi_rank} → {expected}"
+        );
+        let final_c = clust.final_cutoff(obs).expect("final");
+        assert_abs_diff_eq!(final_c, got, epsilon = 1e-12);
+    }
+
+    for &obs in &live {
+        let expected = {
+            let stream = clust.model().stream();
+            let mut dists = distances_to(stream, obs, &live);
+            brute_rank(&mut dists, x).expect("brute density")
+        };
+        let got = clust.model().model_density(obs).expect("density");
+        assert!(
+            (got - expected).abs() < 1e-9,
+            "obs={obs} density={got} brute x={x} → {expected}"
+        );
+    }
 }
 
 #[test]

@@ -2,6 +2,7 @@
 crates/sdostream/benches/phase_profile_*.txt
 crates/sdostream/benches/flamegraph_*.svg
 crates/sdostream/benches/learn_chunk_tree_results.tsv
+crates/sdostream-clust/benches/phase_profile_*.txt
 /perf.data
 /perf.data.old
 flamegraph.svg

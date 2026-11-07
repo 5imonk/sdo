@@ -37,11 +37,15 @@ pub use observer::batch_age;
 pub use model::seed_from_nearest;
 pub use pipeline::{
     mask, observe, predict, process, process_core, process_point, query, queue, replace, requery,
-    sample, sample_replace, with_timing, PhaseTimings, ProcessCore, StreamSession,
+    sample, sample_replace, ProcessCore, StreamSession,
 };
 pub use sampler::{batch_time, sample_count, sample_keys, sample_probability, sample_rank_key};
 pub use sdo::{
     observer_ge, observer_gt, EntryId, ObserverHandle, ObserverIndex, SdoConfig, SdoError,
+};
+#[cfg(feature = "profile")]
+pub use sdo::{
+    maybe_profile_scope, profile_scope, SectionGuard, ProfileReport, ProfileSection, SectionStats,
 };
 pub use search::{active_fraction, median_active_count, query_and_score, score, score_chunk};
 pub use stream::SdoStream;
