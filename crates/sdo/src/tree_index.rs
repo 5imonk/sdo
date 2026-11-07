@@ -1,9 +1,7 @@
 use std::collections::HashMap;
 use std::hash::Hash;
-use std::sync::Arc;
 
 use mtree::distance::EuclideanDistance;
-use mtree::node::ObjectNode;
 use mtree::{DuplicateKey, EntryId, KnnConfig, MTree, Point, RangeSearchConfig, SearchConfig};
 
 /// Stabile Observer-Identität (monoton vergeben, nie wiederverwendet).
@@ -39,7 +37,7 @@ impl TreeIndex {
 
     pub(crate) fn count(&self, obs: ObserverIndex) -> Option<f64> {
         let entry = self.entry_by_observer.get(&obs)?;
-        self.tree.get(*entry).map(|n| n.payload())
+        self.tree.payload(*entry)
     }
 
     pub(crate) fn set_count(&mut self, obs: ObserverIndex, count: f64) -> bool {
@@ -51,7 +49,7 @@ impl TreeIndex {
 
     pub(crate) fn coords(&self, obs: ObserverIndex) -> Option<Vec<f64>> {
         let entry = self.entry_by_observer.get(&obs)?;
-        self.tree.get(*entry).map(|n| n.key().coords().to_vec())
+        self.tree.key(*entry).map(|key| key.coords().to_vec())
     }
 
     /// Insert under a known observer index (maps + tree).
@@ -82,10 +80,10 @@ impl TreeIndex {
 
     pub(crate) fn iter_nodes(
         &self,
-    ) -> impl Iterator<Item = (ObserverIndex, &Arc<ObjectNode<Point, f64>>)> + '_ {
-        self.tree.iter().filter_map(|node| {
-            let obs = self.observer_by_entry.get(&node.id).copied()?;
-            Some((obs, node))
+    ) -> impl Iterator<Item = (ObserverIndex, EntryId)> + '_ {
+        self.tree.iter().filter_map(|id| {
+            let obs = self.observer_by_entry.get(&id).copied()?;
+            Some((obs, id))
         })
     }
 
@@ -98,8 +96,8 @@ impl TreeIndex {
         self.tree
             .knn_search(&needle, k_neighbors, ())
             .into_iter()
-            .filter_map(|(node, d)| {
-                let obs = self.observer_by_entry.get(&node.id).copied()?;
+            .filter_map(|(id, d)| {
+                let obs = self.observer_by_entry.get(&id).copied()?;
                 Some((obs, d))
             })
             .collect()
@@ -124,20 +122,17 @@ impl TreeIndex {
                 KnnConfig::new().with_active(is_active),
             )
             .into_iter()
-            .filter_map(|(node, d)| {
-                let obs = self.observer_by_entry.get(&node.id).copied()?;
+            .filter_map(|(id, d)| {
+                let obs = self.observer_by_entry.get(&id).copied()?;
                 Some((obs, d))
             })
             .collect()
     }
 
-    fn map_knn_hits(
-        &self,
-        hits: Vec<(Arc<ObjectNode<Point, f64>>, f64)>,
-    ) -> Vec<(ObserverIndex, f64)> {
+    fn map_knn_hits(&self, hits: Vec<(EntryId, f64)>) -> Vec<(ObserverIndex, f64)> {
         hits.into_iter()
-            .filter_map(|(node, d)| {
-                let obs = self.observer_by_entry.get(&node.id).copied()?;
+            .filter_map(|(id, d)| {
+                let obs = self.observer_by_entry.get(&id).copied()?;
                 Some((obs, d))
             })
             .collect()
@@ -203,17 +198,16 @@ impl TreeIndex {
         max_radius: f64,
     ) -> Option<Vec<(ObserverIndex, f64)>> {
         let entry = self.entry_id(obs)?;
-        let node = self.tree.get(entry)?;
-        let needle = node.key().clone();
+        let needle = self.tree.key(entry)?;
         let self_id = entry;
         let hits: Vec<(ObserverIndex, f64)> = if let Some(min_r) = min_radius {
             self.tree
                 .search(&needle, SearchConfig::new(min_r, max_radius))
                 .filter_map(|(hit, d)| {
-                    if hit.id == self_id {
+                    if hit == self_id {
                         return None;
                     }
-                    let idx = self.observer_by_entry.get(&hit.id).copied()?;
+                    let idx = self.observer_by_entry.get(&hit).copied()?;
                     Some((idx, d))
                 })
                 .collect()
@@ -221,10 +215,10 @@ impl TreeIndex {
             self.tree
                 .range_search(&needle, RangeSearchConfig::new(max_radius))
                 .filter_map(|(hit, d)| {
-                    if hit.id == self_id {
+                    if hit == self_id {
                         return None;
                     }
-                    let idx = self.observer_by_entry.get(&hit.id).copied()?;
+                    let idx = self.observer_by_entry.get(&hit).copied()?;
                     Some((idx, d))
                 })
                 .collect()
