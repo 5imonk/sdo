@@ -22,6 +22,8 @@ sdostream-clust = { git = "https://github.com/5imonk/sdo.git", branch = "main" }
 
 The library ref must include `learn_with_observer_scatter` / `observer_scatter_snapshot`.
 
+`sdo` pins `mtree` at git tag `v1.0.0`. This tree patches that dependency to the sibling checkout `../mtree` (`[patch."https://github.com/5imonk/mtree"]` in [`Cargo.toml`](Cargo.toml)) so local builds use the path crate instead of a locked git rev.
+
 ## Build & run
 
 From this tree root:

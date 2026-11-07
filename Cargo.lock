@@ -252,8 +252,7 @@ checksum = "f9f8bd3e56ce4dfc153cf470fffbfa98c7620958b312ca5c3a4b8d5181fd13c6"
 
 [[package]]
 name = "mtree"
-version = "0.1.0"
-source = "git+https://github.com/5imonk/mtree?branch=main#9d71d05bfde133bf7a08bf201696b396cd321c72"
+version = "1.0.0"
 dependencies = [
  "num-traits",
  "rayon",
@@ -463,7 +462,6 @@ name = "sdostream"
 version = "0.1.0"
 dependencies = [
  "log",
- "mtree",
  "rand",
  "rand_chacha",
  "rayon",
