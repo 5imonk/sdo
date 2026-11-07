@@ -44,8 +44,8 @@ pub fn fit(data: &[f64], n_rows: usize, n_cols: usize, config: &SdoConfig) -> Re
         let start = i * n_cols;
         let needle = Point(data[start..start + n_cols].to_vec());
         let knn = tree.knn_search(&needle, config.x, ());
-        for (node, _) in knn {
-            if let Some(&obs) = observer_by_entry.get(&node.id) {
+        for (id, _) in knn {
+            if let Some(&obs) = observer_by_entry.get(&id) {
                 if let Some(counter) = counters.get(&obs) {
                     counter.fetch_add(1, Ordering::Relaxed);
                 }
@@ -57,8 +57,8 @@ pub fn fit(data: &[f64], n_rows: usize, n_cols: usize, config: &SdoConfig) -> Re
         .live
         .tree
         .iter()
-        .filter_map(|node| {
-            let obs = model.live.observer_by_entry.get(&node.id).copied()?;
+        .filter_map(|id| {
+            let obs = model.live.observer_by_entry.get(&id).copied()?;
             let c = counters.get(&obs)?.load(Ordering::Relaxed) as f64;
             Some((obs, c))
         })

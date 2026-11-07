@@ -6,7 +6,7 @@ license.workspace = true
 description = "Sparse Data Observers outlier detection"
 
 [dependencies]
-mtree = { git = "https://github.com/5imonk/mtree", branch = "main" }
+mtree = { workspace = true }
 rayon = "1.10"
 rand = "0.8"
 rand_chacha = "0.3"
