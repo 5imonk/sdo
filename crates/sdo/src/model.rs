@@ -1,8 +1,6 @@
 use std::hash::Hash;
-use std::sync::Arc;
 
-use mtree::node::ObjectNode;
-use mtree::{DuplicateKey, EntryId, Point};
+use mtree::{DuplicateKey, EntryId};
 
 use crate::config::SdoConfig;
 use crate::observer::observer_gt;
@@ -131,10 +129,8 @@ impl SdoModel {
         true
     }
 
-    /// All live tree entries as `(observer_index, node)` via [`MTree::iter`].
-    pub fn iter_nodes(
-        &self,
-    ) -> impl Iterator<Item = (ObserverIndex, &Arc<ObjectNode<Point, f64>>)> + '_ {
+    /// All live tree entries as `(observer_index, entry_id)` via [`MTree::iter`].
+    pub fn iter_nodes(&self) -> impl Iterator<Item = (ObserverIndex, EntryId)> + '_ {
         self.live.iter_nodes()
     }
 
@@ -361,8 +357,8 @@ impl SdoModel {
     #[cfg(test)]
     pub(crate) fn assert_maps_consistent(&self) {
         assert_eq!(self.live.tree.iter().count(), self.observers.len());
-        for node in self.live.tree.iter() {
-            assert!(self.live.observer_by_entry.contains_key(&node.id));
+        for id in self.live.tree.iter() {
+            assert!(self.live.observer_by_entry.contains_key(&id));
         }
     }
 

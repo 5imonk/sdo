@@ -6,3 +6,6 @@ members = ["crates/sdo", "crates/sdostream", "crates/sdostream-clust"]
 version = "0.1.0"
 edition = "2021"
 license = "LGPL-3.0"
+
+[workspace.dependencies]
+mtree = { git = "https://github.com/5imonk/mtree", tag = "v1.0.0" }

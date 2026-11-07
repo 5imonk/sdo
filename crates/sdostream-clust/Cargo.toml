@@ -18,5 +18,4 @@ log = "0.4"
 
 [dev-dependencies]
 approx = "0.5"
-mtree = { git = "https://github.com/5imonk/mtree", branch = "main" }
 rand = "0.8"
