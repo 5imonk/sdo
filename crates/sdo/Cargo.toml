@@ -5,6 +5,10 @@ edition.workspace = true
 license.workspace = true
 description = "Sparse Data Observers outlier detection"
 
+[features]
+default = []
+profile = ["mtree/knn_stats"]
+
 [dependencies]
 mtree = { workspace = true }
 rayon = "1.10"

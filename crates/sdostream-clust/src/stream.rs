@@ -1,5 +1,7 @@
 use rand_chacha::rand_core::SeedableRng;
 use rand_chacha::ChaCha8Rng;
+#[cfg(feature = "profile")]
+use sdo::ProfileReport;
 use sdostream::{query_and_score, score_chunk, ObserverIndex, StreamBatchMode};
 
 use crate::batch::ClustStepOutcome;
@@ -166,10 +168,93 @@ impl SdoStreamClust {
                 chunk_size,
                 &mut self.rng,
                 &mut self.session,
+                #[cfg(feature = "profile")]
                 None,
             ),
         };
         Ok(outcomes)
+    }
+
+    /// Like [`learn`], but accumulates wall-clock time, M-Tree query counts, and visit stats.
+    ///
+    /// Requires `--features profile`.
+    #[cfg(feature = "profile")]
+    pub fn learn_with_profile(
+        &mut self,
+        data: &[f64],
+        n_rows: usize,
+        times: Option<&[f64]>,
+    ) -> Result<(Vec<ClustStepOutcome>, ProfileReport)> {
+        if n_rows == 0 {
+            return Ok((Vec::new(), ProfileReport::default()));
+        }
+        let n_cols = data.len() / n_rows;
+        let n_features = self.config.stream.n_features();
+        if n_cols != n_features {
+            return Err(SdoStreamClustError::Stream(
+                sdostream::SdoStreamError::DimensionMismatch {
+                    got: n_cols,
+                    expected: n_features,
+                },
+            ));
+        }
+        if data.len() != n_rows * n_features {
+            return Err(SdoStreamClustError::Stream(
+                sdostream::SdoStreamError::InvalidShape {
+                    len: data.len(),
+                    rows: n_rows,
+                    cols: n_features,
+                },
+            ));
+        }
+        if let Some(ts) = times {
+            if ts.len() != n_rows {
+                return Err(SdoStreamClustError::Stream(
+                    sdostream::SdoStreamError::TimesLengthMismatch {
+                        got: ts.len(),
+                        rows: n_rows,
+                    },
+                ));
+            }
+        }
+
+        let times_vec: Vec<f64> = match times {
+            Some(ts) => ts.to_vec(),
+            None => (0..n_rows).map(|i| i as f64).collect(),
+        };
+
+        let mut report = ProfileReport::default();
+        let outcomes = match self.config.stream.batch_mode {
+            StreamBatchMode::Incremental => {
+                let mut outcomes = Vec::with_capacity(n_rows);
+                for i in 0..n_rows {
+                    let start = i * n_features;
+                    let row = &data[start..start + n_features];
+                    outcomes.push(learn_point(
+                        &mut self.model,
+                        &self.config,
+                        row,
+                        times_vec[i],
+                        &mut self.rng,
+                        &mut self.session,
+                    ));
+                }
+                outcomes
+            }
+            StreamBatchMode::Parallel { chunk_size } => learn(
+                &mut self.model,
+                &self.config,
+                data,
+                n_rows,
+                n_features,
+                &times_vec,
+                chunk_size,
+                &mut self.rng,
+                &mut self.session,
+                Some(&mut report),
+            ),
+        };
+        Ok((outcomes, report))
     }
 
     /// Like [`Self::learn`], plus a per-row observer snapshot for scatter viz.
@@ -224,8 +309,9 @@ impl SdoStreamClust {
 
         let mut frames = vec![Vec::new(); n_rows];
         let y_for = |i: usize| i as f64;
-        let neutral_ratio = self.config.neutral_ratio;
-        let max_weight = self.config.max_weight;
+        let neutral_ratio = self.config.stream.neutral_ratio;
+        let max_weight = self.config.stream.max_weight;
+        let agg = self.config.stream.complementarity_ratio_agg;
         let snap = |model: &SdoStreamClustModel, i: usize, now: f64| {
             model.observer_scatter_snapshot(
                 x_idx,
@@ -234,6 +320,7 @@ impl SdoStreamClust {
                 now,
                 neutral_ratio,
                 max_weight,
+                agg,
             )
         };
 
@@ -287,6 +374,7 @@ impl SdoStreamClust {
                         false,
                         &mut self.rng,
                         self.session.last_batch_end_time,
+                        #[cfg(feature = "profile")]
                         None,
                     );
                     for (idx, (score, sampled, label)) in indices.iter().zip(batch.iter()) {
@@ -355,10 +443,6 @@ impl SdoStreamClust {
     pub fn graph_cutoff(&mut self, obs: ObserverIndex) -> Option<f64> {
         self.model
             .graph_cutoff(obs, self.session.last_batch_end_time)
-    }
-
-    pub fn global_cutoff(&mut self) -> f64 {
-        self.model.global_cutoff(self.session.last_batch_end_time)
     }
 
     pub fn final_cutoff(&mut self, obs: ObserverIndex) -> Option<f64> {

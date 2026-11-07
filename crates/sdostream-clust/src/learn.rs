@@ -1,9 +1,11 @@
 use rand_chacha::ChaCha8Rng;
+#[cfg(feature = "profile")]
+use sdo::ProfileReport;
 
 use crate::batch::ClustStepOutcome;
 use crate::config::SdoStreamClustConfig;
 use crate::model::SdoStreamClustModel;
-use crate::pipeline::{process, process_point, PhaseTimings, StreamSession};
+use crate::pipeline::{process, process_point, StreamSession};
 
 /// Learn one point (fit + predict + stub label), advancing the session.
 pub fn learn_point(
@@ -23,7 +25,9 @@ pub fn learn_point(
     }
 }
 
-/// Learn a row-major batch in chunks, optionally accumulating wall-clock phase timings.
+/// Learn a row-major batch in chunks.
+///
+/// With `--features profile`, optionally accumulate a [`ProfileReport`].
 pub fn learn(
     model: &mut SdoStreamClustModel,
     config: &SdoStreamClustConfig,
@@ -34,7 +38,7 @@ pub fn learn(
     chunk_size: usize,
     rng: &mut ChaCha8Rng,
     session: &mut StreamSession,
-    mut timings: Option<&mut PhaseTimings>,
+    #[cfg(feature = "profile")] mut report: Option<&mut ProfileReport>,
 ) -> Vec<ClustStepOutcome> {
     let mut out: Vec<ClustStepOutcome> = vec![
         ClustStepOutcome {
@@ -70,7 +74,8 @@ pub fn learn(
             false,
             rng,
             session.last_batch_end_time,
-            timings.as_deref_mut(),
+            #[cfg(feature = "profile")]
+            report.as_deref_mut(),
         );
 
         for (idx, (score, sampled, label)) in indices.iter().zip(batch.iter()) {
@@ -88,4 +93,83 @@ pub fn learn(
         row = chunk_end;
     }
     out
+}
+
+#[cfg(all(test, feature = "profile"))]
+mod phase_profile {
+    use super::*;
+    use crate::stream::SdoStreamClust;
+    use rand::Rng;
+    use rand_chacha::rand_core::SeedableRng;
+    use sdo::{ProfileReport, ProfileSection};
+    use sdostream::StreamBatchMode;
+    use std::fs;
+    use std::path::PathBuf;
+
+    fn run_case(
+        k: usize,
+        dim: usize,
+        n: usize,
+        chunk_size: usize,
+        repeats: usize,
+    ) -> ProfileReport {
+        // Disable complementarity IPW so density refresh does not dominate the profile.
+        let config = SdoStreamClustConfig::new(k, 5, 0.1, 42, 10_000.0, dim, 3.0, 0.5)
+            .with_batch_mode(StreamBatchMode::Parallel { chunk_size })
+            .with_importance_weighted_sampling(false);
+        let mut rng = ChaCha8Rng::seed_from_u64(0);
+        let data: Vec<f64> = (0..n * dim).map(|_| rng.gen::<f64>()).collect();
+
+        let mut acc = ProfileReport::default();
+        for _ in 0..repeats {
+            let mut stream = SdoStreamClust::new(config.clone()).unwrap();
+            let (_, report) = stream.learn_with_profile(&data, n, None).unwrap();
+            acc.merge(&report);
+        }
+        acc
+    }
+
+    fn format_block(k: usize, dim: usize, chunk_size: usize, t: &ProfileReport) -> String {
+        format!(
+            "k={k} dim={dim} chunk_size={chunk_size} n=10000 (profile feature; release recommended)\n\
+             {}\n",
+            t.format_report().trim_end()
+        )
+    }
+
+    /// Profiles pipeline + ClustFit for parallel learn (sdostream-clust counterpart).
+    #[test]
+    fn profile_learn_parallel_phases() {
+        let repeats = 3usize;
+        let mut report = String::from(
+            "# learn_parallel phase profile (sdostream-clust)\n\
+             # Method: Instant wall-clock + M-Tree query/visit counters per ProfileSection\n\
+             # cargo test -p sdostream-clust --features profile --release profile_learn_parallel_phases -- --nocapture\n\n",
+        );
+
+        let chunk_size = 128usize;
+        for &(k, dim) in &[(50usize, 32usize), (200, 32)] {
+            let t = run_case(k, dim, 10_000, chunk_size, repeats);
+            let block = format_block(k, dim, chunk_size, &t);
+            println!("{block}");
+            report.push_str(&block);
+            report.push('\n');
+
+            assert!(
+                t.section(ProfileSection::Query).query_calls > 0,
+                "expected Query section to record M-Tree calls"
+            );
+            assert!(
+                !t.section(ProfileSection::ClustFit).duration.is_zero()
+                    || t.section(ProfileSection::ClustFit).query_calls > 0,
+                "expected ClustFit section to record time or M-Tree calls"
+            );
+        }
+
+        let out_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("benches");
+        fs::create_dir_all(&out_dir).expect("create benches dir");
+        let out = out_dir.join("phase_profile_learn_parallel.txt");
+        fs::write(&out, &report).expect("write phase profile report");
+        println!("wrote {}", out.display());
+    }
 }

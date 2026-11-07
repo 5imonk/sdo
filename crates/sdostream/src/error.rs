@@ -36,4 +36,8 @@ pub enum SdoStreamError {
     InitialCountsLength { got: usize, expected: usize },
     #[error("initial_counts[{index}] must be finite and non-negative, got {count}")]
     InvalidInitialCount { index: usize, count: f64 },
+    #[error("neutral_ratio must be finite and > 0, got {neutral_ratio}")]
+    InvalidNeutralRatio { neutral_ratio: f64 },
+    #[error("max_weight must be finite and > 1, got {max_weight}")]
+    InvalidMaxWeight { max_weight: f64 },
 }

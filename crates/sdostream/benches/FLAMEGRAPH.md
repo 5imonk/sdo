@@ -113,6 +113,6 @@ rm -f perf.data perf.data.old
 Wall-Clock Query/Fit/Sort:
 
 ```bash
-cargo test -p sdostream --release profile_learn_parallel_phases -- --nocapture
+cargo test -p sdostream --features profile --release profile_learn_parallel_phases -- --nocapture
 # → crates/sdostream/benches/phase_profile_learn_parallel.txt
 ```

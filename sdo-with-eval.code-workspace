@@ -1,0 +1,23 @@
+{
+  "folders": [
+    {
+      "name": "sdo (library)",
+      "path": "."
+    },
+    {
+      "name": "sdo-eval",
+      "path": "../sdo-eval"
+    },
+    {
+      "name": "data",
+      "path": "../data"
+    }
+  ],
+  "settings": {
+    "debug.allowBreakpointsEverywhere": true,
+    "rust-analyzer.linkedProjects": [
+      "Cargo.toml",
+      "../sdo-eval/Cargo.toml"
+    ]
+  }
+}

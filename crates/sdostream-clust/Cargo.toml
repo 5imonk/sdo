@@ -5,6 +5,10 @@ edition.workspace = true
 license.workspace = true
 description = "SDOstream-clust — streaming clustering cutoffs on Sparse Data Observers"
 
+[features]
+default = []
+profile = ["sdostream/profile"]
+
 [dependencies]
 sdo = { path = "../sdo" }
 sdostream = { path = "../sdostream" }
@@ -14,3 +18,4 @@ log = "0.4"
 
 [dev-dependencies]
 approx = "0.5"
+rand = "0.8"

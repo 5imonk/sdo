@@ -4,14 +4,14 @@ Stand: 2026-08-05. Bench-Parameter wie Criterion `learn_parallel`:
 `chunk_size=512`, `n=10_000`, `dim=32`, `x=5`, `rho=0.1`, `(k ∈ {50, 200})`.
 
 Wiederholen: [`FLAMEGRAPH.md`](FLAMEGRAPH.md), Instant-Test
-`cargo test -p sdostream --release profile_learn_parallel_phases -- --nocapture`.
+`cargo test -p sdostream --features profile --release profile_learn_parallel_phases -- --nocapture`.
 
 ---
 
 ## Kurzfazit
 
 **Query (M-Tree kNN) dominiert.** Fit ist sekundär, Sort vernachlässigbar.
-Ein großer Teil von „Rest“ ist Repair (`update_nearest`). Parallel-Query zahlt spürbar
+Historisch lag ein großer Teil von „Rest“ bei Repair (`update_nearest`; inzwischen seeded Re-Query). Parallel-Query zahlt spürbar
 Lock-Contention im M-Tree.
 
 ---

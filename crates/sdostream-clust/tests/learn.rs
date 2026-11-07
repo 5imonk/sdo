@@ -161,8 +161,8 @@ fn learn_sampling_only_and_observe_only() {
 
     // Default: sampling on, observe off.
     let cfg_default = two_blob_config();
-    assert!(cfg_default.importance_weighted_sampling);
-    assert!(!cfg_default.importance_weighted_observe);
+    assert!(cfg_default.importance_weighted_sampling());
+    assert!(!cfg_default.importance_weighted_observe());
     let mut clust = SdoStreamClust::new(cfg_default).unwrap();
     let outs = clust.learn(&data, 4, Some(&times)).unwrap();
     assert_eq!(outs.len(), 4);
@@ -183,12 +183,19 @@ fn learn_sampling_only_and_observe_only() {
 fn complementarity_point_weight_prefers_gap_over_blob() {
     let mut clust = SdoStreamClust::new(two_blob_config()).unwrap();
     clust.model_mut().fit(0.0, &[]);
-    let near = clust
-        .model()
-        .point_complementarity_weights(&[&[0.05]], 1.0, 2.0)[0];
-    let gap = clust
-        .model()
-        .point_complementarity_weights(&[&[5.0]], 1.0, 2.0)[0];
+    clust.model_mut().refresh_density(0.0);
+    let near = clust.model().point_complementarity_weights(
+        &[&[0.05]],
+        1.0,
+        2.0,
+        sdostream_clust::ComplementarityRatioAgg::GeometricMean,
+    )[0];
+    let gap = clust.model().point_complementarity_weights(
+        &[&[5.0]],
+        1.0,
+        2.0,
+        sdostream_clust::ComplementarityRatioAgg::GeometricMean,
+    )[0];
     assert!(near < gap, "near={near} gap={gap}");
 }
 
@@ -200,7 +207,9 @@ fn invalid_complementarity_params_rejected() {
         .unwrap_err();
     assert!(matches!(
         err,
-        sdostream_clust::SdoStreamClustError::InvalidNeutralRatio { .. }
+        sdostream_clust::SdoStreamClustError::Stream(
+            sdostream::SdoStreamError::InvalidNeutralRatio { .. }
+        )
     ));
     let err = two_blob_config()
         .with_max_weight(1.0)
@@ -208,6 +217,8 @@ fn invalid_complementarity_params_rejected() {
         .unwrap_err();
     assert!(matches!(
         err,
-        sdostream_clust::SdoStreamClustError::InvalidMaxWeight { .. }
+        sdostream_clust::SdoStreamClustError::Stream(
+            sdostream::SdoStreamError::InvalidMaxWeight { .. }
+        )
     ));
 }

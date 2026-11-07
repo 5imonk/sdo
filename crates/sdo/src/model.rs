@@ -52,7 +52,7 @@ impl SdoModel {
     /// New model from config.
     pub fn new(config: &SdoConfig) -> Self {
         Self {
-            live: TreeIndex::new(),
+            live: TreeIndex::new(config.k),
             next_observer_index: 0,
             observers: Vec::new(),
             active_cutoff: None,
@@ -97,6 +97,12 @@ impl SdoModel {
         self.live.coords(obs)
     }
 
+    /// M-Tree observer–observer distance including identity epsilons
+    /// (`d + |ε_a − ε_b|`). See [`crate::tree_index::TreeIndex::distance_between`].
+    pub fn distance_between(&self, a: ObserverIndex, b: ObserverIndex) -> Option<f64> {
+        self.live.distance_between(a, b)
+    }
+
     pub fn insert_observer<I: Hash>(
         &mut self,
         coords: Vec<f64>,
@@ -129,19 +135,30 @@ impl SdoModel {
     }
 
     /// k-nearest live observers: `(ObserverIndex, distance)`.
-    pub fn knn(&self, point: &[f64], k_neighbors: usize) -> Vec<(ObserverIndex, f64)> {
-        self.live.knn(point, k_neighbors)
+    ///
+    /// `seed` is an optional known nearby observer for M-Tree pruning.
+    pub fn knn(
+        &self,
+        point: &[f64],
+        k_neighbors: usize,
+        seed: Option<ObserverIndex>,
+    ) -> Vec<(ObserverIndex, f64)> {
+        self.live.knn(point, k_neighbors, seed)
     }
 
-    /// k-NN that keeps searching until `k_neighbors` hits pass `is_active`.
+    /// k-NN that continues until `k_neighbors` hits pass `is_active`.
+    ///
+    /// Used by streaming models with a faded active predicate; prefer [`Self::knn_active`]
+    /// for batch models.
     pub fn knn_filtered(
         &self,
         point: &[f64],
         k_neighbors: usize,
+        seed: Option<ObserverIndex>,
         is_active: impl Fn(ObserverIndex) -> bool,
     ) -> Vec<(ObserverIndex, f64)> {
         self.live
-            .knn_filtered(point, k_neighbors, |entry_id, _count| {
+            .knn_filtered(point, k_neighbors, seed, |entry_id, _count| {
                 self.live
                     .observer_index(entry_id)
                     .is_some_and(|obs| is_active(obs))
@@ -151,8 +168,14 @@ impl SdoModel {
     /// k-nearest **active** observers via filtered live-tree kNN.
     ///
     /// Call [`Self::fit`] first when scoring in parallel so the cutoff is cached.
-    pub fn knn_active(&self, point: &[f64], k_neighbors: usize) -> Vec<(ObserverIndex, f64)> {
-        self.knn_filtered(point, k_neighbors, |obs| self.is_active(obs))
+    /// `seed` is an optional known nearby observer for M-Tree pruning.
+    pub fn knn_active(
+        &self,
+        point: &[f64],
+        k_neighbors: usize,
+        seed: Option<ObserverIndex>,
+    ) -> Vec<(ObserverIndex, f64)> {
+        self.knn_filtered(point, k_neighbors, seed, |obs| self.is_active(obs))
     }
 
     /// k-NN from a stored observer. `None` if `obs` is not in the tree.
@@ -165,48 +188,20 @@ impl SdoModel {
         self.live.knn_from_entry(obs, k_neighbors, include_self)
     }
 
-    /// k-NN from a stored observer until `k_neighbors` pass `is_active`.
-    ///
-    /// `include_inactive`: also return inactive neighbors inside that radius.
+    /// Filtered k-NN from a stored observer (custom active predicate).
     pub fn knn_filtered_from_observer(
         &self,
         obs: ObserverIndex,
         k_neighbors: usize,
         include_self: bool,
-        include_inactive: bool,
         is_active: impl Fn(ObserverIndex) -> bool,
     ) -> Option<Vec<(ObserverIndex, f64)>> {
-        self.knn_filtered_from_observer_min(
-            obs,
-            k_neighbors,
-            include_self,
-            include_inactive,
-            None,
-            None,
-            is_active,
-        )
-    }
-
-    /// Like [`Self::knn_filtered_from_observer`], restricted to `min < dist ≤ max`.
-    pub fn knn_filtered_from_observer_min(
-        &self,
-        obs: ObserverIndex,
-        k_neighbors: usize,
-        include_self: bool,
-        include_inactive: bool,
-        min_radius: Option<f64>,
-        max_radius: Option<f64>,
-        is_active: impl Fn(ObserverIndex) -> bool,
-    ) -> Option<Vec<(ObserverIndex, f64)>> {
-        self.live.knn_filtered_from_entry(
-            obs,
-            k_neighbors,
-            include_self,
-            include_inactive,
-            min_radius,
-            max_radius,
-            |entry_id, _count| self.live.observer_index(entry_id).is_some_and(&is_active),
-        )
+        self.live
+            .knn_filtered_from_entry(obs, k_neighbors, include_self, |entry_id, _count| {
+                self.live
+                    .observer_index(entry_id)
+                    .is_some_and(|idx| is_active(idx))
+            })
     }
 
     /// k-nearest **active** observers from a stored observer.
@@ -218,7 +213,7 @@ impl SdoModel {
         k_neighbors: usize,
         include_self: bool,
     ) -> Option<Vec<(ObserverIndex, f64)>> {
-        self.knn_filtered_from_observer(obs, k_neighbors, include_self, false, |idx| {
+        self.knn_filtered_from_observer(obs, k_neighbors, include_self, |idx| {
             self.is_active(idx)
         })
     }

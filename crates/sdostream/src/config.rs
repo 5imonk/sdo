@@ -1,5 +1,7 @@
 use sdo::SdoConfig;
 
+use crate::complementarity::ComplementarityRatioAgg;
+use crate::cutoff::CutoffConfig;
 use crate::error::{Result, SdoStreamError};
 use crate::init::InitialModelSpec;
 
@@ -30,6 +32,17 @@ pub struct SdoStreamConfig {
     /// Target sampling rate (samples per time unit).
     /// Expected samples per batch ≈ `rate * (t_batch_end − t_prev_batch_end)`.
     pub target_sampling_rate: f64,
+    /// Complementarity-weighted sampling (`w(p)`): parallel IPW via `sample_mask` + density weights.
+    /// Applies to both `fit` and `fit_predict` when enabled.
+    pub importance_weighted_sampling: bool,
+    /// Complementarity-weighted observe hits (`w(o)`). Off → `+1`.
+    pub importance_weighted_observe: bool,
+    /// Density ratio `r` at which complementarity weight is neutral (`w = 1`).
+    pub neutral_ratio: f64,
+    /// Asymptotic maximum complementarity weight.
+    pub max_weight: f64,
+    /// How neighbor ratios `d / cutoff_x` are aggregated into `r` (default: geometric mean).
+    pub complementarity_ratio_agg: ComplementarityRatioAgg,
 }
 
 impl SdoStreamConfig {
@@ -40,6 +53,19 @@ impl SdoStreamConfig {
             batch_mode: StreamBatchMode::Incremental,
             initial: InitialModelSpec::default(),
             target_sampling_rate: 2.0,
+            importance_weighted_sampling: true,
+            importance_weighted_observe: false,
+            neutral_ratio: 1.0,
+            max_weight: 2.0,
+            complementarity_ratio_agg: ComplementarityRatioAgg::GeometricMean,
+        }
+    }
+
+    /// Cutoff config for pure stream / density (no graph ranks).
+    pub fn density_cutoff_config(&self) -> CutoffConfig {
+        CutoffConfig {
+            x: self.x(),
+            chi: None,
         }
     }
 
@@ -56,6 +82,42 @@ impl SdoStreamConfig {
     pub fn with_initial(mut self, initial: InitialModelSpec) -> Self {
         self.initial = initial;
         self
+    }
+
+    pub fn with_importance_weighted(mut self, enabled: bool) -> Self {
+        self.importance_weighted_sampling = enabled;
+        self.importance_weighted_observe = enabled;
+        self
+    }
+
+    pub fn with_importance_weighted_sampling(mut self, enabled: bool) -> Self {
+        self.importance_weighted_sampling = enabled;
+        self
+    }
+
+    pub fn with_importance_weighted_observe(mut self, enabled: bool) -> Self {
+        self.importance_weighted_observe = enabled;
+        self
+    }
+
+    pub fn with_neutral_ratio(mut self, neutral_ratio: f64) -> Self {
+        self.neutral_ratio = neutral_ratio;
+        self
+    }
+
+    pub fn with_max_weight(mut self, max_weight: f64) -> Self {
+        self.max_weight = max_weight;
+        self
+    }
+
+    pub fn with_complementarity_ratio_agg(mut self, agg: ComplementarityRatioAgg) -> Self {
+        self.complementarity_ratio_agg = agg;
+        self
+    }
+
+    /// Density/`CutoffCache` and complementarity params are used when either IPW path is on.
+    pub fn uses_complementarity(&self) -> bool {
+        self.importance_weighted_sampling || self.importance_weighted_observe
     }
 
     pub fn k(&self) -> usize {
@@ -94,6 +156,18 @@ impl SdoStreamConfig {
         if let StreamBatchMode::Parallel { chunk_size } = self.batch_mode {
             if chunk_size == 0 {
                 return Err(SdoStreamError::InvalidChunkSize);
+            }
+        }
+        if self.uses_complementarity() {
+            if !self.neutral_ratio.is_finite() || self.neutral_ratio <= 0.0 {
+                return Err(SdoStreamError::InvalidNeutralRatio {
+                    neutral_ratio: self.neutral_ratio,
+                });
+            }
+            if !self.max_weight.is_finite() || self.max_weight <= 1.0 {
+                return Err(SdoStreamError::InvalidMaxWeight {
+                    max_weight: self.max_weight,
+                });
             }
         }
         self.initial.validate(self.k(), self.n_features())?;

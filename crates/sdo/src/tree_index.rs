@@ -15,9 +15,9 @@ pub(crate) struct TreeIndex {
 }
 
 impl TreeIndex {
-    pub(crate) fn new() -> Self {
+    pub(crate) fn new(expected_capacity: usize) -> Self {
         Self {
-            tree: MTree::with_distance(EuclideanDistance),
+            tree: MTree::with_capacity_hint(expected_capacity, EuclideanDistance),
             entry_by_observer: HashMap::new(),
             observer_by_entry: HashMap::new(),
         }
@@ -50,6 +50,24 @@ impl TreeIndex {
     pub(crate) fn coords(&self, obs: ObserverIndex) -> Option<Vec<f64>> {
         let entry = self.entry_by_observer.get(&obs)?;
         self.tree.key(*entry).map(|key| key.coords().to_vec())
+    }
+
+    /// M-Tree metric between two live observers: `‖coords‖₂ + |ε_a − ε_b|`.
+    ///
+    /// Must match tree kNN/annulus distances. Plain Euclidean without the identity
+    /// epsilons is **not** unique when two observers share coordinates.
+    pub(crate) fn distance_between(&self, a: ObserverIndex, b: ObserverIndex) -> Option<f64> {
+        if a == b {
+            return Some(0.0);
+        }
+        let entry_a = *self.entry_by_observer.get(&a)?;
+        let entry_b = *self.entry_by_observer.get(&b)?;
+        let key_a = self.tree.key(entry_a)?;
+        let key_b = self.tree.key(entry_b)?;
+        let eps_a = self.tree.epsilon(entry_a)?;
+        let eps_b = self.tree.epsilon(entry_b)?;
+        let base = EuclideanDistance::distance_slice(key_a.coords(), key_b.coords());
+        Some(base + (eps_a - eps_b).abs())
     }
 
     /// Insert under a known observer index (maps + tree).
@@ -87,48 +105,6 @@ impl TreeIndex {
         })
     }
 
-    pub(crate) fn knn(&self, point: &[f64], k_neighbors: usize) -> Vec<(ObserverIndex, f64)> {
-        if self.tree.size() == 0 || k_neighbors == 0 {
-            return Vec::new();
-        }
-        let needle = Point(point.to_vec());
-        let k_neighbors = k_neighbors.min(self.tree.size());
-        self.tree
-            .knn_search(&needle, k_neighbors, ())
-            .into_iter()
-            .filter_map(|(id, d)| {
-                let obs = self.observer_by_entry.get(&id).copied()?;
-                Some((obs, d))
-            })
-            .collect()
-    }
-
-    /// k-NN that continues until `k_neighbors` hits pass `is_active`.
-    pub(crate) fn knn_filtered(
-        &self,
-        point: &[f64],
-        k_neighbors: usize,
-        is_active: impl Fn(EntryId, &f64) -> bool,
-    ) -> Vec<(ObserverIndex, f64)> {
-        if self.tree.size() == 0 || k_neighbors == 0 {
-            return Vec::new();
-        }
-        let needle = Point(point.to_vec());
-        let k_neighbors = k_neighbors.min(self.tree.size());
-        self.tree
-            .knn_search(
-                &needle,
-                k_neighbors,
-                KnnConfig::new().with_active(is_active),
-            )
-            .into_iter()
-            .filter_map(|(id, d)| {
-                let obs = self.observer_by_entry.get(&id).copied()?;
-                Some((obs, d))
-            })
-            .collect()
-    }
-
     fn map_knn_hits(&self, hits: Vec<(EntryId, f64)>) -> Vec<(ObserverIndex, f64)> {
         hits.into_iter()
             .filter_map(|(id, d)| {
@@ -138,6 +114,53 @@ impl TreeIndex {
             .collect()
     }
 
+    fn seed_entry(&self, seed: Option<ObserverIndex>) -> Option<EntryId> {
+        seed.and_then(|obs| self.entry_id(obs))
+    }
+
+    /// k-NN from a needle point. Optional `seed` is a known nearby observer for pruning.
+    pub(crate) fn knn(
+        &self,
+        point: &[f64],
+        k_neighbors: usize,
+        seed: Option<ObserverIndex>,
+    ) -> Vec<(ObserverIndex, f64)> {
+        #[cfg(feature = "profile")]
+        crate::profile::record_query();
+        if self.tree.size() == 0 || k_neighbors == 0 {
+            return Vec::new();
+        }
+        let needle = Point(point.to_vec());
+        let k_neighbors = k_neighbors.min(self.tree.size());
+        let mut cfg = KnnConfig::new();
+        if let Some(id) = self.seed_entry(seed) {
+            cfg = cfg.seed(id);
+        }
+        self.map_knn_hits(self.tree.knn_search(&needle, k_neighbors, cfg))
+    }
+
+    /// k-NN that continues until `k_neighbors` hits pass `is_active`.
+    pub(crate) fn knn_filtered(
+        &self,
+        point: &[f64],
+        k_neighbors: usize,
+        seed: Option<ObserverIndex>,
+        is_active: impl Fn(EntryId, &f64) -> bool,
+    ) -> Vec<(ObserverIndex, f64)> {
+        #[cfg(feature = "profile")]
+        crate::profile::record_query();
+        if self.tree.size() == 0 || k_neighbors == 0 {
+            return Vec::new();
+        }
+        let needle = Point(point.to_vec());
+        let k_neighbors = k_neighbors.min(self.tree.size());
+        let mut cfg = KnnConfig::new().with_active(is_active);
+        if let Some(id) = self.seed_entry(seed) {
+            cfg = cfg.seed(id);
+        }
+        self.map_knn_hits(self.tree.knn_search(&needle, k_neighbors, cfg))
+    }
+
     /// k-NN from a stored observer. `None` if `obs` is not in the tree.
     pub(crate) fn knn_from_entry(
         &self,
@@ -145,6 +168,8 @@ impl TreeIndex {
         k_neighbors: usize,
         include_self: bool,
     ) -> Option<Vec<(ObserverIndex, f64)>> {
+        #[cfg(feature = "profile")]
+        crate::profile::record_query();
         let entry = self.entry_id(obs)?;
         if k_neighbors == 0 {
             return Some(Vec::new());
@@ -156,34 +181,20 @@ impl TreeIndex {
     }
 
     /// Filtered k-NN from a stored observer. `None` if `obs` is not in the tree.
-    ///
-    /// Continues until `k_neighbors` hits pass `is_active`. If `include_inactive`,
-    /// inactive neighbors inside that radius are returned as well.
-    /// `min_radius` / `max_radius` restrict to `min < dist ≤ max` (M-Tree annulus);
-    /// `None` is 0 / ∞.
     pub(crate) fn knn_filtered_from_entry(
         &self,
         obs: ObserverIndex,
         k_neighbors: usize,
         include_self: bool,
-        include_inactive: bool,
-        min_radius: Option<f64>,
-        max_radius: Option<f64>,
         is_active: impl Fn(EntryId, &f64) -> bool,
     ) -> Option<Vec<(ObserverIndex, f64)>> {
+        #[cfg(feature = "profile")]
+        crate::profile::record_query();
         let entry = self.entry_id(obs)?;
         if k_neighbors == 0 {
             return Some(Vec::new());
         }
-        let mut cfg = KnnConfig::new()
-            .with_active(is_active)
-            .include_inactive(include_inactive);
-        if let Some(r) = min_radius {
-            cfg = cfg.min_radius(r);
-        }
-        if let Some(r) = max_radius {
-            cfg = cfg.max_radius(r);
-        }
+        let cfg = KnnConfig::new().with_active(is_active);
         let hits = self
             .tree
             .knn_from_entry(entry, k_neighbors, include_self, cfg)?;
@@ -197,6 +208,8 @@ impl TreeIndex {
         min_radius: Option<f64>,
         max_radius: f64,
     ) -> Option<Vec<(ObserverIndex, f64)>> {
+        #[cfg(feature = "profile")]
+        crate::profile::record_query();
         let entry = self.entry_id(obs)?;
         let needle = self.tree.key(entry)?;
         let self_id = entry;

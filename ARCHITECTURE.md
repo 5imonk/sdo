@@ -19,7 +19,7 @@ sdo/                          # Workspace
 | `sdostream-clust`  | SDOclust: Distanz-Cutoffs, DFS-Komponenten, semantische Labels auf dem Stream-Modell         |
 
 
-`sdostream` nutzt `SdoModel` / `SdoConfig` aus `sdo` und erweitert sie um Zeit, Age und Sampling. `sdostream-clust` hält pro Observer eine **Nearest-Liste** (aktiv und idle) und mischt lokale/globale Cutoffs.
+`sdostream` nutzt `SdoModel` / `SdoConfig` aus `sdo` und erweitert sie um Zeit, Age und Sampling. `sdostream-clust` berechnet Graph-Cutoffs per M-Tree und mischt lokalen Cutoff mit dem Median der χ nächsten aktiven Nachbarn.
 
 ---
 
@@ -74,7 +74,7 @@ flowchart LR
 | `SdoModel`    | Observer im M-Tree (Koordinaten = Key, `obs_count` = Value), stabile `ObserverIndex`                 |
 | `tree_index`  | `ObserverIndex` ↔ `EntryId`; kNN, gefiltertes kNN, Annulus (`min < dist ≤ max`)                     |
 | `train::fit`  | Samplet `k` Observer, zählt Hits der `x` nächsten Nachbarn (parallel)                                |
-| `search`      | Score = `m`-te aktive Distanz, `m = ⌈x/2⌉`; `oversampling_x` ist derzeit `x` (gefiltertes kNN)     |
+| `search`      | Score = `m`-te aktive Distanz, `m = ⌈x/2⌉` (gefiltertes Active-kNN)                              |
 | `score`       | `score_samples(&mut model, …)`: erst `fit` (Cutoff cachen), dann parallel scoren                    |
 | `observer`    | Sortierordnung Active/Idle (`observer_gt` / `observer_ge`)                                           |
 
@@ -95,16 +95,16 @@ let scores = score_samples(&mut model, &data, n_rows, n_cols)?;
 
 - `k_idle = ⌊ρ·k⌋`, `n_active = k − k_idle`
 - Observer nach `obs_count` absteigend (Tie-Break: kleinerer Index)
-- Idle-Observer liegen in dünnen Regionen und gehen nicht in den Score ein (`knn_active` / `knn_filtered`)
+- Idle-Observer liegen in dünnen Regionen und gehen nicht in den Score ein (`knn_active`)
 
-### kNN-Filter (M-Tree)
+### kNN (M-Tree)
 
-- `knn` — `k` nächste **live** Observer
-- `knn_filtered` / `knn_active` — Suche läuft weiter, bis `k` **aktive** Treffer da sind (kein Oversampling `y = ⌈x/q⌉+2`)
-- `knn_filtered_from_observer` / `_min` — dasselbe ab einem gespeicherten Observer; optional Idle **innerhalb** des Radius (`include_inactive`); optional `min_radius` / `max_radius` (`min < dist ≤ max`)
-- `neighbors_annulus_from_observer` — alle anderen Live-Observer im Band (Range-Search, kein Active-Filter)
+- `knn(point, k, seed?)` — `k` nächste **live** Observer; optionaler Seed-Hint für Pruning
+- `knn_active(point, k, seed?)` — Suche bis `k` **aktive** Treffer; optionaler Seed
+- `knn_from_observer` / `knn_active_from_observer` — dasselbe ab einem gespeicherten Observer
+- `neighbors_annulus_from_observer` — alle anderen Live-Observer im Band (Range-Search)
 
-`sdostream::SdoStreamModel` spiegelt das als `knn_until_active_from_observer(_min)` und `neighbors_annulus_from_observer`.
+Streaming nutzt dieselbe Oberfläche; Active-Filter dort mit faded Counts.
 
 ---
 
@@ -180,9 +180,9 @@ flowchart TB
 | `RankCache`        | Cached faded Count-Summe und `worst_index`                                      |
 | `StreamSession`    | `last_index`, `last_batch_end_time` (Δt / Sampling-Fenster)                     |
 | `InitialModelSpec` | Bau der ersten `k` Observer                                                     |
-| `pipeline`         | Phasen query → sample → repair → fit → predict → age                            |
+| `pipeline`         | Phasen query → sample → seeded re-query → fit → predict → age                   |
 | `learn`            | Incremental vs. Parallel-Chunks                                                 |
-| `search`           | kNN (`x` Nachbarn, gefiltert aktiv außer `fit_only`), Repair, Score           |
+| `search`           | kNN (`x` Nachbarn, gefiltert aktiv außer `fit_only`), Score                     |
 | `sampler`          | `l ~ Binomial(n, p)`, `p = (rate·Δt)/n` (gewichtet: `/sum(w)`); niedrigste Keys |
 
 
@@ -278,8 +278,8 @@ sequenceDiagram
   S->>L: process_batch (1 Zeile)
   L->>C: knn query
   L->>M: sample? → worst_index → replace
-  L->>M: repair_nearest
-  L->>M: apply_fit_nearest
+  L->>C: seeded re-query
+  L->>M: observe nearest
   L->>L: predict_score
   L->>M: apply_batch_age_end
   S-->>U: score
@@ -318,10 +318,10 @@ sequenceDiagram
 ### Pipeline-Phasen (`process_batch`)
 
 1. **Query** — `x` Nachbarn (`knn` bei `fit_only`, sonst `knn_active`)
-2. **Sample/Replace** — Binomial-Maske aus Batch-Δt; Replace des Observers mit minimalem `obs/age`
-3. **Repair** — entfernte IDs streichen, neue Observer einfügen wenn näher
-4. **Fit** — für `x` Nachbarn: `obs_count ← faded(obs_count) + 1`
-5. **Predict** — `m`-te aktive Distanz, `m = ⌈x/2⌉`
+2. **Sample/Replace** — parallel über `sample_mask`: `l ~ Binomial`, dann die `l` niedrigsten Keys. Unweighted: Keys `s_i`. Mit Complementarity-IPW (`importance_weighted_sampling`, auch bei `fit`): einmal `refresh_density`, `w(p)` aus Query-`nearest` mit `r = agg_j(d/cutoff_x)` (Default geometric mean; alternativ max/min/mean/median), Keys `s_i/w_i`, Replace, danach erneut `refresh_density` (TODO: Weight-Change der neu gesampleten Punkte prüfen)
+3. **Re-Query** — nach Batch-Replace: volle kNN-Liste neu mit Seed aus vorherigem `nearest`
+4. **Observe/Fit** — für `x` Nachbarn: `obs_count ← faded(obs_count) + w` (`w = w(o)` wenn Observe-IPW an, sonst `1`)
+5. **Predict** — `m`-te aktive Distanz, `m = ⌈x/2⌉` (sonst seeded `knn_active`)
 6. **Batch age** — für alle Observer:
   `age ← f^(T_end − age_at)·age + Σ_t f^(T_end − t)`
 
@@ -343,20 +343,22 @@ sequenceDiagram
 ## Modulmap `sdostream`
 
 
-| Modul        | Inhalt                                                          |
-| ------------ | --------------------------------------------------------------- |
-| `stream`     | `SdoStream` API                                                 |
-| `config`     | `SdoStreamConfig`, `StreamBatchMode`                            |
-| `model`      | `SdoStreamModel`                                                |
-| `init`       | Initialmodell                                                   |
-| `learn`      | Batch-Orchestrierung                                            |
-| `pipeline`   | Phasen + `StreamSession`                                        |
-| `search`     | Query, Repair, Predict (`oversampling_x` → `x`)               |
-| `sampler`    | Sampling-Wahrscheinlichkeit                                     |
-| `observer`   | `StreamMeta`, Fading-Helfer, `observer_is_worse`                |
-| `rank_cache` | Worst/Summen-Cache                                              |
-| `batch`      | DTOs: `RowQuery`, `RowFit`, `RowOutcome`                        |
-| `error`      | `SdoStreamError`                                                |
+| Modul             | Inhalt                                                          |
+| ----------------- | --------------------------------------------------------------- |
+| `stream`          | `SdoStream` API                                                 |
+| `config`          | `SdoStreamConfig`, `StreamBatchMode`, Density-/IPW-Flags        |
+| `model`           | `SdoStreamModel` (+ optional skalarer `CutoffCache` bei IPW)    |
+| `cutoff`          | skalarer `CutoffCache` / `CutoffConfig` (`x`, optional `chi`)  |
+| `complementarity` | `w(p)` / `w(o)` Formel                                          |
+| `init`            | Initialmodell                                                   |
+| `learn`           | Batch-Orchestrierung                                            |
+| `pipeline`        | Phasen + `process_core` + `StreamSession`                       |
+| `search`          | Query / seeded Re-Query, Predict                                |
+| `sampler`         | Sampling-Wahrscheinlichkeit                                     |
+| `observer`        | `StreamMeta`, Fading-Helfer, `observer_is_worse`                |
+| `rank_cache`      | Worst/Summen-Cache                                              |
+| `batch`           | DTOs: `RowQuery`, `RowFit`, `RowOutcome`                        |
+| `error`           | `SdoStreamError`                                                |
 
 
 ---
@@ -369,7 +371,7 @@ sequenceDiagram
 
 ## SDOstream-clust (`crates/sdostream-clust`)
 
-Clustering auf dem Stream-Modell: Distanz-Cutoffs, Zusammenhangskomponenten, semantische Labels (`L_ω`). Referenz: dSalmon `SDOcluststream.h`.
+Clustering auf dem Stream-Modell: **Graph**-Cutoffs (ActiveOnly), DFS-Komponenten, semantische Labels (`L_ω`). Density + Complementarity-IPW liegen in `sdostream`. Referenz: dSalmon `SDOcluststream.h`.
 
 ```mermaid
 flowchart TB
@@ -377,31 +379,29 @@ flowchart TB
   SdoStreamClust --> SdoStreamClustModel
   SdoStreamClustConfig --> SdoStreamConfig
   SdoStreamClustModel --> SdoStreamModel
-  SdoStreamClustModel --> CutoffCache
+  SdoStreamModel --> CutoffCache["Optional scalar CutoffCache density and graph"]
+  SdoStreamClustModel --> ClusterGraph
   SdoStreamClustModel --> ClusterLabelState
-  CutoffCache --> nearest["per-observer nearest lists"]
-  PipelineC["pipeline::process"] --> SdoStreamClustModel
+  ClusterGraph --> CutoffCache
+  PipelineC["pipeline::process"] --> process_core["sdostream::process_core"]
+  PipelineC --> SdoStreamClustModel
 ```
 
 | Typ / Feld | Rolle |
 | ---------- | ----- |
 | `SdoStreamClust` | Fassade analog `SdoStream`; Outcomes inkl. Cluster-Label |
-| `SdoStreamClustConfig` | `stream` plus `chi` (`f64`: Prop in `(0,1]` → `max(3, ⌊chi·k⌋)`, oder absolute Ganzzahl `≥ 3`), `zeta`, `e` (Min. Komponentengröße, Default `3`), `nearest_radius_safeguard` (`ε`, Default `0.2`), `nearest_chi_safeguard` (Default `0`), `importance_weighted_sampling` (Default an) / `importance_weighted_observe` (Default aus) |
-| `SdoStreamClustModel` | `SdoStreamModel` + `CutoffCache` + Labels |
-| `CutoffCache` | `nearest` (Distanz aufsteigend, aktiv **und** idle, nicht auf `χ` gekürzt), `local`, lagged `global`, DFS-`clusters` (nur Komponenten mit Größe ≥ `e`) |
+| `SdoStreamClustConfig` | `stream` plus `chi`, `zeta`, `e`; IPW-Flags auf `stream` |
+| `SdoStreamClustModel` | `SdoStreamModel` + `ClusterGraph` + Labels |
+| `ClusterGraph` | DFS über ζ-blended graph cutoffs; Komponentengröße ≥ `e` |
 
-### Nearest-Listen und Cutoffs
+### Graph-Cutoffs und Cluster
 
-Nach Stream-`fit` (Active/Idle) repariert `CutoffCache` die Listen inkrementell:
+1. `graph_cutoff(o)` = Distanz zum `χ`-ten **aktiven** Nachbarn (M-Tree, skalar gecacht).
+2. `final(o) = ζ · graph_cutoff(o) + (1 − ζ) · median(graph_cutoff der χ nächsten Aktiven von o)`.
+3. Kante nur bei beidseitigem Final-Cutoff (`d < final(a) ∧ d < final(b)`).
+4. **Cluster:** DFS-Komponenten mit Größe ≥ `e`.
 
-1. Neue Live-Observer und frisch aktive in bestehende Listen einfügen, wenn näher als das Listenende; entfernte IDs streichen.
-2. **Coverage:** mindestens `χ + nearest_chi_safeguard` aktive Nachbarn; alle Live-Observer im Ball `global · (1 + ε)` (Annulus-Fill ab der aktuellen Listenreichweite, dann `knn_until_active_from_observer_min` falls noch zu wenige Aktive).
-3. **Lokal:** Distanz zum `χ`-ten **aktiven** Nachbarn in der Liste.
-4. **Global:** Median der Locals; DFS nutzt den **lagged** Wert der vorherigen Epoche (`final = ζ · local + (1 − ζ) · global`).
-5. Kante im Graph nur wenn die Distanz **beidseitig** unter dem jeweiligen Final-Cutoff liegt.
-6. **Cluster:** nur DFS-Komponenten mit Größe ≥ `e` (Default `3`) erhalten semantische Labels.
-
-Pipeline: query → sample → repair `nearest` (Stream) → observe → **cluster fit** (Listen + DFS + Labels) → predict (Score + Label) → age.
+Pipeline: `process_core` (Stream: query/sample/observe inkl. IPW) → **cluster fit** (Graph + DFS + Labels) → predict (Score + Label) → age.
 
 ---
 

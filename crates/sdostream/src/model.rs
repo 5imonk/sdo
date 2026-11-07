@@ -7,9 +7,32 @@ use sdo::{
 };
 
 use crate::config::SdoStreamConfig;
+use crate::cutoff::CutoffCache;
 use crate::error::{Result, SdoStreamError};
 use crate::observer::{batch_age, faded_age, faded_obs_count, StreamMeta};
 use crate::rank_cache::RankCache;
+
+/// First still-live observer from a previous kNN result (M-Tree seed hint).
+pub fn seed_from_nearest(
+    nearest: &[(ObserverIndex, f64)],
+    is_live: impl Fn(ObserverIndex) -> bool,
+) -> Option<ObserverIndex> {
+    nearest
+        .iter()
+        .find_map(|&(obs, _)| is_live(obs).then_some(obs))
+}
+
+fn rank_distance(hits: &[(ObserverIndex, f64)], rank: usize) -> Option<f64> {
+    if rank == 0 || hits.is_empty() {
+        return None;
+    }
+    let (_, d) = if hits.len() >= rank {
+        hits[rank - 1]
+    } else {
+        *hits.last()?
+    };
+    (d.is_finite() && d > 0.0).then_some(d)
+}
 
 /// Dynamic streaming SDO model: [`SdoModel`] core plus fading and per-observer times.
 pub struct SdoStreamModel {
@@ -17,16 +40,25 @@ pub struct SdoStreamModel {
     pub(crate) stream_meta: HashMap<ObserverIndex, StreamMeta>,
     pub(crate) fading: f64,
     rank_cache: RwLock<RankCache>,
+    /// Scalar density / graph cutoff cache.
+    ///
+    /// Allocated when complementarity IPW is enabled, and/or when clustering enables graph
+    /// ranks via [`Self::enable_cutoff_cache`] / [`Self::set_cutoff_config`].
+    cutoff: Option<CutoffCache>,
 }
 
 impl SdoStreamModel {
     /// Empty model (no observers yet); hyperparameters from `config`.
     pub fn new(config: &SdoStreamConfig) -> Self {
+        let cutoff = config
+            .uses_complementarity()
+            .then(|| CutoffCache::new(config.density_cutoff_config()));
         Self {
             core: SdoModel::new(&config.base),
             stream_meta: HashMap::new(),
             fading: config.fading(),
             rank_cache: RwLock::new(RankCache::new()),
+            cutoff,
         }
     }
 
@@ -133,6 +165,18 @@ impl SdoStreamModel {
         }
     }
 
+    /// Like [`Self::is_active`], but returns `false` when the active cutoff is cold
+    /// (e.g. mid-sampling after insert/replace invalidated the cache).
+    ///
+    /// Prefer this when the active cutoff may be cold (e.g. mid-sampling after replace);
+    /// graph ranks are refreshed properly after the next [`Self::fit`].
+    pub fn is_active_or_false(&self, obs: ObserverIndex) -> bool {
+        if self.core.active_cutoff_cached().is_none() {
+            return false;
+        }
+        self.is_active(obs)
+    }
+
     /// Whether `obs` is SDO-active under the faded count cutoff stored on [`Self::core`].
     ///
     /// Requires a prior [`Self::fit`] after the last cutoff-invalidating core mutation.
@@ -164,6 +208,11 @@ impl SdoStreamModel {
 
     pub fn coords(&self, obs: ObserverIndex) -> Option<Vec<f64>> {
         self.core.coords(obs)
+    }
+
+    /// M-Tree metric between two observers (`d + |ε_a − ε_b|`).
+    pub fn distance_between(&self, a: ObserverIndex, b: ObserverIndex) -> Option<f64> {
+        self.core.distance_between(a, b)
     }
 
     /// Raw fit observation count stored in the tree (unfaded).
@@ -211,13 +260,35 @@ impl SdoStreamModel {
         }
     }
 
-    pub fn knn(&self, point: &[f64], k_neighbors: usize) -> Vec<(ObserverIndex, f64)> {
-        self.core.knn(point, k_neighbors)
+    /// k-nearest live observers. `seed` is an optional nearby observer for M-Tree pruning.
+    pub fn knn(
+        &self,
+        point: &[f64],
+        k_neighbors: usize,
+        seed: Option<ObserverIndex>,
+    ) -> Vec<(ObserverIndex, f64)> {
+        self.core.knn(point, k_neighbors, seed)
     }
 
-    pub fn knn_active(&self, point: &[f64], k_neighbors: usize) -> Vec<(ObserverIndex, f64)> {
+    /// k-nearest **active** observers (stream faded cutoff). Optional `seed` for pruning.
+    pub fn knn_active(
+        &self,
+        point: &[f64],
+        k_neighbors: usize,
+        seed: Option<ObserverIndex>,
+    ) -> Vec<(ObserverIndex, f64)> {
         self.core
-            .knn_filtered(point, k_neighbors, |obs| self.is_active(obs))
+            .knn_filtered(point, k_neighbors, seed, |obs| self.is_active(obs))
+    }
+
+    /// k-nearest other live observers from a stored observer.
+    pub fn knn_from_observer(
+        &self,
+        obs: ObserverIndex,
+        k_neighbors: usize,
+        include_self: bool,
+    ) -> Option<Vec<(ObserverIndex, f64)>> {
+        self.core.knn_from_observer(obs, k_neighbors, include_self)
     }
 
     /// k-nearest **active** observers from a stored observer (after [`Self::fit`]).
@@ -227,46 +298,8 @@ impl SdoStreamModel {
         k_neighbors: usize,
         include_self: bool,
     ) -> Option<Vec<(ObserverIndex, f64)>> {
-        self.knn_until_active_from_observer(obs, k_neighbors, include_self, false)
-    }
-
-    /// k-NN until `k_neighbors` actives; optionally include idle inside that radius.
-    pub fn knn_until_active_from_observer(
-        &self,
-        obs: ObserverIndex,
-        k_neighbors: usize,
-        include_self: bool,
-        include_inactive: bool,
-    ) -> Option<Vec<(ObserverIndex, f64)>> {
-        self.knn_until_active_from_observer_min(
-            obs,
-            k_neighbors,
-            include_self,
-            include_inactive,
-            None,
-            None,
-        )
-    }
-
-    /// Like [`Self::knn_until_active_from_observer`], restricted to `min < dist ≤ max`.
-    pub fn knn_until_active_from_observer_min(
-        &self,
-        obs: ObserverIndex,
-        k_neighbors: usize,
-        include_self: bool,
-        include_inactive: bool,
-        min_radius: Option<f64>,
-        max_radius: Option<f64>,
-    ) -> Option<Vec<(ObserverIndex, f64)>> {
-        self.core.knn_filtered_from_observer_min(
-            obs,
-            k_neighbors,
-            include_self,
-            include_inactive,
-            min_radius,
-            max_radius,
-            |idx| self.is_active(idx),
-        )
+        self.core
+            .knn_filtered_from_observer(obs, k_neighbors, include_self, |idx| self.is_active(idx))
     }
 
     /// Other live observers in `min < dist ≤ max` (`min = None` → `dist ≤ max`).
@@ -278,6 +311,95 @@ impl SdoStreamModel {
     ) -> Option<Vec<(ObserverIndex, f64)>> {
         self.core
             .neighbors_annulus_from_observer(obs, min_radius, max_radius)
+    }
+
+    /// Whether a [`CutoffCache`] is allocated.
+    pub fn has_density_cache(&self) -> bool {
+        self.cutoff.is_some()
+    }
+
+    /// Allocate or replace the cutoff cache (used by clustering to enable `chi`).
+    pub fn enable_cutoff_cache(&mut self, config: crate::cutoff::CutoffConfig) {
+        self.cutoff = Some(CutoffCache::new(config));
+    }
+
+    /// Update cutoff config in place (e.g. set `chi` from clust).
+    pub fn set_cutoff_config(&mut self, config: crate::cutoff::CutoffConfig) {
+        match self.cutoff.as_mut() {
+            Some(cache) => cache.set_config(config),
+            None => self.cutoff = Some(CutoffCache::new(config)),
+        }
+    }
+
+    /// Ensure density cutoffs are cached for every live observer. No-op without a cache.
+    pub fn refresh_density(&mut self) {
+        let mut cache = match self.cutoff.take() {
+            Some(c) => c,
+            None => return,
+        };
+        cache.ensure_densities(self);
+        self.cutoff = Some(cache);
+    }
+
+    /// Density cutoff (x-th other live neighbor). Uses cache when warm; else M-Tree.
+    pub fn model_density(&self, obs: ObserverIndex) -> Option<f64> {
+        if let Some(d) = self.cutoff.as_ref().and_then(|c| c.cached_density(obs)) {
+            return Some(d);
+        }
+        let x = self.x();
+        if x == 0 {
+            return None;
+        }
+        let hits = self.knn_from_observer(obs, x, false)?;
+        rank_distance(&hits, x)
+    }
+
+    /// Graph cutoff (χ-th active neighbor); `None` if graph ranks are disabled / missing.
+    pub fn model_graph_cutoff(&self, obs: ObserverIndex) -> Option<f64> {
+        if let Some(d) = self.cutoff.as_ref().and_then(|c| c.cached_graph(obs)) {
+            return Some(d);
+        }
+        let chi = self.cutoff.as_ref()?.config().chi?;
+        if chi == 0 || !self.is_active_or_false(obs) {
+            return None;
+        }
+        let hits = self.knn_active_from_observer(obs, chi, false)?;
+        rank_distance(&hits, chi)
+    }
+
+    /// Fill / refresh a single graph cutoff in the cache.
+    pub fn ensure_graph_cutoff(&mut self, obs: ObserverIndex) -> Option<f64> {
+        let mut cache = self.cutoff.take()?;
+        let d = cache.graph_cutoff(self, obs);
+        self.cutoff = Some(cache);
+        d
+    }
+
+    /// Ensure graph cutoffs for all active observers (after [`Self::fit`]).
+    pub fn ensure_active_graph_cutoffs(&mut self) {
+        let mut cache = match self.cutoff.take() {
+            Some(c) => c,
+            None => return,
+        };
+        cache.ensure_active_graphs(self);
+        self.cutoff = Some(cache);
+    }
+
+    pub fn density_cache(&self) -> Option<&CutoffCache> {
+        self.cutoff.as_ref()
+    }
+
+    pub fn cutoff_cache_mut(&mut self) -> Option<&mut CutoffCache> {
+        self.cutoff.as_mut()
+    }
+
+    fn with_cutoff_mut(&mut self, f: impl FnOnce(&mut CutoffCache, &SdoStreamModel)) {
+        let mut cache = match self.cutoff.take() {
+            Some(c) => c,
+            None => return,
+        };
+        f(&mut cache, self);
+        self.cutoff = Some(cache);
     }
 
     /// All observer slots with stream metadata (active and idle).
@@ -334,6 +456,9 @@ impl SdoStreamModel {
             handle.observer_index,
             now,
         );
+        self.with_cutoff_mut(|cache, _model| {
+            cache.on_live_changed(None);
+        });
         Ok(handle)
     }
 
@@ -349,10 +474,27 @@ impl SdoStreamModel {
             .write()
             .expect("rank cache lock")
             .on_remove(worst);
-        self.insert(coords, now)
+        let handle = self.core.insert_observer(coords, 1.0, &now.to_bits())?;
+        self.stream_meta.insert(
+            handle.observer_index,
+            StreamMeta {
+                obs_at: now,
+                age: 1.0,
+                age_at: now,
+            },
+        );
+        self.rank_cache.write().expect("rank cache lock").on_insert(
+            self,
+            handle.observer_index,
+            now,
+        );
+        self.with_cutoff_mut(|cache, _model| {
+            cache.on_live_changed(Some(worst));
+        });
+        Ok(handle)
     }
 
-    /// Apply fit from repaired `nearest`; updates **obs_count** only (not `age`).
+    /// Apply fit from a fresh `nearest` list; updates **obs_count** only (not `age`).
     ///
     /// `weight` is added to each of up to `x` neighbors (plain SDO uses `1.0`). Age remains
     /// unweighted via [`Self::age`].
@@ -377,15 +519,14 @@ impl SdoStreamModel {
         mut weight_of: impl FnMut(ObserverIndex) -> f64,
     ) {
         let x = self.x();
+        let seed = seed_from_nearest(nearest, |obs| self.has_observer(obs));
         let fresh;
         let to_observe = if nearest.len() < x {
-            // TODO: Ranged knn possible as well to calculate only farther neighbors than whats known from nearest
             fresh = if fit_only {
-                self.knn(point, x)
+                self.knn(point, x, seed)
             } else {
-                // Replace/prior rows may have dirty'd the cutoff; knn_active needs fit first.
                 self.fit(now);
-                self.knn_active(point, x)
+                self.knn_active(point, x, seed)
             };
             fresh.as_slice()
         } else {
@@ -466,6 +607,22 @@ mod tests {
     use crate::init::{InitialCounts, InitialModelSpec, InitialPoints};
     use rand_chacha::rand_core::SeedableRng;
     use rand_chacha::ChaCha8Rng;
+
+    #[test]
+    fn density_cache_only_when_complementarity_enabled() {
+        let with_ipw = SdoStreamConfig::new(4, 2, 0.5, 0, 100.0, 2);
+        assert!(with_ipw.uses_complementarity());
+        assert!(SdoStreamModel::new(&with_ipw).has_density_cache());
+
+        let plain = SdoStreamConfig::new(4, 2, 0.5, 0, 100.0, 2)
+            .with_importance_weighted_sampling(false)
+            .with_importance_weighted_observe(false);
+        assert!(!plain.uses_complementarity());
+        let mut model = SdoStreamModel::new(&plain);
+        assert!(!model.has_density_cache());
+        model.refresh_density(); // no-op
+        assert!(model.model_density(0).is_none());
+    }
 
     #[test]
     fn active_cutoff_uses_faded_counts_not_raw() {

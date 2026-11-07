@@ -1,12 +1,14 @@
 use rand_chacha::rand_core::SeedableRng;
 use rand_chacha::ChaCha8Rng;
+#[cfg(feature = "profile")]
+use sdo::ProfileReport;
 
 use crate::batch::StepOutcome;
 use crate::config::SdoStreamConfig;
 use crate::error::{Result, SdoStreamError};
 use crate::learn::{learn, learn_point};
 use crate::model::SdoStreamModel;
-use crate::pipeline::{process_point, PhaseTimings, StreamSession};
+use crate::pipeline::{process_point, StreamSession};
 use crate::search::{query_and_score, score_chunk};
 use crate::StreamBatchMode;
 
@@ -155,23 +157,26 @@ impl SdoStream {
                 chunk_size,
                 &mut self.rng,
                 &mut self.session,
+                #[cfg(feature = "profile")]
                 None,
             ),
         };
         Ok(outcomes)
     }
 
-    /// Like [`learn`], but accumulates wall-clock time for query / sort / fit / rest.
+    /// Like [`learn`], but accumulates wall-clock time, M-Tree query counts, and visit stats.
     ///
-    /// Used for phase attribution when `perf`/flamegraph is unavailable.
-    pub fn learn_with_phase_timings(
+    /// Requires `--features profile`. Phase breakdown is defined for the parallel chunk
+    /// pipeline; incremental mode still runs but sections stay mostly empty.
+    #[cfg(feature = "profile")]
+    pub fn learn_with_profile(
         &mut self,
         data: &[f64],
         n_rows: usize,
         times: Option<&[f64]>,
-    ) -> Result<(Vec<StepOutcome>, PhaseTimings)> {
+    ) -> Result<(Vec<StepOutcome>, ProfileReport)> {
         if n_rows == 0 {
-            return Ok((Vec::new(), PhaseTimings::default()));
+            return Ok((Vec::new(), ProfileReport::default()));
         }
         let n_cols = data.len() / n_rows;
         if n_cols != self.config.n_features() {
@@ -201,10 +206,9 @@ impl SdoStream {
             None => (0..n_rows).map(|i| i as f64).collect(),
         };
 
-        let mut timings = PhaseTimings::default();
+        let mut report = ProfileReport::default();
         let outcomes = match self.config.batch_mode {
             StreamBatchMode::Incremental => {
-                // Phase breakdown is defined for the parallel chunk pipeline only.
                 let mut outcomes = Vec::with_capacity(n_rows);
                 for i in 0..n_rows {
                     let start = i * self.config.n_features();
@@ -230,10 +234,10 @@ impl SdoStream {
                 chunk_size,
                 &mut self.rng,
                 &mut self.session,
-                Some(&mut timings),
+                Some(&mut report),
             ),
         };
-        Ok((outcomes, timings))
+        Ok((outcomes, report))
     }
 
     /// Read-only outlier score for a single point (no model update).

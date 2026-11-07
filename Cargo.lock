@@ -495,7 +495,6 @@ dependencies = [
  "approx",
  "criterion",
  "log",
- "mtree",
  "rand",
  "rand_chacha",
  "rayon",
@@ -510,6 +509,7 @@ version = "0.1.0"
 dependencies = [
  "approx",
  "log",
+ "rand",
  "rand_chacha",
  "sdo",
  "sdostream",
