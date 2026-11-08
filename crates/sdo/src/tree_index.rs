@@ -1,15 +1,20 @@
 use std::collections::HashMap;
 use std::hash::Hash;
 
-use mtree::distance::EuclideanDistance;
-use mtree::{DuplicateKey, EntryId, KnnConfig, MTree, Point, RangeSearchConfig, SearchConfig};
+use mtree::{
+    DuplicateKey, EntryId, EuclideanDistance, KnnConfig, MTree, Point, RangeSearchConfig,
+    SearchConfig,
+};
+use mtree::stats::DescendantCounter;
 
 /// Stabile Observer-Identität (monoton vergeben, nie wiederverwendet).
 pub type ObserverIndex = usize;
 
+type ObserverTree = MTree<Point, f64, f64, DescendantCounter, EuclideanDistance>;
+
 /// M-Tree plus ObserverIndex ↔ EntryId maps.
 pub(crate) struct TreeIndex {
-    pub(crate) tree: MTree<Point, f64>,
+    pub(crate) tree: ObserverTree,
     pub(crate) entry_by_observer: HashMap<ObserverIndex, EntryId>,
     pub(crate) observer_by_entry: HashMap<EntryId, ObserverIndex>,
 }
