@@ -25,6 +25,8 @@ sdo/
 
 **Evaluation** (ARFF reports for `sdostream-clust`) lives on the orphan branch `eval/standalone` in a sibling worktree, e.g. `../sdo-eval`. It depends on this library via path or GitHub.
 
+**Benchmarks / profiling harness** live on the orphan branch `benches/standalone` in a sibling worktree, e.g. `../sdo-benches`. The optional library `profile` feature stays here; Criterion suites and phase-profile tooling do not.
+
 
 **`sdo`** (batch): `SdoConfig` carries `k`, `x`, `rho`, `n_features`, `seed`; `SdoModel::new(&config)` builds the empty M-Tree model. Observer coords live in the M-Tree key, observation counts in the value; stable `ObserverIndex` values and `HashMap`s map to tree handles. `fit` validates that data width matches `n_features` (does not overwrite it).
 
@@ -121,15 +123,6 @@ cargo test -p sdostream-clust
 ```
 
 Details: [crates/sdo/tests/README.md](crates/sdo/tests/README.md), [crates/sdostream/tests/README.md](crates/sdostream/tests/README.md).
-
-## Benchmarks
-
-```bash
-cargo bench -p sdo
-cargo bench -p sdostream
-```
-
-Details: [crates/sdo/benches/README.md](crates/sdo/benches/README.md), [crates/sdostream/benches/README.md](crates/sdostream/benches/README.md). HTML-Reports unter `target/criterion/`.
 
 ## References
 

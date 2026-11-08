@@ -22,8 +22,3 @@ bench = false
 
 [dev-dependencies]
 approx = "0.5"
-criterion = { version = "0.5", features = ["html_reports"] }
-
-[[bench]]
-name = "sdo_bench"
-harness = false

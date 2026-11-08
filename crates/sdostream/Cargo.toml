@@ -22,9 +22,3 @@ bench = false
 
 [dev-dependencies]
 approx = "0.5"
-criterion = { version = "0.5", features = ["html_reports"] }
-serde_json = "1"
-
-[[bench]]
-name = "sdostream_bench"
-harness = false
