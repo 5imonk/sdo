@@ -1,27 +1,29 @@
 # SDOstream Parallel-Pfad — Optimierungsideen
 
 Ideen zum Merken, **nicht** als Roadmap oder TODO zum sofortigen Umsetzen.
-Stand: nach Rust-Benches und Profiling `learn_parallel` (2026-08-05).
+Stand: Feature-Branch `feature/stream-point-perf` (mtree 2.0); ältere Instant/`perf`-Zahlen von 2026-08-05.
 
 Messung: [`benches/PROFILE_FINDINGS.md`](benches/PROFILE_FINDINGS.md)
 (Instant-Phasen + `perf`; Anleitung [`benches/FLAMEGRAPH.md`](benches/FLAMEGRAPH.md)).
 
 ## Kontext
 
-Im `StreamBatchMode::Parallel`-Pfad sind bereits parallel (Rayon):
+Im `StreamBatchMode::Parallel`-Pfad sind bereits parallel (Rayon, nur wenn Chunk `> 1` Zeile):
 
-- Phase 1: Query / kNN auf Modell-Snapshot (`query_chunk`)
-- Phase 3: Seeded Re-Query nach Replace (kein manuelles Nearest-Repair mehr)
+- Phase 1: Query / kNN auf Modell-Snapshot
+- Phase 3: Seeded **Full-Requery** nach Replace (bewusst; kein partielles Repair)
 - Phase 5: Predict (`score`)
 
 Sequentiell (Modell-Mutation):
 
 - Phase 2: Sample/Replace
-- Phase 4: Fit (`update_observations` pro Zeile)
-- Phase 6: Age (`update_age`)
+- Phase 4: Observe / Fit
+- Phase 6: Age
 - Worst-Queue: `observers_worst_first` vor Replace
 
-Parallel gewinnt heute vor allem durch paralleles Query. Weitere Rayon auf Mutationsphasen ohne Snapshot-/Merge-Semantik ist algorithmisch heikel.
+**Bereits umgesetzt (Hot Path):** TLS-Needle-Reuse in `TreeIndex::knn*`, wiederverwendete Chunk-`rows` + Timestamp-Slices in `learn`, sequentieller Fast-Path bei `n ≤ 1`.
+
+Parallel gewinnt vor allem durch paralleles Query/Requery. Weitere Rayon auf Mutationsphasen ohne Snapshot-/Merge-Semantik ist algorithmisch heikel.
 
 ### Was das Profile sagt (kurz)
 
@@ -40,17 +42,15 @@ Parallel gewinnt heute vor allem durch paralleles Query. Weitere Rayon auf Mutat
 
 ### 1. `chunk_size` tunen (einfach, kein Code) — weiter hoch
 
-- Zu klein → Rayon-Overhead; zu groß → längere sequentielle Fit/Sample-Phase, ältere Query-Snapshots.
-- Sweep: `crates/sdostream/benches` (`learn_chunk_size`). Default oft `512`.
-- Findings: Query und Rest teilen sich ~80%+ — Chunk-Größe verschiebt diese Balance spürbar; zuerst messen.
+- Zu klein (`1`/`8`) → Rayon-Overhead (bei `n≤1` inzwischen sequentieller Fast-Path); zu groß → längere sequentielle Sample/Observe-Phase, ältere Query-Snapshots.
+- Praktischer Desktop-Bereich: **`128..=512`** (Benches oft `512`; Profile-Tests `128`). Sweep: `learn_chunk_size`.
+- Findings: Query und Rest teilen sich ~80%+ — Chunk-Größe verschiebt diese Balance spürbar; nach Code-Änderungen neu messen.
 
-### 2. Allokationen im Hot Path (einfach–mittel) — hoch (perf: malloc/free)
+### 2. Allokationen im Hot Path — teilweise erledigt
 
-Ort: `learn_chunk` (`learn.rs`), `sample_and_replace` (`pipeline.rs`), kNN-Ergebnisvektoren.
+Erledigt: TLS-Needle in `sdo::tree_index` / `train`; `learn` ohne Index-/Timestamp-Kopie, `rows`-Buffer-Reuse.
 
-- Pro Chunk neu: `indices`, `points`, `timestamps` — Buffer wiederverwenden oder Index-Range + Slice.
-- `replace(..., point.to_vec(), ...)` kopiert jeden Sample.
-- Findings: `malloc` / `_int_free` / `memmove` sichtbar unter Query und `update_nearest` — weniger temporäre `Vec`s in kNN/Repair hilft Query *und* Rest.
+Offen: kNN-Hit-`Vec`s, `replace` muss Coords weiterhin besitzen (`to_vec` beim Insert).
 
 ### 3. kNN / M-Tree (mittel–schwer) — höchster Hebel laut Profile
 
@@ -64,15 +64,11 @@ Findings-getrieben (Priorität innerhalb dieser Idee):
 4. **SIMD-Distanz** — bereits `euclidean_f64_simd_avx` im Profile, aber nur ~1.5% Self → **nachrangig** gegenüber Locks/Tree.
 5. Optional: approximatives kNN nur im Parallel-Mode (bewusst andere Scores dokumentieren).
 
-### 4. Repair entlasten (`update_nearest`) (mittel) — neu aus perf
+### 4. Partielles Requery / nearest-Repair — bewusst **nicht** angehen
 
-Ort: `search.rs` (`update_nearest`, `insert_sampled_observers`).
+Heute: nach jedem Replace im Chunk **Full-Requery** aller Zeilen (seeded). Teuer (~Query-Anteil), aber einfach und korrekt.
 
-- Findings: ~8% Self-Time; Teil des Instant-„Rest“ (~27–36%).
-- Weniger Arbeit wenn `batch_new` leer (Fast-Path nur `retain` / skip).
-- Distanz zu neuen Observern: heute skalarer Loop in `observer_distance` — an SIMD-/gemeinsamen Distanz-Helper anbinden falls Repair nach Query-Opt noch groß ist.
-- Alloc: `nearest.push` / `retain` ohne unnötige Reallocs; Kapazität vorhalten.
-- Vermeiden, dass Repair oder Predict erneut volles `knn` triggert (`score_point` / Fit-Requery), wenn die Liste nach Repair schon reicht.
+Theoretisches Potenzial: nur „stale“ Zeilen neu abfragen. **Problem:** neu eingefügte Observer können in *jeder* Query erscheinen — Skip nur bei toten Hits ist korrectheitsgefährlich. Historisches `update_nearest`-Repair war teuer an Komplexität *und* Runtime. Full-Requery bleibt der Trade-off.
 
 ### 5. Fit entlasten (`update_observations`) (mittel) — nachrangig solange Fit ≪ Query
 
@@ -104,18 +100,18 @@ Ort: `model.rs`.
 
 ---
 
-## Priorität (nach Findings 2026-08-05)
+## Priorität (aktualisiert)
 
-| Priorität | Maßnahme | Begründung aus Profile |
-|-----------|----------|-------------------------|
-| Hoch | M-Tree / kNN: **Locks**, Traversal, `knn_need` | Query ~55%; Mutex+`ObjectNode::key` Top-Self |
-| Hoch | Alloc / Buffer-Reuse / weniger `to_vec` | malloc/free im Hot Path |
-| Hoch | `chunk_size` sweep + nachmessen | verschiebt Query vs. Rest |
-| Mittel | Repair (`update_nearest`) schlanker | ~8% Self; großer Rest-Anteil |
-| Niedrig–Mittel | Fit-Batching / weniger Fit-Requery | Fit ~6–14%; Requery trifft wieder kNN |
+| Priorität | Maßnahme | Begründung |
+|-----------|----------|------------|
+| Hoch | M-Tree / kNN: Traversal, ggf. Contention neu profilen (mtree 2.0 ohne Mutex?) | Query+Requery ~55% |
+| Hoch | `chunk_size` sweep + nachmessen (`128..=512`) | verschiebt Query vs. Rest |
+| Mittel | Fit-Batching / weniger Fit-interne Requery | Fit ~6–14% |
+| Später | ClustFit (Graph-kNN / DFS) schlanker | skaliert mit `#actives·χ` |
 | Niedrig | Top-m Worst statt Fullsort | Sort ~1–3% bei k≤200 |
 | Später | SIMD-Distanz weiter tunen | schon da, ~1.5% Self |
-| Später | `update_age`-Layout | nicht dominant im aktuellen Profile |
+| **Nicht** | Partielles Requery / nearest-Repair | Korrektheit + Komplexität |
+| Erledigt | TLS-Needle, learn-Buffer, `n≤1` ohne Rayon | — |
 
 ## Verwandte Dateien
 

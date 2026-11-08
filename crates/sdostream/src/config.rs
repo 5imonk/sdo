@@ -10,7 +10,10 @@ use crate::init::InitialModelSpec;
 pub enum StreamBatchMode {
     /// Point-by-point: exact semantics (default).
     Incremental,
-    /// Chunked: phase 1 and 3 use rayon; phase 1 uses model snapshot at chunk start.
+    /// Chunked batching: query / re-query / predict use Rayon when `chunk_size > 1`;
+    /// phase-1 query uses the model snapshot at chunk start. Prefer `chunk_size` in
+    /// roughly `128..=512` on desktop; `1` behaves like Incremental but still shares
+    /// the chunked pipeline (and skips Rayon for single-row chunks).
     Parallel { chunk_size: usize },
 }
 

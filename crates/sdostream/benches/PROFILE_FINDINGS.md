@@ -1,18 +1,22 @@
 # learn_parallel — Profiling Findings
 
-Stand: 2026-08-05. Bench-Parameter wie Criterion `learn_parallel`:
-`chunk_size=512`, `n=10_000`, `dim=32`, `x=5`, `rho=0.1`, `(k ∈ {50, 200})`.
+Stand Instant (mtree 2.0 / `feature/stream-point-perf`): siehe
+[`phase_profile_learn_parallel.txt`](phase_profile_learn_parallel.txt)
+(`chunk_size=128`, `n=10_000`, `dim=32`, 3 Repeats). Ältere `perf`-Zahlen unten: 2026-08-05.
 
 Wiederholen: [`FLAMEGRAPH.md`](FLAMEGRAPH.md), Instant-Test
-`cargo test -p sdostream --features profile --release profile_learn_parallel_phases -- --nocapture`.
+`cargo test -p sdostream --features profile --release profile_learn_parallel_phases -- --nocapture`
+(und analog `-p sdostream-clust` für ClustFit).
 
 ---
 
 ## Kurzfazit
 
-**Query (M-Tree kNN) dominiert.** Fit ist sekundär, Sort vernachlässigbar.
-Historisch lag ein großer Teil von „Rest“ bei Repair (`update_nearest`; inzwischen seeded Re-Query). Parallel-Query zahlt spürbar
-Lock-Contention im M-Tree.
+**sdostream:** Query + Full-Requery zusammen oft ~40–50%; bei `k=200` rücken Sample/Sort stärker nach vorne.
+Full-Requery nach Replace bleibt bewusst (kein partielles Repair).
+**sdostream-clust:** bei `k=200` dominiert **ClustFit** (~50%) — bewusst später.
+
+`Mutex::lock_contended` in älteren Traces: unter **mtree 2.0** kein Tree-`Mutex` mehr; bei Bedarf neu mit `perf` prüfen.
 
 ---
 

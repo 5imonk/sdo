@@ -48,29 +48,27 @@ pub fn learn(
         };
         n_rows
     ];
+    let mut rows: Vec<&[f64]> = Vec::with_capacity(chunk_size.min(n_rows));
     let mut row = 0usize;
 
     while row < n_rows {
         let chunk_end = (row + chunk_size).min(n_rows);
-        let indices: Vec<usize> = (row..chunk_end).collect();
-        if indices.is_empty() {
+        if row >= chunk_end {
             break;
         }
 
-        let rows: Vec<&[f64]> = indices
-            .iter()
-            .map(|&i| {
-                let start = i * n_cols;
-                &points[start..start + n_cols]
-            })
-            .collect();
-        let ts: Vec<f64> = indices.iter().map(|&i| timestamps[i]).collect();
+        rows.clear();
+        rows.extend((row..chunk_end).map(|i| {
+            let start = i * n_cols;
+            &points[start..start + n_cols]
+        }));
+        let ts = &timestamps[row..chunk_end];
 
         let batch = process(
             model,
             config,
             &rows,
-            &ts,
+            ts,
             false,
             rng,
             session.last_batch_end_time,
@@ -78,18 +76,15 @@ pub fn learn(
             report.as_deref_mut(),
         );
 
-        for (idx, (score, sampled, label)) in indices.iter().zip(batch.iter()) {
-            out[*idx] = ClustStepOutcome {
+        for (i, (score, sampled, label)) in (row..chunk_end).zip(batch.iter()) {
+            out[i] = ClustStepOutcome {
                 score: *score,
                 sampled: *sampled,
                 label: *label,
             };
         }
 
-        if let Some(&last_i) = indices.last() {
-            session.advance(timestamps[last_i], indices.len());
-        }
-
+        session.advance(timestamps[chunk_end - 1], chunk_end - row);
         row = chunk_end;
     }
     out

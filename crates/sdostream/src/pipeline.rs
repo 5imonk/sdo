@@ -62,7 +62,7 @@ pub fn replace(
         }
     };
     let handle = model
-        .replace(worst, point.to_vec(), now)
+        .replace(worst, point, now)
         .expect("replace with new coords");
     Some(handle.observer_index)
 }
@@ -76,14 +76,25 @@ pub fn query(
     #[cfg(feature = "profile")] report: &mut Option<&mut ProfileReport>,
 ) -> Vec<Vec<(ObserverIndex, f64)>> {
     let run = || {
-        points
-            .par_iter()
-            .map(|&point| {
-                #[cfg(feature = "profile")]
-                let _guard = SectionGuard::new(ProfileSection::Query);
-                query_point(model, point, fit_only, None)
-            })
-            .collect()
+        if points.len() <= 1 {
+            points
+                .iter()
+                .map(|&point| {
+                    #[cfg(feature = "profile")]
+                    let _guard = SectionGuard::new(ProfileSection::Query);
+                    query_point(model, point, fit_only, None)
+                })
+                .collect()
+        } else {
+            points
+                .par_iter()
+                .map(|&point| {
+                    #[cfg(feature = "profile")]
+                    let _guard = SectionGuard::new(ProfileSection::Query);
+                    query_point(model, point, fit_only, None)
+                })
+                .collect()
+        }
     };
     #[cfg(feature = "profile")]
     {
@@ -285,23 +296,36 @@ pub fn requery(
     #[cfg(feature = "profile")]
     {
         maybe_profile_scope(ProfileSection::Requery, report, || {
-            nearest
-                .par_iter_mut()
-                .zip(points.par_iter())
-                .for_each(|(nearest_row, &point)| {
+            if points.len() <= 1 {
+                for (nearest_row, &point) in nearest.iter_mut().zip(points.iter()) {
                     let _guard = SectionGuard::new(ProfileSection::Requery);
                     *nearest_row = requery_point(model, point, fit_only, nearest_row);
-                });
+                }
+            } else {
+                nearest
+                    .par_iter_mut()
+                    .zip(points.par_iter())
+                    .for_each(|(nearest_row, &point)| {
+                        let _guard = SectionGuard::new(ProfileSection::Requery);
+                        *nearest_row = requery_point(model, point, fit_only, nearest_row);
+                    });
+            }
         });
     }
     #[cfg(not(feature = "profile"))]
     {
-        nearest
-            .par_iter_mut()
-            .zip(points.par_iter())
-            .for_each(|(nearest_row, &point)| {
+        if points.len() <= 1 {
+            for (nearest_row, &point) in nearest.iter_mut().zip(points.iter()) {
                 *nearest_row = requery_point(model, point, fit_only, nearest_row);
-            });
+            }
+        } else {
+            nearest
+                .par_iter_mut()
+                .zip(points.par_iter())
+                .for_each(|(nearest_row, &point)| {
+                    *nearest_row = requery_point(model, point, fit_only, nearest_row);
+                });
+        }
     }
 }
 
@@ -398,16 +422,29 @@ pub fn predict(
 
     let run = || {
         model.fit(chunk_end_time);
-        points
-            .par_iter()
-            .zip(nearest.par_iter())
-            .zip(sampled_flags.into_par_iter())
-            .map(|((&point, nearest_row), sampled)| {
-                #[cfg(feature = "profile")]
-                let _guard = SectionGuard::new(ProfileSection::Predict);
-                (score(nearest_row, model, point), sampled)
-            })
-            .collect()
+        if points.len() <= 1 {
+            points
+                .iter()
+                .zip(nearest.iter())
+                .zip(sampled_flags.into_iter())
+                .map(|((&point, nearest_row), sampled)| {
+                    #[cfg(feature = "profile")]
+                    let _guard = SectionGuard::new(ProfileSection::Predict);
+                    (score(nearest_row, model, point), sampled)
+                })
+                .collect()
+        } else {
+            points
+                .par_iter()
+                .zip(nearest.par_iter())
+                .zip(sampled_flags.into_par_iter())
+                .map(|((&point, nearest_row), sampled)| {
+                    #[cfg(feature = "profile")]
+                    let _guard = SectionGuard::new(ProfileSection::Predict);
+                    (score(nearest_row, model, point), sampled)
+                })
+                .collect()
+        }
     };
     #[cfg(feature = "profile")]
     {
@@ -592,7 +629,7 @@ mod tests {
         let mut model = full_model(2, 2);
         let obs0 = model.core.iter_nodes().next().map(|(idx, _)| idx).unwrap();
         let nearest = vec![(obs0, 0.1), (obs0, 0.2)];
-        model.replace(obs0, vec![5.0, 5.0], 1.0).unwrap();
+        model.replace(obs0, &[5.0, 5.0], 1.0).unwrap();
         model.observe(&nearest, &[0.0, 0.0], 1.0, false, 1.0);
         assert!(!model.has_observer(obs0));
     }
@@ -604,7 +641,7 @@ mod tests {
         model.fit(0.0);
         let nearest = query_point(&model, &point, false, None);
         let stale = nearest[0].0;
-        model.replace(stale, vec![5.0, 5.0], 1.0).unwrap();
+        model.replace(stale, &[5.0, 5.0], 1.0).unwrap();
         model.fit(1.0);
         let refreshed = requery_point(&model, &point, false, &nearest);
         assert!(refreshed.iter().all(|&(o, _)| model.has_observer(o)));
@@ -621,7 +658,7 @@ mod tests {
         let nearest1 = query_point(&model, &p1, false, None);
 
         let worst = model.worst_index(1.0).unwrap();
-        let handle = model.replace(worst, p0.to_vec(), 1.0).unwrap();
+        let handle = model.replace(worst, &p0, 1.0).unwrap();
         let new_obs = handle.observer_index;
         model.fit(1.0);
         let refreshed = requery_point(&model, &p1, false, &nearest1);

@@ -444,7 +444,7 @@ mod tests {
         let worst = model.stream.worst_index(0.0).expect("live observers");
         model
             .stream
-            .replace(worst, p0.to_vec(), 0.0)
+            .replace(worst, &p0, 0.0)
             .expect("replace gap point");
         model.refresh_density(0.0);
 
