@@ -11,6 +11,66 @@ rust/
   mtree/        # optional local patch
 ```
 
+## Latest results (2026-11-08)
+
+Measured against sibling checkouts **`sdo` `e41775a`** + **`mtree` `v2.0.0`** (`38b5d1f`), path deps + local mtree patch. Suite defaults: `n=10_000`, base `chunk=256`, `dim=32`, `x=5`, `rate=0.2`, IPW on, `chi=0.15` (clust).
+
+| Artifact | Path |
+|----------|------|
+| Instant phases + M-Tree visits | [`out/phase_profile.md`](out/phase_profile.md), [`out/phase_profile.tsv`](out/phase_profile.tsv) |
+| Criterion HTML | `target/criterion/report/index.html` |
+| Criterion table dump | [`out/criterion_summary.md`](out/criterion_summary.md) |
+| Interpretation / backlog | [`PROFILE_FINDINGS.md`](PROFILE_FINDINGS.md), [`OPTIMIZATION_IDEAS.md`](OPTIMIZATION_IDEAS.md) |
+| `perf` status | [`out/perf_status.md`](out/perf_status.md) |
+
+`out/` and `target/` are gitignored; regenerate with the commands below.
+
+### Instant wall-clock (`k_rate`, `rate=0.2`, mean over seeds×repeats)
+
+| kind | k | total_s | query% | density% | requery% | observe% | clust_fit% | q+req% |
+|------|--:|--------:|-------:|---------:|---------:|---------:|-----------:|-------:|
+| sdostream | 50 | 0.054 | 22 | 8 | 25 | 17 | — | 47 |
+| sdostream | 200 | 0.125 | 17 | 36 | 18 | 9 | — | 35 |
+| sdostream | 500 | 0.403 | 11 | 60 | 12 | 4 | — | 23 |
+| sdostream-clust | 50 | 0.099 | 14 | 4 | 14 | 10 | 24 | 28 |
+| sdostream-clust | 200 | 0.513 | 6 | 10 | 6 | 2 | **67** | 12 |
+| sdostream-clust | 500 | 2.693 | 2 | 10 | 2 | 1 | **83** | 4 |
+
+- **stream:** Density/IPW dominates at `k≥200`; Query+Requery shrinks with `k`.
+- **clust:** ClustFit dominates at `k≥200`.
+- Visits (stream k=200): ~28k queries / ~0.94M routing / ~0.83M leaves (see phase profile for full table).
+
+### Criterion means (seed 42, `n=10_000`)
+
+| Case | Mean |
+|------|-----:|
+| stream `k50` / `k200` / `k500` @ rate 0.2 | 60 / 147 / 388 ms |
+| clust `k50` / `k200` / `k500` @ rate 0.2 | 111 / 536 ms / 2.39 s |
+| stream chunk 256 / 512 / 2048 | 158 / 131 / 94 ms |
+| clust chunk 256 / 512 / 2048 | 467 / 292 / 142 ms |
+| batch `sdo_fit` k50/200/500 dim32 | 5.9 / 17.7 / 35.5 ms |
+| batch `sdo_score` k50/200/500 dim32 | 7.7 / 20.4 / 37.1 ms |
+
+Chunk `1` is pathological (stream ~4.6 s, clust ~82 s Criterion) — prefer `≥128`.
+
+### `perf` / flamegraph
+
+**Not refreshed on this machine** (`kernel.perf_event_paranoid=4`, no `CAP_PERFMON`). Attempted `cargo flamegraph` → *Failure to open any events for recording*.
+
+Replacement for self-time attribution: Instant sections + M-Tree `routing`/`leaves` in `out/phase_profile.*`. Historical Aug-2026 `perf` symbols (mtree **v1**, incl. `Mutex::lock_contended`) live only under [`PROFILE_FINDINGS.md`](PROFILE_FINDINGS.md) §3 and are **not** current for mtree 2.0.
+
+When permissions allow:
+
+```bash
+./scripts/flamegraph_learn.sh stream
+# or:
+CARGO_PROFILE_BENCH_DEBUG=true cargo flamegraph \
+  --bench stream -o out/flamegraph_stream.svg -- k200_rate0.2_seed42
+perf report -i perf.data --stdio --no-children --percent-limit 1 | head -80
+```
+
+Details: [`FLAMEGRAPH.md`](FLAMEGRAPH.md).
+
 ## Dependency
 
 Default in [`Cargo.toml`](Cargo.toml): path deps on `../sdo/crates/{sdo,sdostream,sdostream-clust}`.
@@ -53,26 +113,25 @@ The API field is **samples per time unit** (`> 0`), not a hard `[0,1]` bound. Be
 ## Commands
 
 ```bash
-# All benches (slow)
-cargo bench
+# Instant phase matrix (+ visits) → out/phase_profile.{md,tsv}
+./scripts/run_phase_profile.sh
+# or: cargo run --release --features profile --bin phase_profile
 
-# One group / filter
+# Full Criterion matrix (slow) → target/criterion/report/index.html
+./scripts/run_matrix.sh
+# Filters:
 cargo bench --bench stream -- sdostream_k_rate
 cargo bench --bench clust -- sdostream_clust_chunk
 cargo bench --bench batch -- sdo_fit
 
-# HTML
-# → target/criterion/report/index.html
-
-# Phase profile (Instant sections; needs library `profile` feature)
-cargo run --release --features profile --bin phase_profile
-# → out/phase_profile.tsv , out/phase_profile.md
-
-./scripts/run_matrix.sh
-./scripts/run_phase_profile.sh
+# Markdown dump of Criterion means → out/criterion_summary.md
+python3 scripts/summarize_criterion.py
 ```
 
-Flamegraph / `perf`: see [`FLAMEGRAPH.md`](FLAMEGRAPH.md).
+## Findings / ideas
+
+- [`PROFILE_FINDINGS.md`](PROFILE_FINDINGS.md) — Instant + Criterion interpretation; historical `perf` appendix only
+- [`OPTIMIZATION_IDEAS.md`](OPTIMIZATION_IDEAS.md) — backlog (not a roadmap)
 
 ## Relation to `main`
 

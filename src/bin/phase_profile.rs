@@ -243,16 +243,24 @@ fn secs(d: Duration) -> f64 {
     d.as_secs_f64()
 }
 
+fn total_routing(t: &ProfileReport) -> u64 {
+    t.sections.iter().map(|s| s.routing_nodes).sum()
+}
+
+fn total_leaves(t: &ProfileReport) -> u64 {
+    t.sections.iter().map(|s| s.leaves).sum()
+}
+
 fn write_tsv(path: &PathBuf, rows: &[Row]) -> std::io::Result<()> {
     let mut out = String::from(
         "kind\tgroup\tk\trate\tchunk\tdim\tx\tchi\tseed\trepeat\ttotal_s\t\
          query_s\tdensity_s\tsample_s\tsort_s\trequery_s\tobserve_s\tpredict_s\tage_s\tclust_fit_s\t\
-         query_calls\ttotal_query_calls\n",
+         query_calls\ttotal_query_calls\ttotal_routing\ttotal_leaves\n",
     );
     for r in rows {
         let t = &r.report;
         out.push_str(&format!(
-            "{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{:.6}\t{:.6}\t{:.6}\t{:.6}\t{:.6}\t{:.6}\t{:.6}\t{:.6}\t{:.6}\t{:.6}\t{}\t{}\n",
+            "{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{:.6}\t{:.6}\t{:.6}\t{:.6}\t{:.6}\t{:.6}\t{:.6}\t{:.6}\t{:.6}\t{:.6}\t{}\t{}\t{}\t{}\n",
             r.kind.as_str(),
             r.group,
             r.k,
@@ -275,6 +283,8 @@ fn write_tsv(path: &PathBuf, rows: &[Row]) -> std::io::Result<()> {
             secs(t.section(ProfileSection::ClustFit).duration),
             t.section(ProfileSection::Query).query_calls,
             t.total_query_calls(),
+            total_routing(t),
+            total_leaves(t),
         ));
     }
     fs::write(path, out)
@@ -338,6 +348,144 @@ fn write_md(path: &PathBuf, rows: &[Row]) -> std::io::Result<()> {
                     "| {} | {} | {:.3} |\n",
                     kind.as_str(),
                     chunk,
+                    sum / n as f64
+                ));
+            }
+        }
+    }
+    out.push('\n');
+
+    // Phase shares + M-Tree visits for primary stream/clust at rate=0.2
+    out.push_str("## k_rate phase shares + visits (rate=0.2, mean over seeds×repeats)\n\n");
+    out.push_str(
+        "| kind | k | total_s | query% | density% | sample% | sort% | requery% | observe% | predict% | age% | clust_fit% | q+req% | queries | routing | leaves |\n\
+         |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|\n",
+    );
+    let sections = [
+        ProfileSection::Query,
+        ProfileSection::Density,
+        ProfileSection::Sample,
+        ProfileSection::Sort,
+        ProfileSection::Requery,
+        ProfileSection::Observe,
+        ProfileSection::Predict,
+        ProfileSection::Age,
+        ProfileSection::ClustFit,
+    ];
+    for kind in [Kind::Stream, Kind::Clust] {
+        for &k in &KS {
+            let sel: Vec<&Row> = rows
+                .iter()
+                .filter(|r| {
+                    r.group == "k_rate"
+                        && r.kind.as_str() == kind.as_str()
+                        && r.k == k
+                        && (r.rate - 0.2).abs() < 1e-12
+                })
+                .collect();
+            if sel.is_empty() {
+                continue;
+            }
+            let n = sel.len() as f64;
+            let mean_total: f64 = sel.iter().map(|r| secs(r.report.total_duration())).sum::<f64>() / n;
+            let mut pcts = [0.0f64; 9];
+            for (i, &sec) in sections.iter().enumerate() {
+                let mean_sec: f64 = sel
+                    .iter()
+                    .map(|r| secs(r.report.section(sec).duration))
+                    .sum::<f64>()
+                    / n;
+                pcts[i] = if mean_total > 0.0 {
+                    100.0 * mean_sec / mean_total
+                } else {
+                    0.0
+                };
+            }
+            let mean_q: f64 = sel.iter().map(|r| r.report.total_query_calls() as f64).sum::<f64>() / n;
+            let mean_r: f64 = sel.iter().map(|r| total_routing(&r.report) as f64).sum::<f64>() / n;
+            let mean_l: f64 = sel.iter().map(|r| total_leaves(&r.report) as f64).sum::<f64>() / n;
+            out.push_str(&format!(
+                "| {} | {} | {:.3} | {:.1} | {:.1} | {:.1} | {:.1} | {:.1} | {:.1} | {:.1} | {:.1} | {:.1} | {:.1} | {:.0} | {:.0} | {:.0} |\n",
+                kind.as_str(),
+                k,
+                mean_total,
+                pcts[0],
+                pcts[1],
+                pcts[2],
+                pcts[3],
+                pcts[4],
+                pcts[5],
+                pcts[6],
+                pcts[7],
+                pcts[8],
+                pcts[0] + pcts[4],
+                mean_q,
+                mean_r,
+                mean_l,
+            ));
+        }
+    }
+    out.push('\n');
+
+    out.push_str("## dim / x / chi mean total seconds (seed 42)\n\n");
+    out.push_str("| kind | group | param | mean_total_s |\n|---|---|---|---:|\n");
+    for kind in [Kind::Stream, Kind::Clust] {
+        for &dim in &DIMS_CHECK {
+            let mut sum = 0.0;
+            let mut n = 0usize;
+            for r in rows.iter().filter(|r| {
+                r.group == "dim" && r.kind.as_str() == kind.as_str() && r.dim == dim
+            }) {
+                sum += secs(r.report.total_duration());
+                n += 1;
+            }
+            if n > 0 {
+                out.push_str(&format!(
+                    "| {} | dim | {} | {:.3} |\n",
+                    kind.as_str(),
+                    dim,
+                    sum / n as f64
+                ));
+            }
+        }
+        for &x in &XS {
+            let mut sum = 0.0;
+            let mut n = 0usize;
+            for r in rows.iter().filter(|r| {
+                r.group == "x" && r.kind.as_str() == kind.as_str() && r.x == x
+            }) {
+                sum += secs(r.report.total_duration());
+                n += 1;
+            }
+            if n > 0 {
+                out.push_str(&format!(
+                    "| {} | x | {} | {:.3} |\n",
+                    kind.as_str(),
+                    x,
+                    sum / n as f64
+                ));
+            }
+        }
+    }
+    for &k in &KS {
+        for &chi in &CHIS {
+            let mut sum = 0.0;
+            let mut n = 0usize;
+            for r in rows.iter().filter(|r| {
+                r.group == "chi"
+                    && r.kind.as_str() == Kind::Clust.as_str()
+                    && r.k == k
+                    && (r.chi - chi).abs() < 1e-12
+            }) {
+                sum += secs(r.report.total_duration());
+                n += 1;
+            }
+            if n > 0 {
+                out.push_str(&format!(
+                    "| {} | chi | k{} χ{} | {:.3} |\n",
+                    Kind::Clust.as_str(),
+                    k,
+                    fmt_chi(chi),
                     sum / n as f64
                 ));
             }
