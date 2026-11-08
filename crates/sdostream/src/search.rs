@@ -153,14 +153,16 @@ pub fn score_chunk(
 ) -> Vec<f64> {
     model.fit(now);
     let model = &*model;
-    (0..n_rows)
-        .into_par_iter()
-        .map(|i| {
-            let start = i * n_cols;
-            let row = &data[start..start + n_cols];
-            query_and_score(model, row)
-        })
-        .collect()
+    let score_row = |i: usize| {
+        let start = i * n_cols;
+        let row = &data[start..start + n_cols];
+        query_and_score(model, row)
+    };
+    if n_rows <= 1 {
+        (0..n_rows).map(score_row).collect()
+    } else {
+        (0..n_rows).into_par_iter().map(score_row).collect()
+    }
 }
 
 #[cfg(test)]

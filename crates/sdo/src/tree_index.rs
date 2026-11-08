@@ -1,3 +1,4 @@
+use std::cell::RefCell;
 use std::collections::HashMap;
 use std::hash::Hash;
 
@@ -11,6 +12,21 @@ use mtree::stats::DescendantCounter;
 pub type ObserverIndex = usize;
 
 type ObserverTree = MTree<Point, f64, f64, DescendantCounter, EuclideanDistance>;
+
+thread_local! {
+    /// Reused needle buffer for point→kNN (avoids `Point(point.to_vec())` per query).
+    static QUERY_NEEDLE: RefCell<Point> = RefCell::new(Point(Vec::new()));
+}
+
+/// Fill the TLS needle from `coords` and run `f`. Not re-entrant on the same thread.
+fn with_query_needle<R>(coords: &[f64], f: impl FnOnce(&Point) -> R) -> R {
+    QUERY_NEEDLE.with(|cell| {
+        let mut needle = cell.borrow_mut();
+        needle.0.clear();
+        needle.0.extend_from_slice(coords);
+        f(&needle)
+    })
+}
 
 /// M-Tree plus ObserverIndex ↔ EntryId maps.
 pub(crate) struct TreeIndex {
@@ -135,13 +151,14 @@ impl TreeIndex {
         if self.tree.size() == 0 || k_neighbors == 0 {
             return Vec::new();
         }
-        let needle = Point(point.to_vec());
         let k_neighbors = k_neighbors.min(self.tree.size());
         let mut cfg = KnnConfig::new();
         if let Some(id) = self.seed_entry(seed) {
             cfg = cfg.seed(id);
         }
-        self.map_knn_hits(self.tree.knn_search(&needle, k_neighbors, cfg))
+        with_query_needle(point, |needle| {
+            self.map_knn_hits(self.tree.knn_search(needle, k_neighbors, cfg))
+        })
     }
 
     /// k-NN that continues until `k_neighbors` hits pass `is_active`.
@@ -157,13 +174,14 @@ impl TreeIndex {
         if self.tree.size() == 0 || k_neighbors == 0 {
             return Vec::new();
         }
-        let needle = Point(point.to_vec());
         let k_neighbors = k_neighbors.min(self.tree.size());
         let mut cfg = KnnConfig::new().with_active(is_active);
         if let Some(id) = self.seed_entry(seed) {
             cfg = cfg.seed(id);
         }
-        self.map_knn_hits(self.tree.knn_search(&needle, k_neighbors, cfg))
+        with_query_needle(point, |needle| {
+            self.map_knn_hits(self.tree.knn_search(needle, k_neighbors, cfg))
+        })
     }
 
     /// k-NN from a stored observer. `None` if `obs` is not in the tree.

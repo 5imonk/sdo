@@ -465,7 +465,7 @@ impl SdoStreamModel {
     pub fn replace(
         &mut self,
         worst: ObserverIndex,
-        coords: Vec<f64>,
+        coords: &[f64],
         now: f64,
     ) -> std::result::Result<ObserverHandle, DuplicateKey> {
         self.core.remove_observer(worst);
@@ -474,7 +474,7 @@ impl SdoStreamModel {
             .write()
             .expect("rank cache lock")
             .on_remove(worst);
-        let handle = self.core.insert_observer(coords, 1.0, &now.to_bits())?;
+        let handle = self.core.insert_observer(coords.to_vec(), 1.0, &now.to_bits())?;
         self.stream_meta.insert(
             handle.observer_index,
             StreamMeta {

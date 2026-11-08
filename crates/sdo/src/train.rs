@@ -1,3 +1,4 @@
+use std::cell::RefCell;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -12,6 +13,10 @@ use crate::error::Result;
 use crate::model::SdoModel;
 use crate::score::validate_shape;
 use crate::tree_index::ObserverIndex;
+
+thread_local! {
+    static FIT_NEEDLE: RefCell<Point> = RefCell::new(Point(Vec::new()));
+}
 
 pub fn fit(data: &[f64], n_rows: usize, n_cols: usize, config: &SdoConfig) -> Result<SdoModel> {
     validate_shape(data, n_rows, n_cols)?;
@@ -42,8 +47,13 @@ pub fn fit(data: &[f64], n_rows: usize, n_cols: usize, config: &SdoConfig) -> Re
 
     (0..n_rows).into_par_iter().for_each(|i| {
         let start = i * n_cols;
-        let needle = Point(data[start..start + n_cols].to_vec());
-        let knn = tree.knn_search(&needle, config.x, ());
+        let row = &data[start..start + n_cols];
+        let knn = FIT_NEEDLE.with(|cell| {
+            let mut needle = cell.borrow_mut();
+            needle.0.clear();
+            needle.0.extend_from_slice(row);
+            tree.knn_search(&needle, config.x, ())
+        });
         for (id, _) in knn {
             if let Some(&obs) = observer_by_entry.get(&id) {
                 if let Some(counter) = counters.get(&obs) {

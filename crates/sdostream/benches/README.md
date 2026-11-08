@@ -37,6 +37,7 @@ cargo bench -p sdostream -- learn_chunk_tree/active_k500_d128
 ## Hinweise
 
 - Deutlich langsamer als Batch-`sdo`, da jeder Schritt das Modell aktualisiert.
+- **`chunk_size`:** Desktop-Faustregel **`128..=512`**. Darunter Rayon-/Chunk-Overhead; darüber längere sequentielle Sample/Observe-Phasen und älterer Query-Snapshot. Single-Row-Chunks (`≤1`) laufen ohne Rayon.
 - Batch-Benchmarks: [`crates/sdo/benches/README.md`](../sdo/benches/README.md).
 - Flamegraph / `perf` für `learn_parallel`: [`FLAMEGRAPH.md`](FLAMEGRAPH.md).
-- Ausgewertete Findings: [`PROFILE_FINDINGS.md`](PROFILE_FINDINGS.md).
+- Ausgewertete Findings: [`PROFILE_FINDINGS.md`](PROFILE_FINDINGS.md); Ideen: [`OPTIMIZATION_IDEAS.md`](../OPTIMIZATION_IDEAS.md).

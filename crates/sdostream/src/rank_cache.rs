@@ -167,7 +167,7 @@ mod tests {
         );
 
         model
-            .replace(h1.observer_index, vec![5.0, 5.0], 3.0)
+            .replace(h1.observer_index, &[5.0, 5.0], 3.0)
             .unwrap();
         assert!(
             (model.observations_sum(3.0) - observations_sum_uncached(&model, 3.0)).abs() < 1e-9
