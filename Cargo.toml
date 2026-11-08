@@ -1,0 +1,50 @@
+[package]
+name = "sdo-benches"
+version = "0.1.0"
+edition = "2021"
+license = "LGPL-3.0"
+description = "Standalone Criterion + phase-profile suite for sdo / sdostream / sdostream-clust"
+publish = false
+
+[features]
+default = []
+# Instant section timers + M-Tree counters (needs library hooks on main).
+profile = ["sdo/profile", "sdostream/profile", "sdostream-clust/profile"]
+
+[dependencies]
+# Local sibling checkout (worktree / clone next to this tree).
+sdo = { path = "../sdo/crates/sdo" }
+sdostream = { path = "../sdo/crates/sdostream" }
+sdostream-clust = { path = "../sdo/crates/sdostream-clust" }
+# From GitHub instead:
+# sdo = { git = "https://github.com/5imonk/sdo.git", branch = "main" }
+# sdostream = { git = "https://github.com/5imonk/sdo.git", branch = "main" }
+# sdostream-clust = { git = "https://github.com/5imonk/sdo.git", branch = "main" }
+
+rand = "0.8"
+rand_chacha = "0.3"
+
+[dev-dependencies]
+criterion = { version = "0.5", features = ["html_reports"] }
+
+[[bench]]
+name = "stream"
+harness = false
+
+[[bench]]
+name = "clust"
+harness = false
+
+[[bench]]
+name = "batch"
+harness = false
+
+[[bin]]
+name = "phase_profile"
+path = "src/bin/phase_profile.rs"
+required-features = ["profile"]
+
+# sdo pulls mtree via git tag=v2.0.0; override to the sibling checkout for
+# local mtree work (no Cargo.lock git rev pin).
+[patch."https://github.com/5imonk/mtree"]
+mtree = { path = "../mtree" }

@@ -1,0 +1,5 @@
+/target/
+/out/
+**/flamegraph_*.svg
+**/perf.data*
+**/*.tsv
