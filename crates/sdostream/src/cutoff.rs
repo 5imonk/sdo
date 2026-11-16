@@ -1,11 +1,11 @@
-//! Per-observer density and graph cutoffs from M-Tree kNN.
+//! Per-observer density and graph cutoffs from M-Tree kNN / materialised RkNN graphs.
 //!
 //! - **Density cutoff** = distance to the `x`-th *live* neighbor (complementarity / IPW)
 //! - **Graph cutoff** = distance to the `χ`-th *active* neighbor (clustering), only when
 //!   [`CutoffConfig::chi`] is `Some`
 //!
-//! Values are cached as scalars and invalidated when the live set or active set changes.
-//! There is no nearest-list maintenance and no lagged global coverage radius.
+//! Prefer selective invalidation via [`CutoffCache::on_observers_changed`] after insert/replace
+//! (RkNN affected set). Full [`CutoffCache::on_live_changed`] remains for rank-config changes.
 
 use std::collections::HashMap;
 
@@ -83,7 +83,10 @@ impl CutoffCache {
         self.active_gen
     }
 
-    /// Live set changed: drop removed observers and invalidate density (and graph) values.
+    /// Live set changed: drop removed observers and invalidate **all** density/graph values.
+    ///
+    /// Prefer [`Self::on_observers_changed`] after insert/replace when an RkNN affected set
+    /// is available.
     pub fn on_live_changed(&mut self, removed: Option<ObserverIndex>) {
         self.live_gen = self.live_gen.wrapping_add(1);
         if let Some(old) = removed {
@@ -95,6 +98,25 @@ impl CutoffCache {
         }
     }
 
+    /// Selective live-set update: drop `removed`, clear density/graph only for `affected`.
+    ///
+    /// Does **not** bump `live_gen`, so warm entries for other observers stay valid.
+    pub fn on_observers_changed(
+        &mut self,
+        removed: Option<ObserverIndex>,
+        affected: &[ObserverIndex],
+    ) {
+        if let Some(old) = removed {
+            self.per_obs.remove(&old);
+        }
+        for &o in affected {
+            if let Some(entry) = self.per_obs.get_mut(&o) {
+                entry.density_cutoff = None;
+                entry.graph_cutoff = None;
+            }
+        }
+    }
+
     /// Active set may have changed: invalidate graph cutoffs if `active_epoch` moved.
     pub fn on_active_epoch(&mut self, epoch: u64) {
         if epoch == self.active_gen {
@@ -103,6 +125,24 @@ impl CutoffCache {
         self.active_gen = epoch;
         for entry in self.per_obs.values_mut() {
             entry.graph_cutoff = None;
+        }
+    }
+
+    /// Invalidate graph cutoffs only for the given observers (selective Active-epoch path).
+    pub fn invalidate_graph_for(&mut self, obs: &[ObserverIndex]) {
+        for &o in obs {
+            if let Some(entry) = self.per_obs.get_mut(&o) {
+                entry.graph_cutoff = None;
+            }
+        }
+    }
+
+    /// Invalidate density cutoffs only for the given observers.
+    pub fn invalidate_density_for(&mut self, obs: &[ObserverIndex]) {
+        for &o in obs {
+            if let Some(entry) = self.per_obs.get_mut(&o) {
+                entry.density_cutoff = None;
+            }
         }
     }
 
@@ -198,6 +238,9 @@ fn compute_density(model: &SdoStreamModel, obs: ObserverIndex, x: usize) -> Opti
     if x == 0 {
         return None;
     }
+    if let Some(d) = model.core.live_graph_rank_distance(obs, x) {
+        return Some(d);
+    }
     let hits = model.knn_from_observer(obs, x, false)?;
     rank_distance(&hits, x)
 }
@@ -205,6 +248,9 @@ fn compute_density(model: &SdoStreamModel, obs: ObserverIndex, x: usize) -> Opti
 fn compute_graph(model: &SdoStreamModel, obs: ObserverIndex, chi: usize) -> Option<f64> {
     if chi == 0 || !model.is_active_or_false(obs) {
         return None;
+    }
+    if let Some(d) = model.core.active_graph_rank_distance(obs, chi) {
+        return Some(d);
     }
     let hits = model.knn_active_from_observer(obs, chi, false)?;
     rank_distance(&hits, chi)
@@ -298,5 +344,35 @@ mod tests {
             .unwrap();
         let g = cache.graph_cutoff(&model, at0).unwrap();
         assert!((g - 3.0).abs() < 1e-5, "graph_cutoff={g}");
+    }
+
+    #[test]
+    fn selective_invalidate_keeps_unrelated_density() {
+        let initial = InitialModelSpec {
+            points: InitialPoints::Given(vec![0.0, 10.0, 20.0, 30.0]),
+            t0: 0.0,
+            counts: InitialCounts::Given(vec![4.0, 3.0, 2.0, 1.0]),
+        };
+        let config = SdoStreamConfig::new(4, 2, 0.0, 0, 10.0, 1)
+            .with_initial(initial)
+            .with_importance_weighted_sampling(true);
+        let mut rng = ChaCha8Rng::seed_from_u64(0);
+        let mut model = SdoStreamModel::from_initial(&config, &mut rng).unwrap();
+        model.refresh_density();
+        let far = model
+            .observer_indices()
+            .into_iter()
+            .find(|&o| model.coords(o).map(|c| (c[0] - 30.0).abs() < 1e-9).unwrap_or(false))
+            .unwrap();
+        let near = model
+            .observer_indices()
+            .into_iter()
+            .find(|&o| model.coords(o).map(|c| c[0].abs() < 1e-9).unwrap_or(false))
+            .unwrap();
+        let before = model.density_cache().unwrap().cached_density(far).unwrap();
+        // Replace near observer; far density should remain cached under selective invalidate.
+        let _ = model.replace(near, &[0.5], 1.0).unwrap();
+        let after = model.density_cache().unwrap().cached_density(far);
+        assert_eq!(after, Some(before));
     }
 }

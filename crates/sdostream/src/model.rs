@@ -257,6 +257,10 @@ impl SdoStreamModel {
         if self.core.active_cutoff_cached().is_none() {
             let cutoff = self.compute_active_cutoff_at(now);
             self.core.set_active_cutoff(Some(cutoff));
+            // Use faded stream actives, not batch raw-count [`SdoModel::is_active`].
+            let actives = self.active_observer_indices();
+            self.core
+                .sync_active_knn_graph_members(actives.into_iter());
         }
     }
 
@@ -313,6 +317,29 @@ impl SdoStreamModel {
             .neighbors_annulus_from_observer(obs, min_radius, max_radius)
     }
 
+    /// Distance from an external point to a live observer (needle ε = 0).
+    pub fn distance_point_to_observer(&self, point: &[f64], obs: ObserverIndex) -> Option<f64> {
+        self.core.distance_point_to_observer(point, obs)
+    }
+
+    /// Forward Active-graph neighbors (up to `limit`), if the Active RkNN graph is warm.
+    pub fn active_graph_neighbors(
+        &self,
+        obs: ObserverIndex,
+        limit: usize,
+    ) -> Option<Vec<(ObserverIndex, f64)>> {
+        self.core.active_graph_neighbors(obs, limit)
+    }
+
+    /// Forward All-Live-graph neighbors (up to `limit`), if the Live RkNN graph is warm.
+    pub fn live_graph_neighbors(
+        &self,
+        obs: ObserverIndex,
+        limit: usize,
+    ) -> Option<Vec<(ObserverIndex, f64)>> {
+        self.core.live_graph_neighbors(obs, limit)
+    }
+
     /// Whether a [`CutoffCache`] is allocated.
     pub fn has_density_cache(&self) -> bool {
         self.cutoff.is_some()
@@ -320,15 +347,64 @@ impl SdoStreamModel {
 
     /// Allocate or replace the cutoff cache (used by clustering to enable `chi`).
     pub fn enable_cutoff_cache(&mut self, config: crate::cutoff::CutoffConfig) {
+        if let Some(chi) = config.chi {
+            self.core.enable_active_knn_graph(chi);
+        }
         self.cutoff = Some(CutoffCache::new(config));
     }
 
     /// Update cutoff config in place (e.g. set `chi` from clust).
     pub fn set_cutoff_config(&mut self, config: crate::cutoff::CutoffConfig) {
+        if let Some(chi) = config.chi {
+            self.core.enable_active_knn_graph(chi);
+        }
         match self.cutoff.as_mut() {
             Some(cache) => cache.set_config(config),
             None => self.cutoff = Some(CutoffCache::new(config)),
         }
+    }
+
+    /// Collect RkNN-affected observers for a live-set mutation (before erase / after insert).
+    fn cutoff_affected_for_erase(&self, removed: ObserverIndex) -> Vec<ObserverIndex> {
+        let x = self.x();
+        let mut affected = Vec::new();
+        if let Some(hits) = self.core.rknn_from_observer(removed, x) {
+            affected.extend(hits.into_iter().map(|(o, _)| o));
+        }
+        if let Some(chi) = self.cutoff.as_ref().and_then(|c| c.config().chi) {
+            if let Some(hits) = self.core.rknn_active_from_observer(removed, chi) {
+                for (o, _) in hits {
+                    if !affected.contains(&o) {
+                        affected.push(o);
+                    }
+                }
+            }
+        }
+        affected
+    }
+
+    /// After insert: use `rknn_from_observer` so identity ε matches the stored entry
+    /// (needle `rknn(coords)` with ε=0 would miss victims).
+    fn cutoff_affected_for_insert(&self, new_obs: ObserverIndex) -> Vec<ObserverIndex> {
+        let x = self.x();
+        let mut affected = vec![new_obs];
+        if let Some(hits) = self.core.rknn_from_observer(new_obs, x) {
+            for (o, _) in hits {
+                if !affected.contains(&o) {
+                    affected.push(o);
+                }
+            }
+        }
+        if let Some(chi) = self.cutoff.as_ref().and_then(|c| c.config().chi) {
+            if let Some(hits) = self.core.rknn_active_from_observer(new_obs, chi) {
+                for (o, _) in hits {
+                    if !affected.contains(&o) {
+                        affected.push(o);
+                    }
+                }
+            }
+        }
+        affected
     }
 
     /// Ensure density cutoffs are cached for every live observer. No-op without a cache.
@@ -456,18 +532,21 @@ impl SdoStreamModel {
             handle.observer_index,
             now,
         );
+        let affected = self.cutoff_affected_for_insert(handle.observer_index);
         self.with_cutoff_mut(|cache, _model| {
-            cache.on_live_changed(None);
+            cache.on_observers_changed(None, &affected);
         });
         Ok(handle)
     }
 
+    /// Replace `worst` with `coords`.
     pub fn replace(
         &mut self,
         worst: ObserverIndex,
         coords: &[f64],
         now: f64,
     ) -> std::result::Result<ObserverHandle, DuplicateKey> {
+        let mut affected = self.cutoff_affected_for_erase(worst);
         self.core.remove_observer(worst);
         self.stream_meta.remove(&worst);
         self.rank_cache
@@ -488,8 +567,13 @@ impl SdoStreamModel {
             handle.observer_index,
             now,
         );
+        for o in self.cutoff_affected_for_insert(handle.observer_index) {
+            if !affected.contains(&o) {
+                affected.push(o);
+            }
+        }
         self.with_cutoff_mut(|cache, _model| {
-            cache.on_live_changed(Some(worst));
+            cache.on_observers_changed(Some(worst), &affected);
         });
         Ok(handle)
     }

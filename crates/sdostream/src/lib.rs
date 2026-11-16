@@ -47,5 +47,7 @@ pub use sdo::{
 pub use sdo::{
     maybe_profile_scope, profile_scope, SectionGuard, ProfileReport, ProfileSection, SectionStats,
 };
-pub use search::{active_fraction, median_active_count, query_and_score, score, score_chunk};
+pub use search::{
+    active_fraction, median_active_count, query_and_score, score, score_chunk, ReplaceEvent,
+};
 pub use stream::SdoStream;

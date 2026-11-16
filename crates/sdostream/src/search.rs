@@ -5,6 +5,13 @@ use crate::model::{seed_from_nearest, SdoStreamModel};
 
 pub use sdo::search::{active_fraction, median_active_count};
 
+/// One observer replace during sample (erase `removed`, insert `inserted`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ReplaceEvent {
+    pub removed: ObserverIndex,
+    pub inserted: ObserverIndex,
+}
+
 /// Phase 1: kNN with `x` neighbors into `nearest`.
 ///
 /// Optional `seed` speeds repeated queries for the same needle after model changes.
@@ -32,6 +39,69 @@ pub fn requery_point(
 ) -> Vec<(ObserverIndex, f64)> {
     let seed = seed_from_nearest(previous, |obs| model.has_observer(obs));
     query_point(model, point, fit_only, seed)
+}
+
+/// Patch `nearest` after observer replace events (Layer C).
+///
+/// Returns `true` if the list is complete and consistent; `false` → caller should full-requery.
+pub fn try_patch_nearest(
+    nearest: &mut Vec<(ObserverIndex, f64)>,
+    model: &SdoStreamModel,
+    point: &[f64],
+    fit_only: bool,
+    replaces: &[ReplaceEvent],
+) -> bool {
+    if replaces.is_empty() {
+        return nearest.iter().all(|&(o, _)| model.has_observer(o)) && nearest.len() >= model.x();
+    }
+    let x = model.x();
+    for ev in replaces {
+        nearest.retain(|&(o, _)| o != ev.removed);
+        let include = fit_only || model.is_active(ev.inserted);
+        if !include {
+            continue;
+        }
+        let Some(d) = model.distance_point_to_observer(point, ev.inserted) else {
+            return false;
+        };
+        let kth = if nearest.len() >= x {
+            nearest.get(x - 1).map(|(_, kd)| *kd)
+        } else {
+            None
+        };
+        let should_insert = nearest.len() < x || kth.map(|kd| d <= kd).unwrap_or(true);
+        if !should_insert {
+            continue;
+        }
+        // Insert sorted by distance (tie-break: lower observer index).
+        let pos = nearest
+            .iter()
+            .position(|&(o, od)| d < od || (d == od && ev.inserted < o))
+            .unwrap_or(nearest.len());
+        nearest.insert(pos, (ev.inserted, d));
+        if nearest.len() > x {
+            nearest.truncate(x);
+        }
+    }
+    if nearest.len() < x {
+        return false;
+    }
+    nearest.iter().all(|&(o, _)| model.has_observer(o))
+}
+
+/// Patch when possible; otherwise seeded full re-query.
+pub fn requery_point_with_replaces(
+    model: &SdoStreamModel,
+    point: &[f64],
+    fit_only: bool,
+    previous: &[(ObserverIndex, f64)],
+    replaces: &[ReplaceEvent],
+) -> Vec<(ObserverIndex, f64)> {
+    let mut nearest = previous.to_vec();
+    if try_patch_nearest(&mut nearest, model, point, fit_only, replaces) {
+        return nearest;
+    }
+    requery_point(model, point, fit_only, previous)
 }
 
 /// Up to `count` active observers from `nearest`, preserving distance order.

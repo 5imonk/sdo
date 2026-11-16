@@ -50,9 +50,12 @@ pub struct SdoModel {
 
 impl SdoModel {
     /// New model from config.
+    ///
+    /// Enables the All-Live kNN graph with `k_max = x`. Active-RkNN is enabled later via
+    /// [`Self::enable_active_knn_graph`] when χ is known (clustering).
     pub fn new(config: &SdoConfig) -> Self {
         Self {
-            live: TreeIndex::new(config.k),
+            live: TreeIndex::new(config.k, config.x),
             next_observer_index: 0,
             observers: Vec::new(),
             active_cutoff: None,
@@ -62,6 +65,11 @@ impl SdoModel {
             rho: config.rho,
             n_features: config.n_features,
         }
+    }
+
+    /// Enable Active-RkNN with `k_active = chi` (idempotent).
+    pub fn enable_active_knn_graph(&mut self, chi: usize) {
+        self.live.enable_active_knn_graph(chi);
     }
 
     /// Monotonic counter: rises when the SDO-active set may have changed.
@@ -229,6 +237,62 @@ impl SdoModel {
             .neighbors_annulus_from_entry(obs, min_radius, max_radius)
     }
 
+    /// x-th All-Live-graph distance, if the Live kNN graph is warm.
+    pub fn live_graph_rank_distance(&self, obs: ObserverIndex, x: usize) -> Option<f64> {
+        self.live.live_graph_rank_distance(obs, x)
+    }
+
+    /// Forward All-Live neighbors from the materialised graph.
+    pub fn live_graph_neighbors(
+        &self,
+        obs: ObserverIndex,
+        limit: usize,
+    ) -> Option<Vec<(ObserverIndex, f64)>> {
+        self.live.live_graph_neighbors(obs, limit)
+    }
+
+    /// Forward Active neighbors from the materialised graph.
+    pub fn active_graph_neighbors(
+        &self,
+        obs: ObserverIndex,
+        limit: usize,
+    ) -> Option<Vec<(ObserverIndex, f64)>> {
+        self.live.active_graph_neighbors(obs, limit)
+    }
+
+    /// Reverse-kNN over live observers.
+    pub fn rknn(&self, point: &[f64], k: usize) -> Option<Vec<(ObserverIndex, f64)>> {
+        self.live.rknn(point, k)
+    }
+
+    /// Reverse-kNN from a stored observer.
+    pub fn rknn_from_observer(
+        &self,
+        obs: ObserverIndex,
+        k: usize,
+    ) -> Option<Vec<(ObserverIndex, f64)>> {
+        self.live.rknn_from_observer(obs, k)
+    }
+
+    /// Active reverse-kNN for a needle point.
+    pub fn rknn_active(&self, point: &[f64], k: usize) -> Option<Vec<(ObserverIndex, f64)>> {
+        self.live.rknn_active(point, k)
+    }
+
+    /// Active reverse-kNN from a stored observer.
+    pub fn rknn_active_from_observer(
+        &self,
+        obs: ObserverIndex,
+        k: usize,
+    ) -> Option<Vec<(ObserverIndex, f64)>> {
+        self.live.rknn_active_from_observer(obs, k)
+    }
+
+    /// Distance from an external point to a live observer (needle ε = 0).
+    pub fn distance_point_to_observer(&self, point: &[f64], obs: ObserverIndex) -> Option<f64> {
+        self.live.distance_point_to_observer(point, obs)
+    }
+
     pub fn n_observers(&self) -> usize {
         self.observers.len()
     }
@@ -318,7 +382,32 @@ impl SdoModel {
     pub fn fit(&mut self) {
         if self.active_cutoff.is_none() {
             self.active_cutoff = Some(self.compute_active_cutoff());
+            self.sync_active_knn_graph();
         }
+    }
+
+    /// Push the current batch SDO-active set into the M-Tree Active-RkNN layer.
+    pub fn sync_active_knn_graph(&mut self) {
+        let actives: Vec<ObserverIndex> = self
+            .observers
+            .iter()
+            .copied()
+            .filter(|&obs| self.is_active(obs))
+            .collect();
+        self.sync_active_knn_graph_members(actives.into_iter());
+    }
+
+    /// Push an explicit active set into the M-Tree Active-RkNN layer (e.g. stream faded actives).
+    pub fn sync_active_knn_graph_members(
+        &mut self,
+        want_active: impl Iterator<Item = ObserverIndex>,
+    ) {
+        self.live.sync_active_membership(want_active);
+    }
+
+    /// χ-th distance from the Active kNN graph, if warm.
+    pub fn active_graph_rank_distance(&self, obs: ObserverIndex, chi: usize) -> Option<f64> {
+        self.live.active_graph_rank_distance(obs, chi)
     }
 
     fn active_cutoff(&self) -> ActiveCutoff {
