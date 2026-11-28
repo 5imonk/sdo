@@ -22,7 +22,7 @@ sdostream-clust = { git = "https://github.com/5imonk/sdo.git", branch = "main" }
 
 The library ref must include `learn_with_observer_scatter` / `observer_scatter_snapshot`.
 
-`sdo` pins `mtree` at git tag `v1.0.0`. This tree patches that dependency to the sibling checkout `../mtree` (`[patch."https://github.com/5imonk/mtree"]` in [`Cargo.toml`](Cargo.toml)) so local builds use the path crate instead of a locked git rev.
+`sdo` depends on the sibling checkout `../mtree` (`path` in the sdo workspace, currently **2.1.1** with Live and Active RkNN graphs). This tree does not pin or patch `mtree` itself.
 
 ## Build & run
 
@@ -94,6 +94,17 @@ NO_IMPORTANCE_WEIGHTED=1 ./scripts/run_example_real.sh
 ./scripts/run_example_real.sh --no-importance-weighted --k 80
 ./scripts/run_example_real.sh --weighted-observe --k 80
 ```
+
+## Oberfläche
+
+[`viz/`](viz/) is a small dashboard in the same style as the mtree-experiment hub (vanilla JS, Chart.js, no npm). A stdlib server starts one evaluation at a time and serves the reports under `out/`.
+
+```bash
+python3 scripts/viz_server.py
+# Browser: http://127.0.0.1:8766/viz/
+```
+
+`#run` sets the eval flags and starts `cargo run --release`. `#results` charts ARI / NMI / purity from `summary.csv` and links to the existing `index.html`. Hyperparameter search stays on the CLI.
 
 ## Expected data
 

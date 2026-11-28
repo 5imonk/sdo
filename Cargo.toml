@@ -24,7 +24,4 @@ rand = "0.8"
 rand_chacha = "0.3"
 optimizer = "1"
 
-# sdo pulls mtree via git tag=v1.0.0; override to the sibling checkout for
-# local mtree work (no Cargo.lock git rev pin).
-[patch."https://github.com/5imonk/mtree"]
-mtree = { path = "../mtree" }
+# sdo itself depends on the sibling checkout ../mtree (2.1.1, Live + Active RkNN).
