@@ -52,10 +52,15 @@ pub struct SearchMeta {
     pub metric: RankMetric,
     pub n_trials: usize,
     pub search_seed: u64,
+    /// Comma-separated `--log-scale` names, empty when every float range is linear.
+    pub log_scale: String,
     pub window: usize,
+    /// Leading points excluded from ARI / NMI / purity.
+    pub score_offset: usize,
+    /// Model RNG seed (`--seed`), not the search sampler seed.
+    pub seed: u64,
     pub batch_mode: String,
     pub chunk_size: usize,
-    pub e: usize,
     pub weighted_sampling: bool,
     pub weighted_observe: bool,
     /// `--ratio-agg` value (`geometric-mean` matches the library default).
@@ -199,10 +204,10 @@ pub fn write_summaries(
     out_dir: &Path,
     results: &[FileResult],
     window: usize,
+    score_offset: usize,
     hp: &HParams,
     batch_mode: &str,
     chunk_size: usize,
-    e: usize,
     weighted_sampling: bool,
     weighted_observe: bool,
     ratio_agg: &str,
@@ -213,8 +218,9 @@ pub fn write_summaries(
     );
     let mut md = String::from("# SDOstream-clust evaluation\n\n");
     md.push_str(&format!(
-        "Window size: `{window}` · batch-mode: `{}` · chunk-size: `{chunk_size}` · e: `{e}` · weighted_sampling: `{weighted_sampling}` · weighted_observe: `{weighted_observe}` · ratio_agg: `{ratio_agg}` · reverse_warmup: `{reverse_warmup}`\n\n",
-        batch_mode
+        "Window size: `{window}` · score-offset: `{score_offset}` · batch-mode: `{}` · chunk-size: `{chunk_size}` · e: `{}` · weighted_sampling: `{weighted_sampling}` · weighted_observe: `{weighted_observe}` · ratio_agg: `{ratio_agg}` · reverse_warmup: `{reverse_warmup}`\n\n",
+        batch_mode,
+        hp.e
     ));
     md.push_str(&format!("{hp}\n\n"));
     md.push_str("| file | n | ARI | NMI | purity | window ARI |\n");
@@ -235,8 +241,9 @@ h2 { margin-top: 2rem; }
 "#,
     );
     html.push_str(&format!(
-        "<p>Window size: <code>{window}</code> · batch-mode: <code>{}</code> · chunk-size: <code>{chunk_size}</code> · e: <code>{e}</code> · weighted_sampling: <code>{weighted_sampling}</code> · weighted_observe: <code>{weighted_observe}</code> · ratio_agg: <code>{}</code> · reverse_warmup: <code>{reverse_warmup}</code></p>",
+        "<p>Window size: <code>{window}</code> · score-offset: <code>{score_offset}</code> · batch-mode: <code>{}</code> · chunk-size: <code>{chunk_size}</code> · e: <code>{}</code> · weighted_sampling: <code>{weighted_sampling}</code> · weighted_observe: <code>{weighted_observe}</code> · ratio_agg: <code>{}</code> · reverse_warmup: <code>{reverse_warmup}</code></p>",
         escape(batch_mode),
+        hp.e,
         escape(ratio_agg)
     ));
     html.push_str(&format!("<p><code>{}</code></p>", escape(&hp.to_string())));
@@ -263,7 +270,7 @@ h2 { margin-top: 2rem; }
             hparam_csv(hp),
             batch_mode,
             chunk_size,
-            e,
+            hp.e,
             weighted_sampling,
             weighted_observe,
             ratio_agg,
@@ -376,8 +383,14 @@ fn trial_run_command(meta: &SearchMeta, hp: &HParams) -> String {
     if meta.window != 1000 {
         cmd.push_str(&format!(" --window {}", meta.window));
     }
-    if meta.e != 3 {
-        cmd.push_str(&format!(" --e {}", meta.e));
+    if meta.score_offset != 0 {
+        cmd.push_str(&format!(" --score-offset {}", meta.score_offset));
+    }
+    if meta.seed != 0 {
+        cmd.push_str(&format!(" --seed {}", meta.seed));
+    }
+    if hp.e != 3 {
+        cmd.push_str(&format!(" --e {}", hp.e));
     }
     if meta.ratio_agg != "geometric-mean" {
         cmd.push_str(" --ratio-agg ");
@@ -408,26 +421,28 @@ pub fn write_search_reports(
     meta: &SearchMeta,
 ) -> Result<()> {
     let mut csv = String::from(
-        "trial,k,x,t,chi,zeta,rho,target_sampling_rate,neutral_ratio,max_weight,n_files,mean_ari,std_ari,mean_nmi,std_nmi,mean_purity,std_purity,mean_n_unassigned,elapsed_s\n",
+        "trial,k,x,t,chi,zeta,rho,target_sampling_rate,neutral_ratio,max_weight,e,n_files,mean_ari,std_ari,mean_nmi,std_nmi,mean_purity,std_purity,mean_n_unassigned,elapsed_s\n",
     );
     let mut md = String::from("# SDOstream-clust hyperparameter search\n\n");
     md.push_str(&format!(
-        "Mode: `{}` · metric: `{}` · trials: `{}` · search-seed: `{}` · window: `{}` · batch-mode: `{}` · chunk-size: `{}` · e: `{}` · weighted_sampling: `{}` · weighted_observe: `{}` · ratio_agg: `{}` · reverse_warmup: `{}`\n\n",
+        "Mode: `{}` · metric: `{}` · trials: `{}` · search-seed: `{}` · log-scale: `{}` · window: `{}` · score-offset: `{}` · seed: `{}` · batch-mode: `{}` · chunk-size: `{}` · weighted_sampling: `{}` · weighted_observe: `{}` · ratio_agg: `{}` · reverse_warmup: `{}`\n\n",
         meta.mode.as_str(),
         meta.metric.as_str(),
         meta.n_trials,
         meta.search_seed,
+        log_scale_label(&meta.log_scale),
         meta.window,
+        meta.score_offset,
+        meta.seed,
         meta.batch_mode,
         meta.chunk_size,
-        meta.e,
         meta.weighted_sampling,
         meta.weighted_observe,
         meta.ratio_agg,
         meta.reverse_warmup,
     ));
-    md.push_str("| trial | k | x | t | chi | zeta | rho | rate | neutral | max_w | mean ARI | mean NMI | mean purity |\n");
-    md.push_str("|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|\n");
+    md.push_str("| trial | k | x | t | chi | zeta | rho | rate | neutral | max_w | e | mean ARI | mean NMI | mean purity |\n");
+    md.push_str("|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|\n");
 
     let mut html = String::from(
         r#"<!DOCTYPE html>
@@ -442,28 +457,31 @@ th { background: #f4f4f4; }
 "#,
     );
     html.push_str(&format!(
-        "<p>Mode: <code>{}</code> · metric: <code>{}</code> · trials: <code>{}</code> · search-seed: <code>{}</code> · window: <code>{}</code> · batch-mode: <code>{}</code> · chunk-size: <code>{}</code> · e: <code>{}</code> · weighted_sampling: <code>{}</code> · weighted_observe: <code>{}</code> · ratio_agg: <code>{}</code> · reverse_warmup: <code>{}</code></p>",
+        "<p>Mode: <code>{}</code> · metric: <code>{}</code> · trials: <code>{}</code> · search-seed: <code>{}</code> · log-scale: <code>{}</code> · window: <code>{}</code> · score-offset: <code>{}</code> · seed: <code>{}</code> · batch-mode: <code>{}</code> · chunk-size: <code>{}</code> · weighted_sampling: <code>{}</code> · weighted_observe: <code>{}</code> · ratio_agg: <code>{}</code> · reverse_warmup: <code>{}</code></p>",
         meta.mode.as_str(),
         meta.metric.as_str(),
         meta.n_trials,
         meta.search_seed,
+        escape(log_scale_label(&meta.log_scale)),
         meta.window,
+        meta.score_offset,
+        meta.seed,
         escape(&meta.batch_mode),
         meta.chunk_size,
-        meta.e,
         meta.weighted_sampling,
         meta.weighted_observe,
         escape(&meta.ratio_agg),
         meta.reverse_warmup,
     ));
     html.push_str("<p><a href=\"search.csv\">search.csv</a> · <a href=\"search_detail.csv\">search_detail.csv</a></p>");
-    html.push_str("<table><thead><tr><th>trial</th><th>k</th><th>x</th><th>t</th><th>chi</th><th>zeta</th><th>rho</th><th>rate</th><th>neutral</th><th>max_w</th><th>mean ARI</th><th>mean NMI</th><th>mean purity</th></tr></thead><tbody>");
+    html.push_str("<table><thead><tr><th>trial</th><th>k</th><th>x</th><th>t</th><th>chi</th><th>zeta</th><th>rho</th><th>rate</th><th>neutral</th><th>max_w</th><th>e</th><th>mean ARI</th><th>mean NMI</th><th>mean purity</th></tr></thead><tbody>");
 
     for t in trials {
         csv.push_str(&format!(
-            "{},{},{},{},{},{},{},{},{},{},{}\n",
+            "{},{},{},{},{},{},{},{},{},{},{},{}\n",
             t.trial,
             hparam_csv(&t.hparams),
+            t.hparams.e,
             t.n_files,
             fmt_score(t.mean_ari),
             fmt_score(t.std_ari),
@@ -475,7 +493,7 @@ th { background: #f4f4f4; }
             format!("{:.4}", t.elapsed_s),
         ));
         md.push_str(&format!(
-            "| {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} |\n",
+            "| {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} |\n",
             t.trial,
             t.hparams.k,
             t.hparams.x,
@@ -486,12 +504,13 @@ th { background: #f4f4f4; }
             t.hparams.target_sampling_rate,
             t.hparams.neutral_ratio,
             t.hparams.max_weight,
+            t.hparams.e,
             fmt_score(t.mean_ari),
             fmt_score(t.mean_nmi),
             fmt_score(t.mean_purity),
         ));
         html.push_str(&format!(
-            "<tr><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td></tr>",
+            "<tr><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td></tr>",
             t.trial,
             t.hparams.k,
             t.hparams.x,
@@ -502,6 +521,7 @@ th { background: #f4f4f4; }
             t.hparams.target_sampling_rate,
             t.hparams.neutral_ratio,
             t.hparams.max_weight,
+            t.hparams.e,
             fmt_score(t.mean_ari),
             fmt_score(t.mean_nmi),
             fmt_score(t.mean_purity),
@@ -531,14 +551,15 @@ th { background: #f4f4f4; }
     html.push_str("</pre></details></body></html>");
 
     let mut detail = String::from(
-        "trial,k,x,t,chi,zeta,rho,target_sampling_rate,neutral_ratio,max_weight,file,n_rows,n_features,n_eval,n_noise_true,n_unassigned,n_true_clusters,n_pred_clusters,ari,nmi,purity,window_ari,window_nmi,window_purity,elapsed_s\n",
+        "trial,k,x,t,chi,zeta,rho,target_sampling_rate,neutral_ratio,max_weight,e,file,n_rows,n_features,n_eval,n_noise_true,n_unassigned,n_true_clusters,n_pred_clusters,ari,nmi,purity,window_ari,window_nmi,window_purity,elapsed_s\n",
     );
     for d in details {
         let e = &d.eval;
         detail.push_str(&format!(
-            "{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{}\n",
+            "{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{}\n",
             d.trial,
             hparam_csv(&d.hparams),
+            d.hparams.e,
             e.rel_path,
             e.n_rows,
             e.n_features,
@@ -572,6 +593,10 @@ fn rel_href(root: &Path, file: &Path) -> String {
             .map(|n| n.to_string_lossy().into_owned())
             .unwrap_or_else(|| file.display().to_string()),
     }
+}
+
+fn log_scale_label(names: &str) -> &str {
+    if names.is_empty() { "none" } else { names }
 }
 
 fn escape(s: &str) -> String {

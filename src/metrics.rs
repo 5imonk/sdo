@@ -155,6 +155,13 @@ pub fn purity(y_true: &[i64], y_pred: &[i64]) -> f64 {
     majority as f64 / n as f64
 }
 
+/// Scores on `y[offset..]`. The model may already have seen the prefix.
+/// An offset at or past the end yields an empty eval (non-finite metrics).
+pub fn scores_after(y_true: &[i64], y_pred: &[i64], offset: usize) -> ClusterScores {
+    let start = offset.min(y_true.len());
+    scores(&y_true[start..], &y_pred[start..])
+}
+
 /// Rolling window of the last `window` points (or all if shorter), noise-filtered.
 pub fn window_scores(y_true: &[i64], y_pred: &[i64], window: usize) -> Option<ClusterScores> {
     if window == 0 || y_true.is_empty() {
@@ -179,4 +186,26 @@ pub fn unique_pred_over_time(y_pred: &[i64], max_points: usize) -> Vec<(usize, u
         }
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn scores_after_drops_prefix_and_rejects_past_the_end() {
+        let y_true = [0, 0, 1, 1];
+        let y_pred = [0, 1, 1, 1];
+        let full = scores(&y_true, &y_pred);
+        let tail = scores_after(&y_true, &y_pred, 2);
+        assert_eq!(tail.n_eval, 2);
+        assert!(tail.ari > full.ari);
+        assert!((tail.ari - 1.0).abs() < 1e-9);
+        let same = scores_after(&y_true, &y_pred, 0);
+        assert_eq!(same.n_eval, full.n_eval);
+        assert!((same.ari - full.ari).abs() < 1e-12);
+        let empty = scores_after(&y_true, &y_pred, 4);
+        assert_eq!(empty.n_eval, 0);
+        assert!(!empty.ari.is_finite());
+    }
 }

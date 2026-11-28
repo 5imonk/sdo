@@ -104,7 +104,7 @@ python3 scripts/viz_server.py
 # Browser: http://127.0.0.1:8766/viz/
 ```
 
-`#run` sets the eval flags and starts `cargo run --release`. `#results` charts ARI / NMI / purity from `summary.csv` and links to the existing `index.html`. Hyperparameter search stays on the CLI.
+`#run` sets the eval flags and starts `cargo run --release`. Random and TPE use a core of `k`, `x`, `t`, `chi`, `zeta`, `rho`, `rate` (fixed or a range) and optional `neutral`, `max w`, `e` under Erweitert; float ranges can be log-scaled. `--score-offset` drops the first points from ARI / NMI / purity on every run. `#results` charts those scores from `summary.csv` or search trials from `search.csv`.
 
 ## Expected data
 
@@ -209,17 +209,20 @@ Then open `out/example/concept_drift/index.html` or `concept_drift_scatter.html`
 
 `--search grid`, `--search random`, or `--search tpe` over `--file` (one ARFF) or `--glob` (a folder/family). No SVGs and no `--write-predictions`. Ranking uses `--metric ari|nmi|purity` (default `ari`); with `--glob` that is the **mean** across files (`std` and `n_files` in the CSV).
 
-Without `--search`, `--k` / `--x` / `--t` / `--chi` / `--zeta` / `--rho` / `--target-sampling-rate` / `--neutral-ratio` / `--max-weight` must be a single value. Lists or ranges require `--search`. `--e`, `--ratio-agg`, `--no-weighted-sampling` / `--weighted-observe`, and `--no-importance-weighted` are global meta switches (not searched). Prefer **relative** `--chi` in `(0, 1]` when searching so χ scales with `k`.
+Without `--search`, `--k` / `--x` / `--t` / `--chi` / `--zeta` / `--rho` / `--target-sampling-rate` / `--neutral-ratio` / `--max-weight` / `--e` must be a single value. Lists or ranges require `--search`. `--ratio-agg`, `--no-weighted-sampling` / `--weighted-observe`, and `--no-importance-weighted` are global meta switches (not searched). `--score-offset` (default `0`) drops that many leading points from ARI / NMI / purity for a normal run and for search; the model still sees them. `--window` stays a separate last-N column. Prefer **relative** `--chi` in `(0, 1]` when searching so χ scales with `k`.
 
 | Spec | Example | Grid | Random | TPE |
 |------|---------|------|--------|-----|
 | Fixed | `--k 100` | that value | that value | that value |
 | List | `--k 50,100` | cartesian product | uniform from the set | categorical |
 | Range `lo:hi` | `--k 50:200` | error | inclusive uniform | continuous / int (TPE) |
+| Log range | `--t 50:5000 --log-scale t` | error | uniform in `ln` | `FloatParam::log_scale` (TPE) |
+
+`--log-scale` takes a comma list of float parameters that are `lo:hi` ranges with `lo > 0`: `t`, `chi`, `zeta`, `rho`, `target-sampling-rate`, `neutral-ratio`, `max-weight`. Integer `k`, `x`, and `e` stay linear.
 
 `tpe` uses multivariate Tree-structured Parzen Estimators ([`optimizer`](https://crates.io/crates/optimizer)) and **maximizes** `--metric`. After suggesting `k`, `x` is capped to `≤ k`. Invalid combos are skipped (grid), redrawn (random, up to 100 attempts per trial), or failed-and-retried without counting toward the budget (TPE). `--seed` is the model RNG; `--search-seed` (default `0`) seeds random draws / the TPE sampler. `--n-trials` is required for `random` and `tpe`, forbidden for `grid`.
 
-Output under the usual report root (`search.html`, `search.csv`, `search_detail.csv`, `search.md`). Search does not write `index.html`, so a later evaluation in the same folder does not replace the search page. `search.csv` is one row per trial (best first); `search_detail.csv` is one row per trial × dataset. Both include `target_sampling_rate`, `neutral_ratio`, and `max_weight`; Markdown/HTML show the rate as `rate`. Evaluation summaries (`summary.csv` / `summary.md` / `index.html`) record the same hyperparameters plus `batch_mode`, `e`, `weighted_sampling`, `weighted_observe`, `ratio_agg`, and `reverse_warmup`. `--batch-mode` / `--chunk-size` / `--e` / `--ratio-agg` / `--reverse-warmup` apply to search as well as a single evaluation.
+Output under the usual report root (`search.html`, `search.csv`, `search_detail.csv`, `search.md`). Search does not write `index.html`, so a later evaluation in the same folder does not replace the search page. `search.csv` is one row per trial (best first); `search_detail.csv` is one row per trial × dataset. Both include `target_sampling_rate`, `neutral_ratio`, `max_weight`, and `e`; Markdown/HTML show the rate as `rate`. Evaluation summaries (`summary.csv` / `summary.md` / `index.html`) record the same hyperparameters plus `batch_mode`, `weighted_sampling`, `weighted_observe`, `ratio_agg`, and `reverse_warmup`. `--batch-mode` / `--chunk-size` / `--score-offset` / `--ratio-agg` / `--reverse-warmup` apply to search as well as a single evaluation. The report headers name `score-offset`.
 
 Grid:
 

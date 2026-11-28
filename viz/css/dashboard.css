@@ -141,6 +141,35 @@ main {
   letter-spacing: 0.06em;
 }
 
+.report-select {
+  flex: 1 1 18rem;
+  max-width: 36rem;
+}
+
+.report-select select {
+  width: 100%;
+}
+
+.report-links {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.35rem 1.1rem;
+  min-height: calc(1.45em + 0.7rem + 2px);
+}
+
+.report-links a,
+.report-links .missing {
+  font-family: var(--mono);
+  font-size: 0.85rem;
+  line-height: 1.2;
+}
+
+.report-links .missing,
+table.data td.run .missing {
+  color: var(--muted);
+}
+
 .control select,
 .control input[type="text"],
 .control input[type="number"] {
@@ -229,6 +258,64 @@ button:disabled {
   display: flex;
   gap: 0.4rem;
   align-items: center;
+}
+
+.spec-list {
+  display: flex;
+  flex-direction: column;
+  gap: 0.55rem;
+}
+
+.spec-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.45rem 0.7rem;
+  align-items: end;
+}
+
+.spec-row .name {
+  min-width: 4.6rem;
+  font-family: var(--mono);
+  font-size: 0.85rem;
+  padding-bottom: 0.4rem;
+}
+
+.spec-row select,
+.spec-row input[type="text"] {
+  background: var(--bg);
+  color: var(--text);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 0.35rem 0.5rem;
+  font: inherit;
+  width: 7.5rem;
+}
+
+[hidden] {
+  display: none !important;
+}
+
+.spec-row label.inline {
+  display: flex;
+  gap: 0.35rem;
+  align-items: center;
+  padding-bottom: 0.35rem;
+  color: var(--muted);
+  font-size: 0.85rem;
+}
+
+details.advanced {
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 0.75rem 1rem;
+  margin-bottom: 1rem;
+}
+
+details.advanced summary {
+  cursor: pointer;
+  font-weight: 600;
+  margin-bottom: 0.65rem;
 }
 
 .stats {
@@ -335,6 +422,13 @@ table.data th {
 table.data td.num,
 table.data th.num {
   text-align: right;
+}
+
+table.data th.run,
+table.data td.run {
+  text-align: left;
+  white-space: nowrap;
+  padding-left: 1rem;
 }
 
 .table-wrap {

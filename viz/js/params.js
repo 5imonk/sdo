@@ -13,6 +13,7 @@ export const DEFAULTS = {
   e: "3",
   seed: "0",
   window: "1000",
+  score_offset: "0",
   chunk_size: "16",
   batch_mode: "parallel",
   no_weighted_sampling: false,
@@ -20,6 +21,10 @@ export const DEFAULTS = {
   no_importance_weighted: false,
   reverse_warmup: false,
   no_viz: false,
+  search: "off",
+  n_trials: "20",
+  search_seed: "0",
+  metric: "ari",
 };
 
 /** Protocol of the 8 Nov 2026 summaries (absolute χ, not the CLI default 0.15). */
@@ -28,55 +33,118 @@ export const PRESET_NOV8 = {
   k: "80",
   t: "200",
   chi: "15",
+  search: "off",
 };
 
-export const NUMBER_FIELDS = [
-  ["k", "k"],
-  ["x", "x"],
-  ["t", "t"],
-  ["chi", "chi"],
-  ["zeta", "zeta"],
-  ["rho", "rho"],
-  ["target_sampling_rate", "rate"],
-  ["neutral_ratio", "neutral"],
-  ["max_weight", "max w"],
-  ["e", "e"],
+export const CORE = [
+  { key: "k", label: "k", integer: true, flag: "k", core: true },
+  { key: "x", label: "x", integer: true, flag: "x", core: true },
+  { key: "t", label: "t", integer: false, flag: "t", core: true },
+  { key: "chi", label: "chi", integer: false, flag: "chi", core: true },
+  { key: "zeta", label: "zeta", integer: false, flag: "zeta", core: true },
+  { key: "rho", label: "rho", integer: false, flag: "rho", core: true },
+  {
+    key: "target_sampling_rate",
+    label: "rate",
+    integer: false,
+    flag: "target-sampling-rate",
+    core: true,
+  },
+];
+
+export const ADVANCED = [
+  {
+    key: "neutral_ratio",
+    label: "neutral",
+    integer: false,
+    flag: "neutral-ratio",
+    core: false,
+  },
+  {
+    key: "max_weight",
+    label: "max w",
+    integer: false,
+    flag: "max-weight",
+    core: false,
+  },
+  { key: "e", label: "e", integer: true, flag: "e", core: false },
+];
+
+export const SEARCH_FIELDS = [...CORE, ...ADVANCED];
+
+export const FIXED_FIELDS = [
   ["seed", "seed"],
   ["window", "window"],
+  ["score_offset", "offset"],
   ["chunk_size", "chunk"],
 ];
 
+export function specsFrom(values) {
+  const specs = {};
+  for (const field of SEARCH_FIELDS) {
+    specs[field.key] = {
+      include: field.core,
+      mode: "fixed",
+      value: String(values[field.key]),
+      lo: "",
+      hi: "",
+      log: false,
+    };
+  }
+  return specs;
+}
+
+export function cloneParams(values) {
+  return { ...values, specs: specsFrom(values) };
+}
+
+function specIsRanged(field, spec, searchOn) {
+  if (!searchOn) return false;
+  if (!field.core && !spec.include) return false;
+  return spec.mode === "range";
+}
+
+function specToken(field, spec, searchOn) {
+  if (specIsRanged(field, spec, searchOn)) return `${spec.lo}:${spec.hi}`;
+  return spec.value;
+}
+
 export function flagArgs(params) {
-  const args = [
-    "--k",
-    params.k,
-    "--x",
-    params.x,
-    "--t",
-    params.t,
-    "--chi",
-    params.chi,
-    "--zeta",
-    params.zeta,
-    "--rho",
-    params.rho,
-    "--target-sampling-rate",
-    params.target_sampling_rate,
-    "--neutral-ratio",
-    params.neutral_ratio,
-    "--max-weight",
-    params.max_weight,
-    "--e",
-    params.e,
+  const searchOn = params.search === "random" || params.search === "tpe";
+  const args = [];
+  if (searchOn) {
+    args.push(
+      "--search",
+      params.search,
+      "--n-trials",
+      params.n_trials,
+      "--search-seed",
+      params.search_seed,
+      "--metric",
+      params.metric
+    );
+  }
+  const logNames = [];
+  for (const field of SEARCH_FIELDS) {
+    const spec = params.specs[field.key];
+    args.push(`--${field.flag}`, specToken(field, spec, searchOn));
+    if (specIsRanged(field, spec, searchOn) && spec.log && !field.integer) {
+      logNames.push(field.flag);
+    }
+  }
+  if (logNames.length) args.push("--log-scale", logNames.join(","));
+  args.push(
     "--seed",
     params.seed,
     "--window",
     params.window,
+    "--score-offset",
+    params.score_offset,
     "--batch-mode",
     params.batch_mode,
     "--chunk-size",
-    params.chunk_size,
-  ];
+    params.chunk_size
+  );
   if (params.no_importance_weighted) {
     args.push("--no-importance-weighted");
   } else {

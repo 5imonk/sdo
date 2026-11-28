@@ -54,13 +54,15 @@ fn float_slot(name: &str, spec: &FloatSpec) -> Result<FloatSlot> {
                 CategoricalParam::new(vs.clone()).name(name.to_string()),
             ))
         }
-        FloatSpec::Range { lo, hi } => {
+        FloatSpec::Range { lo, hi, log } => {
             if lo > hi {
                 bail!("{name}: empty range {lo}:{hi}");
             }
-            Ok(FloatSlot::Float(
-                FloatParam::new(*lo, *hi).name(name.to_string()),
-            ))
+            let mut param = FloatParam::new(*lo, *hi).name(name.to_string());
+            if *log {
+                param = param.log_scale();
+            }
+            Ok(FloatSlot::Float(param))
         }
     }
 }
@@ -100,6 +102,7 @@ struct ParamSlots {
     target_sampling_rate: FloatSlot,
     neutral_ratio: FloatSlot,
     max_weight: FloatSlot,
+    e: UsizeSlot,
 }
 
 impl ParamSlots {
@@ -113,6 +116,7 @@ impl ParamSlots {
             target_sampling_rate: float_slot("target_sampling_rate", &space.target_sampling_rate)?,
             neutral_ratio: float_slot("neutral_ratio", &space.neutral_ratio)?,
             max_weight: float_slot("max_weight", &space.max_weight)?,
+            e: usize_slot("e", &space.e)?,
         })
     }
 
@@ -129,6 +133,7 @@ impl ParamSlots {
             target_sampling_rate: suggest_float(&self.target_sampling_rate, trial)?,
             neutral_ratio: suggest_float(&self.neutral_ratio, trial)?,
             max_weight: suggest_float(&self.max_weight, trial)?,
+            e: suggest_usize(&self.e, trial)?,
         })
     }
 }
@@ -233,11 +238,16 @@ mod tests {
             x: UsizeSpec::Range { lo: 2, hi: 8 },
             t: FloatSpec::Fixed(100.0),
             chi: FloatSpec::Fixed(0.15),
-            zeta: FloatSpec::Range { lo: 0.1, hi: 0.9 },
+            zeta: FloatSpec::Range {
+                lo: 0.1,
+                hi: 0.9,
+                log: false,
+            },
             rho: FloatSpec::Fixed(0.1),
             target_sampling_rate: FloatSpec::Fixed(0.2),
             neutral_ratio: FloatSpec::Fixed(1.0),
             max_weight: FloatSpec::Fixed(2.0),
+            e: UsizeSpec::Fixed(3),
         };
         // Score prefers larger zeta; TPE should find something above mid after a few trials.
         let outcomes = run_tpe_search(&space, 24, 7, |_no, _n, hp| Ok(Some(hp.zeta))).unwrap();

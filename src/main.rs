@@ -22,7 +22,7 @@ use grid::{
     expand_grid, mean_std, pick_metric, sample_random, FloatSpec, HParams, RankMetric, SearchMode,
     SearchSpace, UsizeSpec,
 };
-use metrics::{scores, unique_pred_over_time, window_scores};
+use metrics::{scores_after, unique_pred_over_time, window_scores};
 use report::{
     plot_clusters_over_time, plot_label_hist, plot_scores_over_time, write_predictions,
     write_search_reports, write_summaries, FileResult, PointEval, SearchDetailRow, SearchMeta,
@@ -98,6 +98,11 @@ struct Args {
     #[arg(long, default_value_t = 0)]
     search_seed: u64,
 
+    /// Float ranges drawn uniformly in log space. Names: `t`, `chi`, `zeta`, `rho`,
+    /// `target-sampling-rate`, `neutral-ratio`, `max-weight`. Each must be a `lo:hi` range with `lo > 0`.
+    #[arg(long, value_delimiter = ',')]
+    log_scale: Vec<String>,
+
     /// Ranking metric for search tables.
     #[arg(long, default_value = "ari")]
     metric: RankMetric,
@@ -116,8 +121,8 @@ struct Args {
     #[arg(long, default_value = "0.1")]
     rho: FloatSpec,
     /// Minimum DFS component size for a cluster (`e ≥ 1`).
-    #[arg(long, default_value_t = 3)]
-    e: usize,
+    #[arg(long, default_value = "3")]
+    e: UsizeSpec,
     #[arg(long, default_value_t = 0)]
     seed: u64,
     #[arg(long, default_value = "0.2")]
@@ -137,6 +142,9 @@ struct Args {
     /// Last-N window for extra ARI/NMI/purity (0 disables).
     #[arg(long, default_value_t = 1000)]
     window: usize,
+    /// Leading points excluded from ARI / NMI / purity. The model still sees them.
+    #[arg(long, default_value_t = 0)]
+    score_offset: usize,
     /// Write per-point predictions.csv (large). Ignored with `--search`.
     #[arg(long, default_value_t = false)]
     write_predictions: bool,
@@ -191,8 +199,8 @@ impl Args {
     }
 }
 
-fn search_space(args: &Args) -> SearchSpace {
-    SearchSpace {
+fn search_space(args: &Args) -> Result<SearchSpace> {
+    let mut space = SearchSpace {
         k: args.k.clone(),
         x: args.x.clone(),
         t: args.t.clone(),
@@ -202,7 +210,15 @@ fn search_space(args: &Args) -> SearchSpace {
         target_sampling_rate: args.target_sampling_rate.clone(),
         neutral_ratio: args.neutral_ratio.clone(),
         max_weight: args.max_weight.clone(),
+        e: args.e.clone(),
+    };
+    if !args.log_scale.is_empty() {
+        if args.search.is_none() {
+            bail!("--log-scale requires --search random or --search tpe");
+        }
+        space.apply_log_scale(&args.log_scale)?;
     }
+    Ok(space)
 }
 
 fn collect_files(args: &Args) -> Result<Vec<PathBuf>> {
@@ -330,7 +346,7 @@ fn eval_file_with_preds(
     let mut config = SdoStreamClustConfig::new(
         hp.k, hp.x, hp.rho, args.seed, hp.t, n_features, hp.chi, hp.zeta,
     )
-    .with_e(args.e)
+    .with_e(hp.e)
     .with_target_sampling_rate(hp.target_sampling_rate)
     .with_neutral_ratio(hp.neutral_ratio)
     .with_max_weight(hp.max_weight);
@@ -405,7 +421,7 @@ fn eval_file_with_preds(
     let scores_vec: Vec<f64> = outcomes.iter().map(|o| o.score).collect();
     let n_unassigned = y_pred.iter().filter(|&&l| l == UNASSIGNED_LABEL).count();
     let n_noise_true = table.labels.iter().filter(|&&l| l == -1).count();
-    let sc = scores(&table.labels, &y_pred);
+    let sc = scores_after(&table.labels, &y_pred, args.score_offset);
     let win = if args.window > 0 {
         window_scores(&table.labels, &y_pred, args.window)
     } else {
@@ -612,7 +628,7 @@ fn eval_trial_across_files(
 }
 
 fn run_search(args: &Args, files: &[PathBuf], report_root: &Path) -> Result<()> {
-    let space = search_space(args);
+    let space = search_space(args)?;
     let mode = args.search.expect("search mode");
     match mode {
         SearchMode::Grid => {
@@ -714,10 +730,12 @@ fn run_search(args: &Args, files: &[PathBuf], report_root: &Path) -> Result<()> 
             metric: args.metric,
             n_trials: n_hp,
             search_seed: args.search_seed,
+            log_scale: space.log_scale_names().join(","),
             window: args.window,
+            score_offset: args.score_offset,
+            seed: args.seed,
             batch_mode: args.batch_mode.clone(),
             chunk_size: args.chunk_size,
-            e: args.e,
             weighted_sampling,
             weighted_observe,
             ratio_agg: args.ratio_agg.as_str().to_string(),
@@ -761,7 +779,7 @@ fn run_search(args: &Args, files: &[PathBuf], report_root: &Path) -> Result<()> 
 
 fn hp_brief(h: &HParams) -> String {
     format!(
-        "k={} x={} t={} chi={} zeta={} rho={} rate={} neutral={} max_w={}",
+        "k={} x={} t={} chi={} zeta={} rho={} rate={} neutral={} max_w={} e={}",
         h.k,
         h.x,
         h.t,
@@ -770,7 +788,8 @@ fn hp_brief(h: &HParams) -> String {
         h.rho,
         h.target_sampling_rate,
         h.neutral_ratio,
-        h.max_weight
+        h.max_weight,
+        h.e
     )
 }
 
@@ -792,7 +811,7 @@ fn main() -> Result<()> {
         return run_search(&args, &files, &report_root);
     }
 
-    let space = search_space(&args);
+    let space = search_space(&args)?;
     if space.has_list_or_range() {
         bail!("comma lists and ranges require --search grid, --search random, or --search tpe");
     }
@@ -806,10 +825,10 @@ fn main() -> Result<()> {
         &report_root,
         &results,
         args.window,
+        args.score_offset,
         &hp,
         &args.batch_mode,
         args.chunk_size,
-        args.e,
         weighted_sampling,
         weighted_observe,
         args.ratio_agg.as_str(),

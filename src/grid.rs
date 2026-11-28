@@ -79,7 +79,8 @@ pub enum UsizeSpec {
 pub enum FloatSpec {
     Fixed(f64),
     List(Vec<f64>),
-    Range { lo: f64, hi: f64 },
+    /// `log`: uniform in `ln` (`exp` of a uniform draw). Both ends must be `> 0`.
+    Range { lo: f64, hi: f64, log: bool },
 }
 
 impl UsizeSpec {
@@ -164,6 +165,26 @@ impl FloatSpec {
         matches!(self, Self::Range { .. })
     }
 
+    pub fn is_log_range(&self) -> bool {
+        matches!(self, Self::Range { log: true, .. })
+    }
+
+    /// Mark a `lo:hi` range as log-uniform. Fixed values and lists are rejected.
+    pub fn apply_log_scale(&mut self, name: &str) -> Result<()> {
+        match self {
+            Self::Range { lo, hi, log } => {
+                if *lo <= 0.0 || *hi <= 0.0 {
+                    bail!(
+                        "{name}: log-scale range requires lo > 0 and hi > 0 (got {lo}:{hi})"
+                    );
+                }
+                *log = true;
+                Ok(())
+            }
+            _ => bail!("{name}: --log-scale applies only to a lo:hi range"),
+        }
+    }
+
     pub fn as_fixed(&self) -> Result<f64> {
         match self {
             Self::Fixed(v) => Ok(*v),
@@ -178,7 +199,7 @@ impl FloatSpec {
         match self {
             Self::Fixed(v) => Ok(vec![*v]),
             Self::List(vs) => Ok(vs.clone()),
-            Self::Range { lo, hi } => {
+            Self::Range { lo, hi, .. } => {
                 bail!(
                     "range {lo}:{hi} is only valid with --search random or --search tpe (use a comma list for grid)"
                 )
@@ -190,7 +211,8 @@ impl FloatSpec {
         match self {
             Self::Fixed(v) => *v,
             Self::List(vs) => vs[rng.gen_range(0..vs.len())],
-            Self::Range { lo, hi } => rng.gen_range(*lo..=*hi),
+            Self::Range { lo, hi, log: false } => rng.gen_range(*lo..=*hi),
+            Self::Range { lo, hi, log: true } => rng.gen_range(lo.ln()..=hi.ln()).exp(),
         }
     }
 }
@@ -260,7 +282,7 @@ fn parse_float_spec(s: &str) -> Result<FloatSpec, String> {
         if (lo - hi).abs() < 1e-15 {
             return Ok(FloatSpec::Fixed(lo));
         }
-        return Ok(FloatSpec::Range { lo, hi });
+        return Ok(FloatSpec::Range { lo, hi, log: false });
     }
     if s.contains(',') {
         let mut vs = Vec::new();
@@ -314,6 +336,8 @@ pub struct HParams {
     pub target_sampling_rate: f64,
     pub neutral_ratio: f64,
     pub max_weight: f64,
+    /// Minimum DFS component size (`e ≥ 1`).
+    pub e: usize,
 }
 
 /// Library dual-mode χ: `(0, 1]` proportion of `k`, or absolute integer `≥ 3`.
@@ -328,7 +352,7 @@ fn chi_is_valid(chi: f64) -> bool {
 
 impl HParams {
     pub fn is_valid(&self) -> bool {
-        if self.k == 0 || self.x == 0 || self.x > self.k {
+        if self.k == 0 || self.x == 0 || self.x > self.k || self.e == 0 {
             return false;
         }
         if !(0.0..1.0).contains(&self.rho) {
@@ -392,6 +416,9 @@ impl HParams {
         if self.max_weight <= 1.0 || !self.max_weight.is_finite() {
             return Some("max_weight must be > 1");
         }
+        if self.e == 0 {
+            return Some("e must be >= 1");
+        }
         None
     }
 }
@@ -400,7 +427,7 @@ impl fmt::Display for HParams {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(
             f,
-            "k={} x={} t={} chi={} zeta={} rho={} target_sampling_rate={} neutral_ratio={} max_weight={}",
+            "k={} x={} t={} chi={} zeta={} rho={} target_sampling_rate={} neutral_ratio={} max_weight={} e={}",
             self.k,
             self.x,
             self.t,
@@ -409,7 +436,8 @@ impl fmt::Display for HParams {
             self.rho,
             self.target_sampling_rate,
             self.neutral_ratio,
-            self.max_weight
+            self.max_weight,
+            self.e
         )
     }
 }
@@ -425,6 +453,7 @@ pub struct SearchSpace {
     pub target_sampling_rate: FloatSpec,
     pub neutral_ratio: FloatSpec,
     pub max_weight: FloatSpec,
+    pub e: UsizeSpec,
 }
 
 impl SearchSpace {
@@ -438,6 +467,58 @@ impl SearchSpace {
             || !self.target_sampling_rate.is_fixed()
             || !self.neutral_ratio.is_fixed()
             || !self.max_weight.is_fixed()
+            || !self.e.is_fixed()
+    }
+
+    /// Names are CLI flags without the leading dashes: `t`, `chi`, `zeta`, `rho`,
+    /// `target-sampling-rate`, `neutral-ratio`, `max-weight`.
+    pub fn apply_log_scale(&mut self, names: &[String]) -> Result<()> {
+        for raw in names {
+            let name = raw.trim();
+            if name.is_empty() {
+                bail!("empty --log-scale name");
+            }
+            let spec = match name {
+                "t" => &mut self.t,
+                "chi" => &mut self.chi,
+                "zeta" => &mut self.zeta,
+                "rho" => &mut self.rho,
+                "target-sampling-rate" => &mut self.target_sampling_rate,
+                "neutral-ratio" => &mut self.neutral_ratio,
+                "max-weight" => &mut self.max_weight,
+                other => bail!(
+                    "unknown --log-scale parameter {other} (expected t, chi, zeta, rho, target-sampling-rate, neutral-ratio, max-weight)"
+                ),
+            };
+            spec.apply_log_scale(name)?;
+        }
+        Ok(())
+    }
+
+    pub fn log_scale_names(&self) -> Vec<&'static str> {
+        let mut names = Vec::new();
+        if self.t.is_log_range() {
+            names.push("t");
+        }
+        if self.chi.is_log_range() {
+            names.push("chi");
+        }
+        if self.zeta.is_log_range() {
+            names.push("zeta");
+        }
+        if self.rho.is_log_range() {
+            names.push("rho");
+        }
+        if self.target_sampling_rate.is_log_range() {
+            names.push("target-sampling-rate");
+        }
+        if self.neutral_ratio.is_log_range() {
+            names.push("neutral-ratio");
+        }
+        if self.max_weight.is_log_range() {
+            names.push("max-weight");
+        }
+        names
     }
 
     pub fn has_range(&self) -> bool {
@@ -450,6 +531,7 @@ impl SearchSpace {
             || self.target_sampling_rate.is_range()
             || self.neutral_ratio.is_range()
             || self.max_weight.is_range()
+            || self.e.is_range()
     }
 
     pub fn as_fixed(&self) -> Result<HParams> {
@@ -463,6 +545,7 @@ impl SearchSpace {
             target_sampling_rate: self.target_sampling_rate.as_fixed()?,
             neutral_ratio: self.neutral_ratio.as_fixed()?,
             max_weight: self.max_weight.as_fixed()?,
+            e: self.e.as_fixed()?,
         })
     }
 }
@@ -477,6 +560,7 @@ pub fn expand_grid(space: &SearchSpace) -> Result<Vec<HParams>> {
     let rates = space.target_sampling_rate.grid_values()?;
     let neutrals = space.neutral_ratio.grid_values()?;
     let max_weights = space.max_weight.grid_values()?;
+    let es = space.e.grid_values()?;
 
     let mut out = Vec::new();
     let mut skipped = 0usize;
@@ -489,6 +573,7 @@ pub fn expand_grid(space: &SearchSpace) -> Result<Vec<HParams>> {
                             for &target_sampling_rate in &rates {
                                 for &neutral_ratio in &neutrals {
                                     for &max_weight in &max_weights {
+                                        for &e in es {
                                         let hp = HParams {
                                             k,
                                             x,
@@ -499,6 +584,7 @@ pub fn expand_grid(space: &SearchSpace) -> Result<Vec<HParams>> {
                                             target_sampling_rate,
                                             neutral_ratio,
                                             max_weight,
+                                            e,
                                         };
                                         if hp.is_valid() {
                                             out.push(hp);
@@ -509,6 +595,7 @@ pub fn expand_grid(space: &SearchSpace) -> Result<Vec<HParams>> {
                                                 hp.reject_reason().unwrap_or("invalid"),
                                                 hp
                                             );
+                                        }
                                         }
                                     }
                                 }
@@ -557,6 +644,7 @@ fn sample_one_valid(space: &SearchSpace, rng: &mut ChaCha8Rng) -> Option<HParams
             target_sampling_rate: space.target_sampling_rate.sample(rng),
             neutral_ratio: space.neutral_ratio.sample(rng),
             max_weight: space.max_weight.sample(rng),
+            e: space.e.sample(rng),
         };
         if hp.is_valid() {
             return Some(hp);
@@ -606,7 +694,11 @@ mod tests {
         assert!(UsizeSpec::from_str("50:200,300").is_err());
         assert_eq!(
             FloatSpec::from_str("0.1:0.9").unwrap(),
-            FloatSpec::Range { lo: 0.1, hi: 0.9 }
+            FloatSpec::Range {
+                lo: 0.1,
+                hi: 0.9,
+                log: false
+            }
         );
     }
 
@@ -629,6 +721,7 @@ mod tests {
             target_sampling_rate: FloatSpec::Fixed(0.2),
             neutral_ratio: FloatSpec::Fixed(1.0),
             max_weight: FloatSpec::Fixed(2.0),
+            e: UsizeSpec::Fixed(3),
         };
         let trials = expand_grid(&space).unwrap();
         assert_eq!(trials.len(), 3);
@@ -647,6 +740,7 @@ mod tests {
             target_sampling_rate: FloatSpec::Fixed(0.2),
             neutral_ratio: FloatSpec::Fixed(1.0),
             max_weight: FloatSpec::Fixed(2.0),
+            e: UsizeSpec::Fixed(3),
         };
         assert!(expand_grid(&space).is_err());
     }
@@ -663,6 +757,7 @@ mod tests {
             target_sampling_rate: 0.2,
             neutral_ratio: 1.0,
             max_weight: 2.0,
+            e: 3,
         };
         assert!(!hp.is_valid());
         hp.chi = 0.15;
@@ -676,13 +771,30 @@ mod tests {
         let space = SearchSpace {
             k: UsizeSpec::Range { lo: 50, hi: 200 },
             x: UsizeSpec::Range { lo: 3, hi: 10 },
-            t: FloatSpec::Range { lo: 50.0, hi: 500.0 },
-            chi: FloatSpec::Range { lo: 0.05, hi: 0.3 },
-            zeta: FloatSpec::Range { lo: 0.1, hi: 0.9 },
-            rho: FloatSpec::Range { lo: 0.05, hi: 0.3 },
+            t: FloatSpec::Range {
+                lo: 50.0,
+                hi: 500.0,
+                log: false,
+            },
+            chi: FloatSpec::Range {
+                lo: 0.05,
+                hi: 0.3,
+                log: false,
+            },
+            zeta: FloatSpec::Range {
+                lo: 0.1,
+                hi: 0.9,
+                log: false,
+            },
+            rho: FloatSpec::Range {
+                lo: 0.05,
+                hi: 0.3,
+                log: false,
+            },
             target_sampling_rate: FloatSpec::Fixed(0.2),
             neutral_ratio: FloatSpec::Fixed(1.0),
             max_weight: FloatSpec::Fixed(2.0),
+            e: UsizeSpec::Fixed(3),
         };
         let mut a = ChaCha8Rng::seed_from_u64(1);
         let mut b = ChaCha8Rng::seed_from_u64(1);
@@ -692,5 +804,41 @@ mod tests {
         let trials = sample_random(&space, 5, &mut ChaCha8Rng::seed_from_u64(7)).unwrap();
         assert_eq!(trials.len(), 5);
         assert!(trials.iter().all(HParams::is_valid));
+    }
+
+    #[test]
+    fn log_range_median_near_geometric_mean() {
+        let spec = FloatSpec::Range {
+            lo: 0.01,
+            hi: 100.0,
+            log: true,
+        };
+        let mut rng = ChaCha8Rng::seed_from_u64(3);
+        let mut xs = Vec::with_capacity(4000);
+        for _ in 0..4000 {
+            let v = spec.sample(&mut rng);
+            assert!((0.01..=100.0).contains(&v), "{v}");
+            xs.push(v);
+        }
+        xs.sort_by(|a, b| a.partial_cmp(b).unwrap());
+        let median = xs[xs.len() / 2];
+        let geometric = (0.01_f64 * 100.0).sqrt();
+        let arithmetic = (0.01 + 100.0) / 2.0;
+        assert!(
+            (median - geometric).abs() < (median - arithmetic).abs(),
+            "median={median} geometric={geometric} arithmetic={arithmetic}"
+        );
+    }
+
+    #[test]
+    fn log_scale_rejects_fixed_and_non_positive() {
+        let mut fixed = FloatSpec::Fixed(1.0);
+        assert!(fixed.apply_log_scale("t").is_err());
+        let mut non_positive = FloatSpec::Range {
+            lo: 0.0,
+            hi: 2.0,
+            log: false,
+        };
+        assert!(non_positive.apply_log_scale("t").is_err());
     }
 }
