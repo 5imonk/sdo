@@ -69,11 +69,14 @@ Findings-getrieben (Priorität innerhalb dieser Idee):
 4. **SIMD-Distanz** — bereits `euclidean_f64_simd_avx` im Profile, aber nur ~1.5% Self → **nachrangig** gegenüber Locks/Tree.
 5. Optional: approximatives kNN nur im Parallel-Mode (bewusst andere Scores dokumentieren).
 
-### 4. Partielles Requery / nearest-Repair — bewusst **nicht** angehen
+### 4. Partielles Requery / nearest-Repair — Default bleibt Full-Requery
 
 Heute: nach jedem Replace im Chunk **Full-Requery** aller Zeilen (seeded). Teuer (~Query-Anteil), aber einfach und korrekt.
 
-Theoretisches Potenzial: nur „stale“ Zeilen neu abfragen. **Problem:** neu eingefügte Observer können in *jeder* Query erscheinen — Skip nur bei toten Hits ist korrectheitsgefährlich. Historisches `update_nearest`-Repair war teuer an Komplexität *und* Runtime. Full-Requery bleibt der Trade-off.
+Theoretisches Potenzial: nur „stale“ Zeilen neu abfragen. **Problem:** neu eingefügte Observer können in *jeder* Query erscheinen — Skip nur bei toten Hits ist korrectheitsgefährlich. Historisches `update_nearest`-Repair war teuer an Komplexität *und* Runtime. Full-Requery bleibt der **Default-Trade-off**.
+
+Ideensammlung (RkNN, Cutoff-first, Side-Graph, Index-Alternativen, Approx erlaubt):
+[`RKNN_INCREMENTAL_IDEAS.md`](RKNN_INCREMENTAL_IDEAS.md) — nicht als Umsetzungsauftrag.
 
 ### 5. Fit entlasten (`update_observations`) (mittel) — nachrangig solange Fit ≪ Query
 
@@ -116,7 +119,7 @@ Ort: `model.rs`.
 | Mittel | Fit-Batching / weniger Fit-interne Requery | Observe ~4–19% |
 | Niedrig | Top-m Worst statt Fullsort | Sort ~3–5% |
 | Später | SIMD-Distanz weiter tunen | hist. ~1.5% Self |
-| **Nicht** | Partielles Requery / nearest-Repair | Korrektheit + Komplexität |
+| **Nicht** (Default) | Partielles Requery / nearest-Repair | Korrektheit + Komplexität; Ideen: [`RKNN_INCREMENTAL_IDEAS.md`](RKNN_INCREMENTAL_IDEAS.md) |
 | Erledigt | TLS-Needle, learn-Buffer, `n≤1` ohne Rayon; Tree-Mutex | PR #18 / mtree 2.0 |
 
 ## Verwandte Dateien
@@ -126,3 +129,8 @@ Ort: `model.rs`.
 - Suche/Repair: `../sdo/crates/sdostream/src/search.rs`
 - Diese Suite: [`benches/`](benches/), [`src/bin/phase_profile.rs`](src/bin/phase_profile.rs)
 - mtree next: `../mtree/docs/PERF_NEXT_SDO_SAFE.md`
+- RkNN / incremental Ideen: [`RKNN_INCREMENTAL_IDEAS.md`](RKNN_INCREMENTAL_IDEAS.md)
+- RkNN-Algorithmen & Implementierungen: [`RKNN_ALGORITHMS.md`](RKNN_ALGORITHMS.md)
+- Achtert metric RkNN (Idee B) Fit/Aufwand: [`RKNN_ACHTERT_FIT.md`](RKNN_ACHTERT_FIT.md)
+- RDT approx RkNN Fit/Impl-Fragen: [`RKNN_RDT_FIT.md`](RKNN_RDT_FIT.md)
+- Oracle + Cutoff-first (Idee C): [`RKNN_ORACLE_IDEE_C.md`](RKNN_ORACLE_IDEE_C.md)
