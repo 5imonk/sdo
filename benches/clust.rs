@@ -1,5 +1,8 @@
 //! Criterion benches for `sdostream-clust` (`learn` parallel).
 //!
+//! `learn` includes the All-Live kNN graph and Active-RkNN (`k_active = effective_chi`).
+//! Replace / affected-set cost is isolated in `benches/rknn.rs`.
+//!
 //! Groups: A k×rate×seed, B chunk scaling, C relative chi, D dim, E x.
 
 use criterion::{black_box, criterion_group, criterion_main, BenchmarkId, Criterion, Throughput};

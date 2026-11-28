@@ -39,10 +39,18 @@ harness = false
 name = "batch"
 harness = false
 
+[[bench]]
+name = "rknn"
+harness = false
+
 [[bin]]
 name = "phase_profile"
 path = "src/bin/phase_profile.rs"
 required-features = ["profile"]
+
+[[bin]]
+name = "rknn_report"
+path = "src/bin/rknn_report.rs"
 
 # sdo pulls mtree via git tag=v2.0.0; override to the sibling checkout for
 # local mtree work (no Cargo.lock git rev pin).

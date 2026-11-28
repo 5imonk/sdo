@@ -1,4 +1,6 @@
 //! Criterion benches for batch `sdo` (fit / score).
+//!
+//! `fit` builds the All-Live kNN graph (`k_max = x`) with the observer model.
 
 use criterion::{black_box, criterion_group, criterion_main, BenchmarkId, Criterion, Throughput};
 use sdo::{fit, score_samples, SdoConfig};

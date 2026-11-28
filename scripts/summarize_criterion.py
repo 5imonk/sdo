@@ -71,6 +71,13 @@ def main() -> None:
     out.write_text("\n".join(lines))
     print(f"wrote {out} ({len(rows)} cases)")
 
+    csv_path = out_dir / "criterion_summary.csv"
+    csv_lines = ["group,case,mean_ns"]
+    for group, case, mean in rows:
+        csv_lines.append(f"{group},{case},{mean:.6f}")
+    csv_path.write_text("\n".join(csv_lines) + "\n")
+    print(f"wrote {csv_path} ({len(rows)} cases)")
+
 
 if __name__ == "__main__":
     main()

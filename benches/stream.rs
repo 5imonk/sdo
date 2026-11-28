@@ -1,5 +1,8 @@
 //! Criterion benches for `sdostream` (`learn` parallel).
 //!
+//! `learn` includes mtree 2.1 All-Live kNN-graph maintenance (`k_max = x`).
+//! Replace / affected-set cost is isolated in `benches/rknn.rs`.
+//!
 //! Groups: A k×rate×seed, B chunk scaling, D dim, E x.
 
 use criterion::{black_box, criterion_group, criterion_main, BenchmarkId, Criterion, Throughput};

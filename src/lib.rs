@@ -54,3 +54,5 @@ pub fn fmt_rate(rate: f64) -> String {
 pub fn fmt_chi(chi: f64) -> String {
     format!("{chi}")
 }
+
+pub mod rknn;

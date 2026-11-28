@@ -7,9 +7,9 @@ FILTER="${1:-}"
 shift || true
 
 if [[ -n "$FILTER" ]]; then
-  cargo bench --bench stream --bench clust --bench batch -- "$FILTER" "$@"
+  cargo bench --bench stream --bench clust --bench batch --bench rknn -- "$FILTER" "$@"
 else
-  cargo bench --bench stream --bench clust --bench batch "$@"
+  cargo bench --bench stream --bench clust --bench batch --bench rknn "$@"
 fi
 
 echo "HTML: target/criterion/report/index.html"

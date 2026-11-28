@@ -1,5 +1,8 @@
 //! Instant wall-clock phase profile for parallel `learn`.
 //!
+//! mtree 2.1 graph maintenance is inside sample/replace and density; there is no
+//! separate RkNN profile section. See `rknn_report` for that split.
+//!
 //! ```bash
 //! cargo run --release --features profile --bin phase_profile
 //! # → out/phase_profile.tsv  and  out/phase_profile.md
