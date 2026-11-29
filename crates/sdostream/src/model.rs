@@ -418,6 +418,9 @@ impl SdoStreamModel {
     }
 
     /// Density cutoff (x-th other live neighbor). Uses cache when warm; else M-Tree.
+    ///
+    /// Does **not** write through to the cache on miss — prefer [`Self::ensure_model_density`]
+    /// on the sampling hot path so lazy invalidation can warm entries.
     pub fn model_density(&self, obs: ObserverIndex) -> Option<f64> {
         if let Some(d) = self.cutoff.as_ref().and_then(|c| c.cached_density(obs)) {
             return Some(d);
@@ -428,6 +431,16 @@ impl SdoStreamModel {
         }
         let hits = self.knn_from_observer(obs, x, false)?;
         rank_distance(&hits, x)
+    }
+
+    /// Lazy density cutoff: cache hit or compute + store via [`CutoffCache::density_cutoff`].
+    ///
+    /// Returns `None` when no cutoff cache is allocated.
+    pub fn ensure_model_density(&mut self, obs: ObserverIndex) -> Option<f64> {
+        let mut cache = self.cutoff.take()?;
+        let d = cache.density_cutoff(self, obs);
+        self.cutoff = Some(cache);
+        d
     }
 
     /// Graph cutoff (χ-th active neighbor); `None` if graph ranks are disabled / missing.
@@ -540,12 +553,15 @@ impl SdoStreamModel {
     }
 
     /// Replace `worst` with `coords`.
+    ///
+    /// Returns the new handle and the RkNN-affected observer set used for selective cutoff
+    /// invalidation (erase victims ∪ insert victims ∪ new observer).
     pub fn replace(
         &mut self,
         worst: ObserverIndex,
         coords: &[f64],
         now: f64,
-    ) -> std::result::Result<ObserverHandle, DuplicateKey> {
+    ) -> std::result::Result<(ObserverHandle, Vec<ObserverIndex>), DuplicateKey> {
         let mut affected = self.cutoff_affected_for_erase(worst);
         self.core.remove_observer(worst);
         self.stream_meta.remove(&worst);
@@ -575,7 +591,7 @@ impl SdoStreamModel {
         self.with_cutoff_mut(|cache, _model| {
             cache.on_observers_changed(Some(worst), &affected);
         });
-        Ok(handle)
+        Ok((handle, affected))
     }
 
     /// Apply fit from a fresh `nearest` list; updates **obs_count** only (not `age`).

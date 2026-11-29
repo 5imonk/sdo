@@ -1,57 +1,52 @@
 # Architektur — SDO, SDOstream, SDOstream-clust
 
-Dieses Dokument beschreibt die Struktur der Rust-Crates `sdo` (Batch), `sdostream` (Streaming) und `sdostream-clust` (Clustering), ihre Typen, Abhängigkeiten und den Datenfluss. Algorithmische Kurzfassung auch im [README](README.md); hier liegt der Fokus auf **Code-Architektur**.
+Struktur der Rust-Crates `sdo` (Batch), `sdostream` (Streaming) und `sdostream-clust` (Clustering): Typen, Abhängigkeiten, Datenfluss und die mtree-RkNN-Schicht. Algorithmische Kurzfassung auch im [README](README.md); Agent-Hinweise in [AGENTS.md](AGENTS.md).
 
 ## Crate-Übersicht
 
 ```
 sdo/                          # Workspace
-├── crates/sdo/               # Batch-SDO + gemeinsames SdoModel
+├── crates/sdo/               # Batch-SDO + gemeinsames SdoModel / TreeIndex
 ├── crates/sdostream/         # Streaming (hängt von sdo ab)
 └── crates/sdostream-clust/   # Streaming-Clustering (hängt von sdostream ab)
 ```
 
+| Crate | Aufgabe |
+| ----- | ------- |
+| `sdo` | Eager Learning: einmal `fit`, dann `score_samples` gegen kompaktes Observer-Modell (M-Tree + Live-kNN-Graph) |
+| `sdostream` | Online: fest `k` Observer, Replace des schlechtesten, Fading, optional Density-/Graph-`CutoffCache`, IPW |
+| `sdostream-clust` | SDOclust: Graph-Cutoffs (Active-RkNN), DFS-Komponenten, semantische Labels |
 
-| Crate              | Aufgabe                                                                                     |
-| ------------------ | ------------------------------------------------------------------------------------------- |
-| `sdo`              | Eager Learning: einmal `fit`, dann `score_samples` gegen kompaktes Observer-Modell (M-Tree) |
-| `sdostream`        | Online-Variante: fest `k` Observer, Replace des schlechtesten, exponentielles Fading        |
-| `sdostream-clust`  | SDOclust: Distanz-Cutoffs, DFS-Komponenten, semantische Labels auf dem Stream-Modell         |
+`sdostream` nutzt `SdoModel` / `SdoConfig` und erweitert um Zeit, Age, Sampling und Cutoffs. `sdostream-clust` setzt χ auf dem Stream-`CutoffCache`, aktiviert den Active-kNN-Graphen und baut Cluster über ζ-gemischte Final-Cutoffs.
 
-
-`sdostream` nutzt `SdoModel` / `SdoConfig` aus `sdo` und erweitert sie um Zeit, Age und Sampling. `sdostream-clust` berechnet Graph-Cutoffs per M-Tree und mischt lokalen Cutoff mit dem Median der χ nächsten aktiven Nachbarn.
+**mtree:** Workspace-Dependency `path = "../mtree"` (aktuell **2.1.1**). Opt-in materialisierte kNN-Graphen: All-Live immer (`k_max = x`); Active-only wenn Clustering `χ` setzt.
 
 ---
-
-
 
 ## Schichtenmodell
 
 ```
 ┌─────────────────────────────────────────────────────────┐
 │  API          SdoStream / SdoStreamClust /              │
-│               fit+score_samples (sdo)                   │
+│               fit + score_samples (sdo)                 │
 ├─────────────────────────────────────────────────────────┤
 │  Orchestrierung   learn, pipeline, StreamSession        │
 ├─────────────────────────────────────────────────────────┤
-│  Algorithmik      search, sampler, observer, cutoff  │
+│  Algorithmik      search, sampler, complementarity,     │
+│                   cutoff (skalar), ClusterGraph         │
 ├─────────────────────────────────────────────────────────┤
-│  Zustand          SdoStreamClustModel / SdoStreamModel │
-│                   / SdoModel, RankCache, CutoffCache     │
-│                   StreamMeta, M-Tree                    │
+│  Zustand          SdoStreamClustModel / SdoStreamModel  │
+│                   / SdoModel, RankCache, CutoffCache,   │
+│                   StreamMeta, M-Tree + Live/Active Graph│
 ├─────────────────────────────────────────────────────────┤
-│  Config           SdoStreamClustConfig →               │
+│  Config           SdoStreamClustConfig →                │
 │                   SdoStreamConfig → SdoConfig           │
 └─────────────────────────────────────────────────────────┘
 ```
 
 ---
 
-
-
 ## Batch-SDO (`crates/sdo`)
-
-
 
 ### Typen
 
@@ -65,21 +60,17 @@ flowchart LR
   score --> search
 ```
 
-
-
-
-| Typ / Modul   | Rolle                                                                                                |
-| ------------- | ---------------------------------------------------------------------------------------------------- |
-| `SdoConfig`   | `k`, `x`, `rho`, `n_features`, `seed` — `n_features` wird bei `fit` nur **validiert**, nicht gesetzt |
-| `SdoModel`    | Observer im M-Tree (Koordinaten = Key, `obs_count` = Value), stabile `ObserverIndex`                 |
-| `tree_index`  | `ObserverIndex` ↔ `EntryId`; kNN, gefiltertes kNN, Annulus (`min < dist ≤ max`)                     |
-| `train::fit`  | Samplet `k` Observer, zählt Hits der `x` nächsten Nachbarn (parallel)                                |
-| `search`      | Score = `m`-te aktive Distanz, `m = ⌈x/2⌉` (gefiltertes Active-kNN)                              |
-| `score`       | `score_samples(&mut model, …)`: erst `fit` (Cutoff cachen), dann parallel scoren                    |
-| `observer`    | Sortierordnung Active/Idle (`observer_gt` / `observer_ge`)                                           |
-
-
-
+| Typ / Modul | Rolle |
+| ----------- | ----- |
+| `SdoConfig` | `k`, `x`, `rho`, `n_features`, `seed` — `n_features` bei `fit` nur **validiert** |
+| `SdoModel` | Observer im M-Tree (Koordinaten = Key, `obs_count` = Value), stabile `ObserverIndex`; hält Live-Graph |
+| `ActiveCutoff` | Cached Active/Idle-Schwelle (Batch: raw counts; Stream setzt faded `FirstIdle` mit `ref_time`) |
+| `tree_index` | `ObserverIndex` ↔ `EntryId`; Forward-kNN, RkNN, Graph-Listen, Annulus |
+| `train::fit` | Samplet `k` Observer, zählt Hits der `x` nächsten (parallel) |
+| `search` | Score = `m`-te aktive Distanz, `m = ⌈x/2⌉` |
+| `score` | `score_samples`: erst `SdoModel::fit` (**ActiveCutoff** cachen), dann parallel scoren |
+| `observer` | Sortierordnung Active/Idle (`observer_gt` / `observer_ge`) |
+| `profile` | optional (`--features profile`): Query-/Section-Stats via `mtree/knn_stats` |
 
 ### Hauptaufrufe
 
@@ -89,30 +80,52 @@ let mut model = fit(&data, n_rows, n_cols, &config)?;
 let scores = score_samples(&mut model, &data, n_rows, n_cols)?;
 ```
 
-
-
 ### Active / Idle
 
 - `k_idle = ⌊ρ·k⌋`, `n_active = k − k_idle`
 - Observer nach `obs_count` absteigend (Tie-Break: kleinerer Index)
-- Idle-Observer liegen in dünnen Regionen und gehen nicht in den Score ein (`knn_active`)
+- Idle-Observer gehen nicht in den Score ein (`knn_active`)
+- `active_epoch` steigt bei Cutoff-Invalidierung (Stream-Graph-Cache)
 
-### kNN (M-Tree)
+### kNN und Graphen (M-Tree)
 
-- `knn(point, k, seed?)` — `k` nächste **live** Observer; optionaler Seed-Hint für Pruning
-- `knn_active(point, k, seed?)` — Suche bis `k` **aktive** Treffer; optionaler Seed
-- `knn_from_observer` / `knn_active_from_observer` — dasselbe ab einem gespeicherten Observer
-- `neighbors_annulus_from_observer` — alle anderen Live-Observer im Band (Range-Search)
+**Forward (Queries):**
 
-Streaming nutzt dieselbe Oberfläche; Active-Filter dort mit faded Counts.
+- `knn(point, k, seed?)` — `k` nächste **live** Observer; optionaler Seed
+- `knn_active(point, k, seed?)` — bis `k` **aktive** Treffer
+- `knn_from_observer` / `knn_active_from_observer` — ab gespeichertem Observer
+- `neighbors_annulus_from_observer` — Live-Observer im Band / Ball
+
+**Materialisierte Graphen (mtree Side-State):**
+
+- All-Live-Graph bei Konstruktion: `k_max = x`
+- Active-Graph: `enable_active_knn_graph(chi)` (Clust); Membership via `sync_active_knn_graph` / `sync_active_knn_graph_members`
+- `live_graph_neighbors` / `live_graph_rank_distance` — Density-O(1)
+- `active_graph_neighbors` / `active_graph_rank_distance` — Graph-χ-O(1)
+
+**Reverse-kNN (Affected-Sets):**
+
+- `rknn` / `rknn_from_observer` — Live: wer hätte den Needle unter den `k` Nächsten?
+- `rknn_active` / `rknn_active_from_observer` — dasselbe im Active-Universe
+- Produktiv: nach Insert/Replace `rknn_from_observer` (Identity-ε), nicht Needle mit ε=0
+
+Streaming nutzt dieselbe Oberfläche; Active-Filter dort mit **faded** Counts nach `SdoStreamModel::fit(now)`.
+
+### Modulmap `sdo`
+
+| Modul | Inhalt |
+| ----- | ------ |
+| `config` | `SdoConfig` |
+| `model` | `SdoModel`, `ActiveCutoff`, Graph-/RkNN-API |
+| `tree_index` | M-Tree-Wrapper |
+| `train` / `score` / `search` | Fit, Batch-Score, Einzel-Score |
+| `observer` | Active/Idle-Vergleiche |
+| `error` | `SdoError` |
+| `profile` | Feature-gated |
 
 ---
 
-
-
 ## SDOstream (`crates/sdostream`)
-
-
 
 ### Typgraph
 
@@ -131,7 +144,7 @@ flowchart TB
 
   subgraph sdo_crate["crate sdo"]
     SdoConfig
-    SdoModel["SdoModel + M-Tree"]
+    SdoModel["SdoModel + M-Tree + Graphs"]
   end
 
   subgraph modules["Module"]
@@ -142,6 +155,8 @@ flowchart TB
     Sampler["sampler"]
     Meta["observer::StreamMeta"]
     Cache["rank_cache::RankCache"]
+    Cutoff["cutoff::CutoffCache"]
+    Comp["complementarity"]
   end
 
   SdoStream --> SdoStreamConfig
@@ -154,109 +169,77 @@ flowchart TB
   SdoStreamModel --> SdoModel
   SdoStreamModel --> Meta
   SdoStreamModel --> Cache
+  SdoStreamModel --> Cutoff
 
   SdoStream -->|fit_predict / fit| Pipeline
   SdoStream -->|learn| Learn
   Learn --> Pipeline
   Pipeline --> Search
   Pipeline --> Sampler
+  Pipeline --> Comp
   Pipeline --> SdoStreamModel
   SdoStream -->|score| Search
 ```
 
-
-
-
-
 ### Rollen
 
+| Typ | Rolle |
+| --- | ----- |
+| `SdoStream` | Controller: Config, Modell, RNG, Session |
+| `SdoStreamConfig` | `base: SdoConfig` + Memory `t`, Batch-Mode, Init, Sampling, IPW-Flags |
+| `SdoStreamModel` | Core + `stream_meta` + `fading` + `RankCache` + optional `CutoffCache` |
+| `StreamMeta` | Pro Observer: `obs_at`, `age`, `age_at` |
+| `RankCache` | Faded Count-Summe und `worst_index` |
+| `CutoffCache` | Skalare Density- (`x`) und optional Graph-Cutoffs (`χ`) |
+| `StreamSession` | `last_index`, `last_batch_end_time` |
+| `pipeline` | Phasen inkl. Layer-C-Patch |
+| `search` | Query, `ReplaceEvent`-Patch / Requery, Predict |
+| `complementarity` | `w(p)` / `w(o)` |
+| `sampler` | Binomial-Budget, Keys; One-Shot-`sample_mask` (Tests) |
 
-| Typ                | Rolle                                                                           |
-| ------------------ | ------------------------------------------------------------------------------- |
-| `SdoStream`        | Controller: Config, Modell, RNG, Session; öffentliche Methoden                  |
-| `SdoStreamConfig`  | Hyperparameter: `base: SdoConfig` + Memory `t`, Batch-Mode, Init, Sampling-Rate |
-| `SdoStreamModel`   | Zustand: Core-Modell + `stream_meta` + `fading` + `RankCache`                   |
-| `StreamMeta`       | Pro Observer: `obs_at`, `age`, `age_at` (Counts liegen im Tree)                 |
-| `RankCache`        | Cached faded Count-Summe und `worst_index`                                      |
-| `StreamSession`    | `last_index`, `last_batch_end_time` (Δt / Sampling-Fenster)                     |
-| `InitialModelSpec` | Bau der ersten `k` Observer                                                     |
-| `pipeline`         | Phasen query → sample → seeded re-query → fit → predict → age                   |
-| `learn`            | Incremental vs. Parallel-Chunks                                                 |
-| `search`           | kNN (`x` Nachbarn, gefiltert aktiv außer `fit_only`), Score                     |
-| `sampler`          | `l ~ Binomial(n, p)`, `p = (rate·Δt)/n` (gewichtet: `/sum(w)`); niedrigste Keys |
+### `SdoStreamModel`-Felder
 
-
-
-
-### Felder
-
-
-
-#### `SdoStream`
-
-
-| Feld      | Bedeutung                  |
-| --------- | -------------------------- |
-| `model`   | aktuelles `SdoStreamModel` |
-| `config`  | nach `new` fest            |
-| `rng`     | Sampling / Init            |
-| `session` | Fortschritt Zeit/Index     |
-
-
-
-
-#### `SdoStreamConfig`
-
-
-| Feld                   | Bedeutung                                    |
-| ---------------------- | -------------------------------------------- |
-| `base`                 | `k`, `x`, `rho`, `n_features`, `seed`        |
-| `t`                    | Memory-Länge → `fading = exp(-1/t)`          |
-| `batch_mode`           | `Incremental` oder `Parallel { chunk_size }` |
-| `initial`              | `InitialModelSpec`                           |
-| `target_sampling_rate` | Ziel-Samples pro Zeiteinheit                 |
-
-
-
-
-#### `SdoStreamModel`
-
-
-| Feld          | Bedeutung                              |
-| ------------- | -------------------------------------- |
-| `core`        | `SdoModel` (Koordinaten + `obs_count`) |
-| `stream_meta` | `ObserverIndex → StreamMeta`           |
-| `fading`      | Faktor `f`                             |
-| `rank_cache`  | Worst-Observer / Summen-Cache          |
-
-
-
-
-#### `StreamMeta`
-
-
-| Feld     | Bedeutung                       |
-| -------- | ------------------------------- |
-| `obs_at` | letzte Fit-Zeit für `obs_count` |
-| `age`    | theoretische Stream-Exposition  |
-| `age_at` | Referenzzeit für `age`          |
-
+| Feld | Bedeutung |
+| ---- | --------- |
+| `core` | `SdoModel` (Koordinaten + `obs_count` + Graphen) |
+| `stream_meta` | `ObserverIndex → StreamMeta` |
+| `fading` | Faktor `f` |
+| `rank_cache` | Worst / Summen |
+| `cutoff` | `None` oder `CutoffCache` (IPW und/oder Clust-χ) |
 
 Qualität für Replace: **faded** `obs_count / age` (minimal = worst).
 
-#### `InitialModelSpec`
+### CutoffCache (Density / Graph)
 
+| Cutoff | Semantik | Hotpath |
+| ------ | -------- | ------- |
+| **Density** | Distanz zum `x`-ten **live** Nachbarn | `live_graph_rank_distance`, Fallback `knn_from_observer` |
+| **Graph** | Distanz zum `χ`-ten **active** Nachbarn (`chi: Some`) | `active_graph_rank_distance`, Fallback `knn_active_from_observer` |
 
-| Feld     | Varianten                                       |
-| -------- | ----------------------------------------------- |
-| `points` | `RandomUnitSquare` oder `Given(k × n_features)` |
-| `counts` | `Random` in `[0, 1)` oder `Given(k)`            |
-| `t0`     | Startzeit der Observer                          |
+**Invalidierung:**
 
+- `on_observers_changed(removed, affected)` — **selektiv** nach insert/replace; Affected = Live-RkNN-Opfer ∪ Active-RkNN-Opfer ∪ neuer Observer; **kein** `live_gen++`
+- `set_config` — Rank-Wechsel: Full-Clear + `live_gen++`
+- `on_active_epoch` — nur Graph-Skalare bei Epoch-Wechsel
+- `on_live_changed` — Full-Invalidate (API vorhanden; Replace-Pfad nutzt den selektiven Weg)
+
+Insert/Replace sammeln Affected über `rknn_from_observer` / `rknn_active_from_observer` **nach** Insert (Identity-ε), Erase-Opfer **vor** Remove.
+
+### Complementarity IPW
+
+```text
+r = agg_j (d_j / cutoff_x(o_j))
+γ = artanh(1/max_weight) / neutral_ratio
+w = max_weight · tanh(γ · r)
+```
+
+Defaults: Sampling-IPW an, Observe-IPW aus; `neutral_ratio = 1`, `max_weight = 2`, Agg = geometric mean. Sampling-Keys: `s_i / w_i` (`s_i` einmal merken).
+
+Sample-Phase ist **sequentiell**: nach jedem Replace RkNN-affected Observer nur invalidieren; `nearest_w` inkrementell (Remove→Patch/Requery-only-on-fail, näherer Insert→lokal, sonst unverändert; Distanzen ε-aware); dirty Zeilen lazy nur `w(p)` via `ensure_model_density`. Budget `l` mit demselben RNG-Snapshot neu ziehen (meist `l' = l`). `sample` gibt `nearest_w` zurück — **kein** separates Post-Sample-Requery; Observe nutzt diese Liste, Predict filtert Actives.
+
+Detail (Pseudocode, Incremental vs Parallel, I/O): [crates/sdostream/docs/SAMPLE.md](crates/sdostream/docs/SAMPLE.md).
 
 ---
-
-
 
 ## Datenfluss SDOstream
 
@@ -270,108 +253,71 @@ sequenceDiagram
 
   Note over U,S: Konstruktion
   U->>S: new(config)
-  S->>M: from_initial(&config, rng)
+  S->>M: from_initial
   M->>C: insert_observer × k
 
-  Note over U,S: Ein Punkt
-  U->>S: fit_predict(point, time)
-  S->>L: process_batch (1 Zeile)
-  L->>C: knn query
-  L->>M: sample? → worst_index → replace
-  L->>C: seeded re-query
+  Note over U,S: Ein Punkt / Batch-Zeile
+  U->>S: fit_predict / learn
+  S->>L: process / process_core
+  L->>C: knn / knn_active query
+  L->>M: sample? → replace + RkNN affected cutoffs
+  L->>L: patch nearest (Layer C) else seeded requery
   L->>M: observe nearest
-  L->>L: predict_score
-  L->>M: apply_batch_age_end
-  S-->>U: score
-
-  Note over U,S: Batch
-  U->>S: learn(data, n_rows, times?)
-  S->>L: learn_batch
-  L-->>U: Vec scores
-
-  Note over U,S: Read-only
-  U->>S: score(data, n_rows)
-  S->>C: parallel knn + Median
+  L->>L: predict score
+  L->>M: batch age
+  S-->>U: outcome
 ```
-
-
-
-
 
 ### Öffentliche API `SdoStream`
 
+| Methode | Effekt |
+| ------- | ------ |
+| `new(config)` | `from_initial`, Session bei `t0` |
+| `fit_predict(p, t)` | volle Pipeline → `StepOutcome { score, sampled }` |
+| `fit(p, t)` | Pipeline ohne Score-Nutzung → `sampled` |
+| `learn(data, n_rows, times?)` | Batch → `Vec<StepOutcome>` |
+| `predict` / `score` | Scoring ohne Modell-Update |
+| `observer_count()` | immer `k` |
+| `data_points_processed()` | `session.last_index` |
 
-| Methode                       | Effekt                                                                             |
-| ----------------------------- | ---------------------------------------------------------------------------------- |
-| `new(config)`                 | Validieren via `from_initial`, `k` Observer aus `config.initial`, Session bei `t0` |
-| `fit_predict(p, t)`           | volle Pipeline → `StepOutcome { score, sampled }`                                  |
-| `fit(p, t)`                   | Pipeline ohne Score-Nutzung → `sampled: bool`                                      |
-| `learn(data, n_rows, times?)` | Batch → `Vec<StepOutcome>`                                                         |
-| `predict(p)`                  | Scoring eines Punkts ohne Modell-Update                                            |
-| `score(data, n_rows)`         | paralleles Scoring ohne Modell-Update                                              |
-| `observer_count()`            | immer `k`                                                                          |
-| `data_points_processed()`     | `session.last_index`                                                               |
+Optional: `learn_with_profile` bei Feature `profile`.
 
+### Pipeline-Phasen (`process` / `process_core`)
 
+1. **Query** — live `x` Nachbarn (`knn`)
+2. **Sample/Replace** — sequentiell: Keys `s_i` einmal; live-`nearest_w` inkrementell patchen (ε via `distance_point_to_observer`); optional IPW + lazy `w(p)`; Budget-Recompute mit RNG-Snapshot; gibt `nearest_w` zurück (kein separates Post-Requery)
+3. **Observe** — bis `x` Hits auf Sample-`nearest`: `obs_count ← faded + w` (`w = w(o)` oder `1`)
+4. **Predict** — Actives aus live-`nearest` filtern wenn ≥ `m` (`m = ⌈x/2⌉`), sonst seeded `knn_active`
+5. **Batch age** — `age ← f^(T_end−age_at)·age + Σ_t f^(T_end−t)` für alle Observer
 
-
-### Pipeline-Phasen (`process_batch`)
-
-1. **Query** — `x` Nachbarn (`knn` bei `fit_only`, sonst `knn_active`)
-2. **Sample/Replace** — parallel über `sample_mask`: `l ~ Binomial`, dann die `l` niedrigsten Keys. Unweighted: Keys `s_i`. Mit Complementarity-IPW (`importance_weighted_sampling`, auch bei `fit`): einmal `refresh_density`, `w(p)` aus Query-`nearest` mit `r = agg_j(d/cutoff_x)` (Default geometric mean; alternativ max/min/mean/median), Keys `s_i/w_i`, Replace, danach erneut `refresh_density` (TODO: Weight-Change der neu gesampleten Punkte prüfen)
-3. **Re-Query** — nach Batch-Replace: volle kNN-Liste neu mit Seed aus vorherigem `nearest`
-4. **Observe/Fit** — für `x` Nachbarn: `obs_count ← faded(obs_count) + w` (`w = w(o)` wenn Observe-IPW an, sonst `1`)
-5. **Predict** — `m`-te aktive Distanz, `m = ⌈x/2⌉` (sonst seeded `knn_active`)
-6. **Batch age** — für alle Observer:
-  `age ← f^(T_end − age_at)·age + Σ_t f^(T_end − t)`
-
-
+Detail Observe/Fit/Age (Pseudocode, I/O): [crates/sdostream/docs/OBSERVE.md](crates/sdostream/docs/OBSERVE.md). Sampling: [crates/sdostream/docs/SAMPLE.md](crates/sdostream/docs/SAMPLE.md).
 
 ### Incremental vs. Parallel
 
+| Mode | Verhalten |
+| ---- | --------- |
+| `Incremental` | eine Zeile = ein Mini-Batch |
+| `Parallel { chunk_size }` | Query parallel auf Snapshot; Sample/Fit/Age sequentiell |
 
-| Mode                      | Verhalten                                                         |
-| ------------------------- | ----------------------------------------------------------------- |
-| `Incremental`             | eine Zeile = ein Mini-Batch (exakte Semantik)                     |
-| `Parallel { chunk_size }` | Query parallel auf Snapshot; Sample/Fit/Age sequentiell am Modell |
+### Modulmap `sdostream`
 
-
----
-
-
-
-## Modulmap `sdostream`
-
-
-| Modul             | Inhalt                                                          |
-| ----------------- | --------------------------------------------------------------- |
-| `stream`          | `SdoStream` API                                                 |
-| `config`          | `SdoStreamConfig`, `StreamBatchMode`, Density-/IPW-Flags        |
-| `model`           | `SdoStreamModel` (+ optional skalarer `CutoffCache` bei IPW)    |
-| `cutoff`          | skalarer `CutoffCache` / `CutoffConfig` (`x`, optional `chi`)  |
-| `complementarity` | `w(p)` / `w(o)` Formel                                          |
-| `init`            | Initialmodell                                                   |
-| `learn`           | Batch-Orchestrierung                                            |
-| `pipeline`        | Phasen + `process_core` + `StreamSession`                       |
-| `search`          | Query / seeded Re-Query, Predict                                |
-| `sampler`         | Sampling-Wahrscheinlichkeit                                     |
-| `observer`        | `StreamMeta`, Fading-Helfer, `observer_is_worse`                |
-| `rank_cache`      | Worst/Summen-Cache                                              |
-| `batch`           | DTOs: `RowQuery`, `RowFit`, `RowOutcome`                        |
-| `error`           | `SdoStreamError`                                                |
-
+| Modul | Inhalt |
+| ----- | ------ |
+| `stream` | `SdoStream` API |
+| `config` | `SdoStreamConfig`, Batch-Mode, IPW-Flags |
+| `model` | `SdoStreamModel`, Replace/Insert + RkNN-Affected |
+| `cutoff` | `CutoffCache` / `CutoffConfig` |
+| `complementarity` | `w(p)` / `w(o)` |
+| `init` | Initialmodell |
+| `learn` / `pipeline` | Orchestrierung, `ReplaceEvent`-Fluss |
+| `search` | Query, Patch, Predict |
+| `sampler` / `observer` / `rank_cache` / `batch` / `error` | Sampling, Meta, Cache, DTOs |
 
 ---
-
-
-
----
-
-
 
 ## SDOstream-clust (`crates/sdostream-clust`)
 
-Clustering auf dem Stream-Modell: **Graph**-Cutoffs (ActiveOnly), DFS-Komponenten, semantische Labels (`L_ω`). Density + Complementarity-IPW liegen in `sdostream`. Referenz: dSalmon `SDOcluststream.h`.
+Clustering auf dem Stream-Modell: **Graph**-Cutoffs (ActiveOnly), DFS, Labels (`L_ω`). Density + IPW liegen in `sdostream`.
 
 ```mermaid
 flowchart TB
@@ -379,7 +325,7 @@ flowchart TB
   SdoStreamClust --> SdoStreamClustModel
   SdoStreamClustConfig --> SdoStreamConfig
   SdoStreamClustModel --> SdoStreamModel
-  SdoStreamModel --> CutoffCache["Optional scalar CutoffCache density and graph"]
+  SdoStreamModel --> CutoffCache["CutoffCache density + graph χ"]
   SdoStreamClustModel --> ClusterGraph
   SdoStreamClustModel --> ClusterLabelState
   ClusterGraph --> CutoffCache
@@ -387,37 +333,56 @@ flowchart TB
   PipelineC --> SdoStreamClustModel
 ```
 
-| Typ / Feld | Rolle |
-| ---------- | ----- |
-| `SdoStreamClust` | Fassade analog `SdoStream`; Outcomes inkl. Cluster-Label |
-| `SdoStreamClustConfig` | `stream` plus `chi`, `zeta`, `e`; IPW-Flags auf `stream` |
-| `SdoStreamClustModel` | `SdoStreamModel` + `ClusterGraph` + Labels |
-| `ClusterGraph` | DFS über ζ-blended graph cutoffs; Komponentengröße ≥ `e` |
+| Typ | Rolle |
+| --- | ----- |
+| `SdoStreamClust` | Fassade; Outcomes inkl. Cluster-Label |
+| `SdoStreamClustConfig` | `stream` + `chi`, `zeta`, `e` |
+| `SdoStreamClustModel` | Stream + `ClusterGraph` + Labels; setzt `cutoff_config` + Active-Graph |
+| `ClusterGraph` | DFS über ζ-Final-Cutoffs; Größe ≥ `e` |
 
-### Graph-Cutoffs und Cluster
+### χ / ζ / e
 
-1. `graph_cutoff(o)` = Distanz zum `χ`-ten **aktiven** Nachbarn (M-Tree, skalar gecacht).
-2. `final(o) = ζ · graph_cutoff(o) + (1 − ζ) · median(graph_cutoff der χ nächsten Aktiven von o)`.
-3. Kante nur bei beidseitigem Final-Cutoff (`d < final(a) ∧ d < final(b)`).
-4. **Cluster:** DFS-Komponenten mit Größe ≥ `e`.
+- `chi` in `(0,1]` → `max(3, ⌊chi·k⌋)`; oder absolute Ganzzahl `≥ 3`
+- `final(o) = ζ · graph_cutoff(o) + (1 − ζ) · median(graph_cutoff der χ Active-Nachbarn)` — Nachbarn bevorzugt aus `active_graph_neighbors`
+- Kante: `d < final(a) ∧ d < final(b)`
+- Cluster: DFS-Komponenten mit Größe ≥ `e` (Default 3)
 
-Pipeline: `process_core` (Stream: query/sample/observe inkl. IPW) → **cluster fit** (Graph + DFS + Labels) → predict (Score + Label) → age.
+Pipeline: `process_core` → **cluster fit** (Active sync, Graph-Cutoffs, DFS, Labels) → predict (Score + Label) → age.
+
+### Modulmap `sdostream-clust`
+
+| Modul | Inhalt |
+| ----- | ------ |
+| `stream` / `config` / `model` | Fassade, Config, Modell |
+| `cutoff` | `ClusterGraph`, Final-Cutoff, DFS |
+| `label` | Semantische Labels / `L_ω` |
+| `pipeline` / `learn` / `batch` / `error` | Orchestrierung, DTOs |
+
+---
+
+## Begriffsklärung
+
+| Begriff | Bedeutung |
+| ------- | --------- |
+| **ActiveCutoff** (`sdo`) | Schwelle Active vs. Idle (Count-Ranking) |
+| **CutoffCache** (`sdostream`) | Skalare Density-/Graph-Radien für IPW und Clustering |
+| **Live-Graph** | Materialisierte kNN-Listen aller Tree-Observer (`k_max = x`) |
+| **Active-Graph** | Dasselbe nur über SDO-aktive Membership (`k_max = χ`) |
+| **RkNN** | Reverse-kNN: wer hat den Query-Punkt / Observer in seiner Forward-kNN? |
 
 ---
 
 ## Abhängigkeiten (kurz)
 
-- **[mtree](https://github.com/5imonk/mtree)** — metrische Indexstruktur (L2), genutzt von `SdoModel`
-- **rayon** — paralleles Batch-Training / Query-Chunks
-- **rand / rand_chacha** — Observer-Sample, Stream-Sampling, Init
+- **[mtree](https://github.com/5imonk/mtree)** — M-Tree L2 + opt-in Live/Active-RkNN (`path = "../mtree"`)
+- **rayon** — paralleles Training / Query-Chunks
+- **rand / rand_chacha** — Init und Sampling
 
 ---
-
-
 
 ## Referenzen
 
 - F. Iglesias Vázquez et al., *Outlier Detection Based on Low Density Models*, ICDMW 2018
 - A. Hartl et al., *SDOstream: Low-Density Models for Streaming Outlier Detection*, ESANN 2020
 - Referenz-C++: [CN-TU/dSalmon](https://github.com/CN-TU/dSalmon) (`SDOstream.h`, `SDOcluststream.h`)
-
+- mtree RkNN-Plan (Sibling): `../mtree/docs/RKNN_SDO_PLAN.md`

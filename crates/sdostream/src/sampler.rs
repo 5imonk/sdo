@@ -1,17 +1,19 @@
-//! Parallel batch sampling: draw `l ~ Binomial(n, p)`, then keep the `l` points with lowest keys.
+//! Batch sampling budget and ranking keys for the stream pipeline.
 //!
-//! This is the sole sampling mechanism used by the stream pipeline (including complementarity
-//! IPW). Weights are computed once before the draw — there is no iterative re-weighting.
+//! The pipeline draws `l ~ Binomial(n, p)` and ranks rows by keys `s_i` (unweighted) or
+//! `s_i / w_i` (IPW). With complementarity IPW, [`crate::pipeline::sample`] runs a **sequential**
+//! loop: per-row `s_i` are drawn once and kept; after each replace, dirty `w(p)` are refreshed
+//! lazily and `l` is recomputed with the same budget RNG snapshot (usually `l' = l`).
 //!
 //! - Unweighted: `p = (target_rate * batch_time) / n`, keys `s_i ~ U(0,1)`.
 //! - Weighted (IPW): `p = (target_rate * batch_time * mean(w)) / n`, keys `s_i / w_i`
-//!   (higher weight → more likely to be among the `l` lowest keys).
+//!   (higher weight → lower key → preferred).
 //!
 //! `batch_time` is the gap between the last timestamp of this batch and the last timestamp
 //! of the previously processed batch.
 //!
-//! Unweighted sampling is distributionally identical to independent Bernoulli(`p`) draws;
-//! the Binomial + lowest-keys form matches the weighted path. Unit weights match unweighted.
+//! [`sample_mask`] remains a one-shot helper (tests / simple draws). Unit weights match
+//! unweighted probability.
 
 use rand::Rng;
 
