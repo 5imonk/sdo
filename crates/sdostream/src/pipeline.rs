@@ -1,14 +1,13 @@
-//! Batch pipeline: **query → sample/replace → re-query (seeded) → observe → predict → age**.
+//! Batch pipeline: **query → sample/replace → observe → predict → age**.
 //!
-//! - Phase 1: kNN with `x` neighbors into `nearest`.
-//! - Phase 2: optional complementarity weights `w(p)` from `nearest`, then parallel
-//!   [`sample_mask`] (`l` ~ Binomial, keep lowest `s/w`); worst-first replace queue.
-//! - Phase 3: after replaces, patch `nearest` via replace events (Layer C); full re-query
-//!   only for rows that cannot be patched.
-//! - Phase 4: observe uses fresh `nearest` (re-queries with seed if short).
-//! - Phase 5: after fit, score from fresh `nearest` when it has `m` actives, else seeded
+//! - Phase 1: live kNN with `x` neighbors into `nearest`.
+//! - Phase 2: sequential sample/replace — draw keys `s_i` once, budget `l ~ Binomial`;
+//!   after each replace patch live `nearest_w` for all rows; lazily refresh dirty `w(p)`;
+//!   recompute `l` with the same budget RNG snapshot (usually `l' = l`). Returns `nearest_w`.
+//! - Phase 3: observe uses sample's live `nearest` (re-queries with seed if short).
+//! - Phase 4: after fit, score filters actives from `nearest` when ≥ `m`, else seeded
 //!   `knn_active(m)`.
-//! - Phase 6: `update_age` updates theoretical `age` for all observers.
+//! - Phase 5: `update_age` updates theoretical `age` for all observers.
 
 use std::collections::{HashMap, VecDeque};
 
@@ -19,12 +18,14 @@ use sdo::ObserverIndex;
 use sdo::{maybe_profile_scope, SectionGuard, ProfileReport, ProfileSection};
 
 use crate::complementarity::{
-    observer_complementarity_weights, point_complementarity_weights_from_nearest,
+    complementarity_weight, observer_complementarity_weights, ComplementarityParams,
 };
 use crate::config::SdoStreamConfig;
 use crate::model::SdoStreamModel;
-use crate::sampler::{batch_time, sample_mask};
-use crate::search::{query_point, requery_point_with_replaces, score, ReplaceEvent};
+use crate::sampler::{batch_time, sample_count, sample_keys, sample_mask, sample_rank_key};
+use crate::search::{
+    query_point, requery_point, requery_point_with_replaces, score, try_patch_nearest, ReplaceEvent,
+};
 
 /// Session state for batch timing and row index.
 #[derive(Debug, Clone, Copy)]
@@ -62,12 +63,13 @@ pub fn replace(
             break cand;
         }
     };
-    let handle = model
+    let (handle, affected) = model
         .replace(worst, point, now)
         .expect("replace with new coords");
     Some(ReplaceEvent {
         removed: worst,
         inserted: handle.observer_index,
+        affected,
     })
 }
 
@@ -181,16 +183,93 @@ pub fn sample_replace(
     sampled
 }
 
-/// Phase 2: parallel sample/replace via [`mask`] / [`sample_mask`].
+/// Whether `inserted` should enter a live `nearest` list (len < x or d ≤ k-th).
+fn inserted_should_enter_nearest(
+    model: &SdoStreamModel,
+    point: &[f64],
+    nearest: &[(ObserverIndex, f64)],
+    inserted: ObserverIndex,
+) -> bool {
+    let x = model.x();
+    if nearest.len() < x {
+        return true;
+    }
+    let Some(d) = model.distance_point_to_observer(point, inserted) else {
+        return true; // treat as structural update / force patch path
+    };
+    nearest
+        .get(x.saturating_sub(1))
+        .map(|(_, kd)| d <= *kd)
+        .unwrap_or(true)
+}
+
+fn nearest_contains(nearest: &[(ObserverIndex, f64)], obs: ObserverIndex) -> bool {
+    nearest.iter().any(|&(o, _)| o == obs)
+}
+
+fn nearest_intersects_affected(
+    nearest: &[(ObserverIndex, f64)],
+    affected: &[ObserverIndex],
+) -> bool {
+    nearest
+        .iter()
+        .any(|&(o, _)| affected.iter().any(|&a| a == o))
+}
+
+/// Apply one replace to a live working `nearest` for `w(p)`.
 ///
-/// When [`SdoStreamConfig::importance_weighted_sampling`] is on (fit and predict):
-/// 1. refresh density cutoffs,
-/// 2. compute complementarity weights `w(p)` from query `nearest`,
-/// 3. draw `l` and keep the `l` lowest keys `s_i / w_i`,
-/// 4. replace worst observers for those rows,
-/// 5. refresh density again (see TODO below on weight-change checks).
+/// - **Removed in list:** patch (drop + maybe insert); full seeded requery only if patch fails
+///   (e.g. list shorter than `x`).
+/// - **Inserted closer than k-th:** local sorted insert / drop farthest — no full requery.
+/// - **Otherwise:** leave `nearest` unchanged (density-only dirty for `w`).
 ///
-/// When the flag is off, step 2 is skipped (`weights = None` → unit IPW).
+/// Returns `true` if the neighbor list was structurally updated.
+fn apply_event_to_nearest_w(
+    nearest: &mut Vec<(ObserverIndex, f64)>,
+    model: &SdoStreamModel,
+    point: &[f64],
+    ev: &ReplaceEvent,
+) -> bool {
+    let had_removed = nearest_contains(nearest, ev.removed);
+    let should_enter = inserted_should_enter_nearest(model, point, nearest, ev.inserted);
+    if !had_removed && !should_enter {
+        return false;
+    }
+    if had_removed {
+        let prev = nearest.clone();
+        if !try_patch_nearest(nearest, model, point, true, std::slice::from_ref(ev)) {
+            *nearest = requery_point(model, point, true, &prev);
+        }
+        return true;
+    }
+    // Insert-only: local Layer-C patch (live include).
+    let _ = try_patch_nearest(nearest, model, point, true, std::slice::from_ref(ev));
+    true
+}
+
+fn complementarity_w_mut(
+    model: &mut SdoStreamModel,
+    neighbors: &[(ObserverIndex, f64)],
+    params: ComplementarityParams,
+) -> f64 {
+    complementarity_weight(neighbors, |obs| model.ensure_model_density(obs), params)
+}
+
+/// Phase 2: sequential sample/replace with optional lazy IPW `w(p)` refresh.
+///
+/// 1. Draw per-row keys `s_i` once; optionally warm density and compute initial `w(p)`.
+/// 2. Snapshot the RNG for the budget; `l ~ Binomial(n, p(mean(w)))`.
+/// 3. While `l - sampled > 0`: refresh dirty **weights**, pick lowest `s/w`, replace,
+///    patch **all** rows' live `nearest_w` (ε-aware via [`SdoStreamModel::distance_point_to_observer`]),
+///    recompute `l` with the same budget snapshot (usually `l'=l`).
+///
+/// Returns `(sampled_flags, replaces, nearest_w)` — the maintained live neighbor lists for
+/// observe (no separate post-sample requery).
+///
+/// Mid-batch `nearest_w` updates:
+/// - removed ∈ nearest → Layer-C patch; full live requery only if patch fails
+/// - inserted closer than k-th → local insert (no full requery)
+/// - only density-affected neighbors → leave list alone; lazy `ensure_model_density` for `w`
 pub fn sample(
     model: &mut SdoStreamModel,
     config: &SdoStreamConfig,
@@ -201,9 +280,29 @@ pub fn sample(
     last_batch_end_time: f64,
     rng: &mut ChaCha8Rng,
     #[cfg(feature = "profile")] report: &mut Option<&mut ProfileReport>,
-) -> (Vec<bool>, Vec<ReplaceEvent>) {
-    // Optional IPW: density → w(p) from nearest (same path for fit and predict).
-    let weights: Option<Vec<f64>> = if config.importance_weighted_sampling {
+) -> (
+    Vec<bool>,
+    Vec<ReplaceEvent>,
+    Vec<Vec<(ObserverIndex, f64)>>,
+) {
+    let n = points.len();
+    if n == 0 {
+        return (Vec::new(), Vec::new(), Vec::new());
+    }
+    let dt = batch_time(last_batch_end_time, timestamps[n - 1]);
+    let ipw = config.importance_weighted_sampling;
+    let params = ComplementarityParams::new(
+        config.neutral_ratio,
+        config.max_weight,
+        config.complementarity_ratio_agg,
+    );
+
+    // Live working nearest — returned for observe; patched after every replace.
+    let mut nearest_w = nearest.to_vec();
+    let mut dirty = vec![false; n];
+    let mut w = vec![1.0; n];
+
+    if ipw {
         #[cfg(feature = "profile")]
         {
             maybe_profile_scope(ProfileSection::Density, report, || {
@@ -214,79 +313,142 @@ pub fn sample(
         {
             model.refresh_density();
         }
-        #[cfg(feature = "profile")]
-        let w = maybe_profile_scope(ProfileSection::Sample, report, || {
-            point_complementarity_weights_from_nearest(
-                model,
-                nearest,
-                config.neutral_ratio,
-                config.max_weight,
-                config.complementarity_ratio_agg,
-            )
-        });
-        #[cfg(not(feature = "profile"))]
-        let w = point_complementarity_weights_from_nearest(
-            model,
-            nearest,
-            config.neutral_ratio,
-            config.max_weight,
-            config.complementarity_ratio_agg,
-        );
-        Some(w)
-    } else {
-        None
-    };
+        for i in 0..n {
+            w[i] = complementarity_w_mut(model, &nearest_w[i], params);
+        }
+    }
 
-    let mut sampled_flags = mask(
-        config,
-        timestamps,
-        last_batch_end_time,
-        weights.as_deref(),
-        rng,
+    let s = sample_keys(n, rng);
+    let budget_template = rng.clone();
+    let mut budget_rng = budget_template.clone();
+    let mut l = sample_count(
+        n,
+        config.target_sampling_rate,
+        dt,
+        if ipw { Some(&w) } else { None },
+        &mut budget_rng,
+    );
+
+    let mut sampled_flags = vec![false; n];
+    let mut replaces = Vec::new();
+    let mut sampled_count = 0usize;
+
+    if l == 0 {
+        return (sampled_flags, replaces, nearest_w);
+    }
+
+    let mut worst_q = queue(
+        model,
+        timestamps[n - 1],
+        model.k(),
         #[cfg(feature = "profile")]
         report,
     );
-    let n_sample = sampled_flags.iter().filter(|&&b| b).count();
-    let sampled = if n_sample == 0 {
-        Vec::new()
-    } else {
-        let mut worst_q = queue(
-            model,
-            timestamps[timestamps.len() - 1],
-            n_sample,
-            #[cfg(feature = "profile")]
-            report,
-        );
-        #[cfg(feature = "profile")]
-        {
-            maybe_profile_scope(ProfileSection::Sample, report, || {
-                sample_replace(model, points, timestamps, &mut sampled_flags, &mut worst_q)
-            })
-        }
-        #[cfg(not(feature = "profile"))]
-        {
-            sample_replace(model, points, timestamps, &mut sampled_flags, &mut worst_q)
+
+    let run_loop = |model: &mut SdoStreamModel,
+                    nearest_w: &mut [Vec<(ObserverIndex, f64)>],
+                    dirty: &mut [bool],
+                    w: &mut [f64],
+                    sampled_flags: &mut [bool],
+                    replaces: &mut Vec<ReplaceEvent>,
+                    sampled_count: &mut usize,
+                    l: &mut usize,
+                    worst_q: &mut VecDeque<ObserverIndex>| {
+        while *sampled_count < *l {
+            if ipw {
+                // Dirty ⇒ recompute w only; nearest_w was patched eagerly on replace.
+                for i in 0..n {
+                    if sampled_flags[i] || !dirty[i] {
+                        continue;
+                    }
+                    w[i] = complementarity_w_mut(model, &nearest_w[i], params);
+                    dirty[i] = false;
+                }
+            }
+
+            let mut best_i: Option<usize> = None;
+            let mut best_key = f64::INFINITY;
+            for i in 0..n {
+                if sampled_flags[i] {
+                    continue;
+                }
+                let key = sample_rank_key(s[i], if ipw { Some(w[i]) } else { None });
+                if key < best_key || (key == best_key && best_i.map(|j| i < j).unwrap_or(true)) {
+                    best_key = key;
+                    best_i = Some(i);
+                }
+            }
+            let Some(i_star) = best_i else {
+                break;
+            };
+
+            let Some(ev) = replace(model, points[i_star], timestamps[i_star], worst_q) else {
+                break;
+            };
+
+            sampled_flags[i_star] = true;
+            *sampled_count += 1;
+            // Freeze w[i_star]; nearest_w for this row still gets the structural patch below.
+            dirty[i_star] = false;
+
+            // Always keep live nearest coherent for observe (IPW on or off).
+            for i in 0..n {
+                let nearest_changed =
+                    apply_event_to_nearest_w(&mut nearest_w[i], model, points[i], &ev);
+                if ipw && !sampled_flags[i] {
+                    let density_dirty = nearest_intersects_affected(&nearest_w[i], &ev.affected);
+                    if nearest_changed || density_dirty {
+                        dirty[i] = true;
+                    }
+                }
+            }
+
+            replaces.push(ev);
+
+            // Always recompute budget with the same RNG snapshot; usually l' = l.
+            let mut br = budget_template.clone();
+            *l = sample_count(
+                n,
+                config.target_sampling_rate,
+                dt,
+                if ipw { Some(&*w) } else { None },
+                &mut br,
+            );
         }
     };
 
-    if !sampled.is_empty() {
-        // Keep density cache coherent after live-set changes from replace.
-        #[cfg(feature = "profile")]
-        {
-            maybe_profile_scope(ProfileSection::Density, report, || {
-                model.refresh_density();
-            });
-        }
-        #[cfg(not(feature = "profile"))]
-        {
-            model.refresh_density();
-        }
-        // TODO: check whether w(p) for newly sampled points changed strongly after this
-        // density refresh (and whether budget / selection should be revised). For now only
-        // recompute all observer densities.
+    #[cfg(feature = "profile")]
+    {
+        maybe_profile_scope(ProfileSection::Sample, report, || {
+            run_loop(
+                model,
+                &mut nearest_w,
+                &mut dirty,
+                &mut w,
+                &mut sampled_flags,
+                &mut replaces,
+                &mut sampled_count,
+                &mut l,
+                &mut worst_q,
+            );
+        });
+    }
+    #[cfg(not(feature = "profile"))]
+    {
+        run_loop(
+            model,
+            &mut nearest_w,
+            &mut dirty,
+            &mut w,
+            &mut sampled_flags,
+            &mut replaces,
+            &mut sampled_count,
+            &mut l,
+            &mut worst_q,
+        );
     }
 
-    (sampled_flags, sampled)
+    (sampled_flags, replaces, nearest_w)
 }
 
 /// Re-query each row's `nearest` after replaces: patch via [`ReplaceEvent`]s, full only on miss.
@@ -498,18 +660,19 @@ pub fn process_core(
     }
 
     model.fit(last_batch_end_time);
-    let mut nearest = query(
+    // Live x-NN for sampling IPW and observe; predict filters actives from this list.
+    let nearest_q = query(
         model,
         points,
-        fit_only,
+        true,
         #[cfg(feature = "profile")]
         &mut report,
     );
 
-    let (sampled_flags, replaces) = sample(
+    let (sampled_flags, replaces, nearest) = sample(
         model,
         config,
-        &nearest,
+        &nearest_q,
         points,
         timestamps,
         fit_only,
@@ -519,20 +682,6 @@ pub fn process_core(
         &mut report,
     );
     let sampled: Vec<ObserverIndex> = replaces.iter().map(|e| e.inserted).collect();
-
-    // After any replace: warm active cutoff and patch/re-query nearest for observe/predict.
-    if !replaces.is_empty() {
-        model.fit(timestamps[n - 1]);
-        requery(
-            &mut nearest,
-            model,
-            points,
-            fit_only,
-            &replaces,
-            #[cfg(feature = "profile")]
-            &mut report,
-        );
-    }
 
     observe(
         model,
@@ -553,7 +702,7 @@ pub fn process_core(
     }
 }
 
-/// One batch of rows: query → sample/replace → requery → observe → fit → predict → age.
+/// One batch of rows: query → sample/replace → observe → fit → predict → age.
 pub fn process(
     model: &mut SdoStreamModel,
     config: &SdoStreamConfig,
@@ -645,7 +794,7 @@ mod tests {
         let mut model = full_model(2, 2);
         let obs0 = model.core.iter_nodes().next().map(|(idx, _)| idx).unwrap();
         let nearest = vec![(obs0, 0.1), (obs0, 0.2)];
-        model.replace(obs0, &[5.0, 5.0], 1.0).unwrap();
+        let _ = model.replace(obs0, &[5.0, 5.0], 1.0).unwrap();
         model.observe(&nearest, &[0.0, 0.0], 1.0, false, 1.0);
         assert!(!model.has_observer(obs0));
     }
@@ -657,11 +806,12 @@ mod tests {
         model.fit(0.0);
         let nearest = query_point(&model, &point, false, None);
         let stale = nearest[0].0;
-        let handle = model.replace(stale, &[5.0, 5.0], 1.0).unwrap();
+        let (handle, affected) = model.replace(stale, &[5.0, 5.0], 1.0).unwrap();
         model.fit(1.0);
         let ev = ReplaceEvent {
             removed: stale,
             inserted: handle.observer_index,
+            affected,
         };
         let refreshed = requery_point_with_replaces(&model, &point, false, &nearest, &[ev]);
         assert!(refreshed.iter().all(|&(o, _)| model.has_observer(o)));
@@ -678,12 +828,13 @@ mod tests {
         let nearest1 = query_point(&model, &p1, false, None);
 
         let worst = model.worst_index(1.0).unwrap();
-        let handle = model.replace(worst, &p0, 1.0).unwrap();
+        let (handle, affected) = model.replace(worst, &p0, 1.0).unwrap();
         let new_obs = handle.observer_index;
         model.fit(1.0);
         let ev = ReplaceEvent {
             removed: worst,
             inserted: new_obs,
+            affected,
         };
         let refreshed = requery_point_with_replaces(&model, &p1, false, &nearest1, &[ev]);
 
@@ -705,15 +856,16 @@ mod tests {
         let nearest_near = query_point(&model, &near, true, None);
         let worst = model.worst_index(1.0).unwrap();
         // Replace with a point near `near`, far from `far`.
-        let handle = model.replace(worst, &[0.02, 0.02], 1.0).unwrap();
+        let (handle, affected) = model.replace(worst, &[0.02, 0.02], 1.0).unwrap();
         model.fit(1.0);
         let ev = ReplaceEvent {
             removed: worst,
             inserted: handle.observer_index,
+            affected,
         };
 
         let mut patched_far = nearest_far.clone();
-        let far_ok = try_patch_nearest(&mut patched_far, &model, &far, true, &[ev]);
+        let far_ok = try_patch_nearest(&mut patched_far, &model, &far, true, &[ev.clone()]);
         if far_ok && !nearest_far.iter().any(|&(o, _)| o == worst) {
             assert_eq!(patched_far, nearest_far);
         }
@@ -827,5 +979,315 @@ mod tests {
         );
         assert_eq!(outcomes.len(), 1);
         assert!(outcomes[0].0.is_finite());
+    }
+
+    #[test]
+    fn replace_returns_rknn_affected() {
+        let mut model = full_model(4, 1);
+        let worst = model.worst_index(1.0).unwrap();
+        let (handle, affected) = model.replace(worst, &[0.5], 1.0).unwrap();
+        assert!(affected.contains(&handle.observer_index));
+        assert!(!affected.is_empty());
+    }
+
+    #[test]
+    fn sample_budget_never_exceeds_l_or_k() {
+        use crate::init::{InitialCounts, InitialModelSpec, InitialPoints};
+
+        let initial = InitialModelSpec {
+            points: InitialPoints::Given(vec![0.0, 0.1, 0.2, 0.3]),
+            t0: 0.0,
+            counts: InitialCounts::Given(vec![4.0, 3.0, 2.0, 1.0]),
+        };
+        let config = SdoStreamConfig::new(4, 1, 0.0, 0, 100.0, 1)
+            .with_initial(initial)
+            .with_importance_weighted_sampling(true)
+            .with_target_sampling_rate(100.0);
+        let mut rng = ChaCha8Rng::seed_from_u64(7);
+        let mut model = SdoStreamModel::from_initial(&config, &mut rng).unwrap();
+        model.fit(0.0);
+
+        let p0 = [5.0f64];
+        let p1 = [5.05];
+        let p2 = [6.0];
+        let points: &[&[f64]] = &[&p0, &p1, &p2];
+        let nearest: Vec<_> = points
+            .iter()
+            .map(|p| query_point(&model, p, true, None))
+            .collect();
+        let ts = [1.0, 1.0, 1.0];
+        let (flags, replaces, nearest_w) = sample(
+            &mut model,
+            &config,
+            &nearest,
+            points,
+            &ts,
+            true,
+            0.0,
+            &mut rng,
+            #[cfg(feature = "profile")]
+            &mut None,
+        );
+        let n_flag = flags.iter().filter(|&&b| b).count();
+        assert_eq!(n_flag, replaces.len());
+        assert!(replaces.len() <= config.k());
+        assert!(replaces.len() <= points.len());
+        for row in &nearest_w {
+            for &(obs, _) in row {
+                assert!(model.has_observer(obs), "nearest_w must not keep removed obs");
+            }
+        }
+        for ev in &replaces {
+            for row in &nearest_w {
+                assert!(!row.iter().any(|&(o, _)| o == ev.removed));
+            }
+        }
+    }
+
+    #[test]
+    fn lazy_w_refresh_path_drops_nearby_gap_after_replace() {
+        use crate::init::{InitialCounts, InitialModelSpec, InitialPoints};
+
+        // Same geometry as clust gap test: after replace at p0, p1's complementarity falls
+        // when nearest is live-patched and densities are ensured lazily.
+        let initial = InitialModelSpec {
+            points: InitialPoints::Given(vec![0.0, 0.1, 0.2, 0.3]),
+            t0: 0.0,
+            counts: InitialCounts::Given(vec![4.0, 3.0, 2.0, 1.0]),
+        };
+        let config = SdoStreamConfig::new(4, 1, 0.0, 0, 10.0, 1)
+            .with_initial(initial)
+            .with_importance_weighted_sampling(true);
+        let params = ComplementarityParams::new(
+            config.neutral_ratio,
+            config.max_weight,
+            config.complementarity_ratio_agg,
+        );
+        let mut rng = ChaCha8Rng::seed_from_u64(0);
+        let mut model = SdoStreamModel::from_initial(&config, &mut rng).unwrap();
+        model.fit(0.0);
+        model.refresh_density();
+
+        let p0 = [5.0f64];
+        let p1 = [5.05];
+        let mut nearest1 = query_point(&model, &p1, true, None);
+        let w_before = complementarity_w_mut(&mut model, &nearest1, params);
+
+        let mut worst_q: VecDeque<_> = model.observers_worst_first(0.0, 1).into();
+        let ev = replace(&mut model, &p0, 0.0, &mut worst_q).expect("replace");
+        assert!(apply_event_to_nearest_w(&mut nearest1, &model, &p1, &ev));
+
+        let w_after = complementarity_w_mut(&mut model, &nearest1, params);
+        assert!(
+            w_after < w_before,
+            "nearby gap must demote after lazy refresh: before={w_before} after={w_after}"
+        );
+    }
+
+    #[test]
+    fn density_only_dirty_leaves_nearest_list_intact() {
+        use crate::init::{InitialCounts, InitialModelSpec, InitialPoints};
+
+        // Far point whose nearest does not contain the replaced observer and is not
+        // close enough for the insert — only possible dirty is density via affected.
+        let initial = InitialModelSpec {
+            points: InitialPoints::Given(vec![0.0, 0.1, 0.2, 30.0]),
+            t0: 0.0,
+            counts: InitialCounts::Given(vec![4.0, 3.0, 2.0, 1.0]),
+        };
+        let config = SdoStreamConfig::new(4, 1, 0.0, 0, 10.0, 1)
+            .with_initial(initial)
+            .with_importance_weighted_sampling(true);
+        let mut rng = ChaCha8Rng::seed_from_u64(0);
+        let mut model = SdoStreamModel::from_initial(&config, &mut rng).unwrap();
+        model.fit(0.0);
+
+        let far = [100.0f64];
+        let mut nearest_far = query_point(&model, &far, true, None);
+        let before = nearest_far.clone();
+        let near_obs = model
+            .observer_indices()
+            .into_iter()
+            .find(|&o| model.coords(o).map(|c| c[0].abs() < 1e-9).unwrap_or(false))
+            .unwrap();
+        // Replace a blob observer far from `far`.
+        let (handle, affected) = model.replace(near_obs, &[0.05], 1.0).unwrap();
+        let ev = ReplaceEvent {
+            removed: near_obs,
+            inserted: handle.observer_index,
+            affected,
+        };
+        assert!(
+            !nearest_contains(&nearest_far, ev.removed),
+            "far nearest should not contain replaced blob obs"
+        );
+        let changed = apply_event_to_nearest_w(&mut nearest_far, &model, &far, &ev);
+        assert!(!changed, "density-only / unrelated row must not rewrite nearest_w");
+        assert_eq!(nearest_far, before);
+    }
+
+    #[test]
+    fn sequential_sample_does_not_resample_frozen_row() {
+        use crate::init::{InitialCounts, InitialModelSpec, InitialPoints};
+
+        let initial = InitialModelSpec {
+            points: InitialPoints::Given(vec![0.0, 0.1, 0.2, 0.3]),
+            t0: 0.0,
+            counts: InitialCounts::Given(vec![4.0, 3.0, 2.0, 1.0]),
+        };
+        // Saturate budget so every row is a candidate; each row still at most once.
+        let config = SdoStreamConfig::new(4, 1, 0.0, 0, 100.0, 1)
+            .with_initial(initial)
+            .with_importance_weighted_sampling(true)
+            .with_target_sampling_rate(100.0);
+        let mut rng = ChaCha8Rng::seed_from_u64(3);
+        let mut model = SdoStreamModel::from_initial(&config, &mut rng).unwrap();
+        model.fit(0.0);
+        let pts = [[5.0], [5.05], [5.1], [5.15]];
+        let points: Vec<&[f64]> = pts.iter().map(|p| p.as_slice()).collect();
+        let nearest: Vec<_> = points
+            .iter()
+            .map(|p| query_point(&model, p, true, None))
+            .collect();
+        let ts = [1.0, 1.0, 1.0, 1.0];
+        let (flags, replaces, _nearest_w) = sample(
+            &mut model,
+            &config,
+            &nearest,
+            &points,
+            &ts,
+            true,
+            0.0,
+            &mut rng,
+            #[cfg(feature = "profile")]
+            &mut None,
+        );
+        let n_sampled = flags.iter().filter(|&&b| b).count();
+        assert_eq!(n_sampled, replaces.len());
+        assert!(n_sampled <= config.k());
+        // Each row at most once (flags are per-index booleans).
+        assert_eq!(flags.len(), pts.len());
+    }
+
+    fn assert_nearest_eq(
+        got: &[(ObserverIndex, f64)],
+        expected: &[(ObserverIndex, f64)],
+        tol: f64,
+    ) {
+        assert_eq!(
+            got.len(),
+            expected.len(),
+            "nearest len: got={got:?} expected={expected:?}"
+        );
+        for (i, (&(go, gd), &(eo, ed))) in got.iter().zip(expected.iter()).enumerate() {
+            assert_eq!(go, eo, "obs mismatch at {i}: got={got:?} expected={expected:?}");
+            assert!(
+                (gd - ed).abs() < tol,
+                "dist mismatch at {i}: {gd} vs {ed} (tol={tol})"
+            );
+        }
+    }
+
+    #[test]
+    fn incremental_nearest_w_matches_full_live_knn_after_sample() {
+        use crate::init::{InitialCounts, InitialModelSpec, InitialPoints};
+
+        // Blob observers + gap batch points so replaces remove-from-list and/or insert-closer.
+        let initial = InitialModelSpec {
+            points: InitialPoints::Given(vec![0.0, 0.05, 0.1, 0.15, 0.2, 0.25]),
+            t0: 0.0,
+            counts: InitialCounts::Given(vec![6.0, 5.0, 4.0, 3.0, 2.0, 1.0]),
+        };
+        let config = SdoStreamConfig::new(6, 2, 0.0, 0, 100.0, 1)
+            .with_initial(initial)
+            .with_importance_weighted_sampling(true)
+            .with_target_sampling_rate(100.0);
+        let mut rng = ChaCha8Rng::seed_from_u64(11);
+        let mut model = SdoStreamModel::from_initial(&config, &mut rng).unwrap();
+        model.fit(0.0);
+
+        let a = [10.0f64];
+        let b = [10.02];
+        let c = [0.12]; // near blob — likely remove/insert against blob neighbors
+        let points: &[&[f64]] = &[&a, &b, &c];
+        let nearest0: Vec<_> = points
+            .iter()
+            .map(|p| query_point(&model, p, true, None))
+            .collect();
+        let ts = [1.0, 1.0, 1.0];
+        let (flags, replaces, nearest_inc) = sample(
+            &mut model,
+            &config,
+            &nearest0,
+            points,
+            &ts,
+            true,
+            0.0,
+            &mut rng,
+            #[cfg(feature = "profile")]
+            &mut None,
+        );
+        assert!(
+            !replaces.is_empty(),
+            "need at least one replace for parity check; flags={flags:?}"
+        );
+
+        // ε-aware reference: fresh live knn after the same mutations.
+        for (i, &point) in points.iter().enumerate() {
+            let full = query_point(&model, point, true, None);
+            assert_nearest_eq(&nearest_inc[i], &full, 1e-12);
+            for &(obs, d_inc) in &nearest_inc[i] {
+                let d_tree = model
+                    .distance_point_to_observer(point, obs)
+                    .expect("live observer distance");
+                assert!(
+                    (d_inc - d_tree).abs() < 1e-12,
+                    "incremental dist must match distance_point_to_observer (ε): {d_inc} vs {d_tree}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn ensure_model_density_warms_after_selective_invalidate() {
+        use crate::init::{InitialCounts, InitialModelSpec, InitialPoints};
+
+        let initial = InitialModelSpec {
+            points: InitialPoints::Given(vec![0.0, 1.0, 30.0]),
+            t0: 0.0,
+            counts: InitialCounts::Given(vec![3.0, 2.0, 1.0]),
+        };
+        let config = SdoStreamConfig::new(3, 1, 0.0, 0, 10.0, 1)
+            .with_initial(initial)
+            .with_importance_weighted_sampling(true);
+        let mut rng = ChaCha8Rng::seed_from_u64(0);
+        let mut model = SdoStreamModel::from_initial(&config, &mut rng).unwrap();
+        model.refresh_density();
+        let far = model
+            .observer_indices()
+            .into_iter()
+            .find(|&o| model.coords(o).map(|c| (c[0] - 30.0).abs() < 1e-9).unwrap_or(false))
+            .unwrap();
+        let near = model
+            .observer_indices()
+            .into_iter()
+            .find(|&o| model.coords(o).map(|c| c[0].abs() < 1e-9).unwrap_or(false))
+            .unwrap();
+        let before = model.density_cache().unwrap().cached_density(far).unwrap();
+        let (_h, affected) = model.replace(near, &[0.5], 1.0).unwrap();
+        assert!(
+            model.density_cache().unwrap().cached_density(far) == Some(before),
+            "unrelated far density stays warm"
+        );
+        // Affected observers are cold until ensure.
+        for &o in &affected {
+            if model.has_observer(o) {
+                let cached = model.density_cache().unwrap().cached_density(o);
+                assert!(cached.is_none(), "affected {o} should be cold, got {cached:?}");
+                let warmed = model.ensure_model_density(o);
+                assert!(warmed.is_some());
+                assert!(model.density_cache().unwrap().cached_density(o).is_some());
+            }
+        }
     }
 }

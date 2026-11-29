@@ -6,10 +6,14 @@ use crate::model::{seed_from_nearest, SdoStreamModel};
 pub use sdo::search::{active_fraction, median_active_count};
 
 /// One observer replace during sample (erase `removed`, insert `inserted`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+///
+/// `affected` is the RkNN density/graph victim set (incl. `inserted`) used for selective
+/// cutoff invalidation and mid-batch lazy `w(p)` refresh.
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ReplaceEvent {
     pub removed: ObserverIndex,
     pub inserted: ObserverIndex,
+    pub affected: Vec<ObserverIndex>,
 }
 
 /// Phase 1: kNN with `x` neighbors into `nearest`.

@@ -15,6 +15,8 @@ Bei **architekturelevanten** Änderungen (Pipeline-Phasen, Cutoff-/RkNN-Semantik
 
 1. [ARCHITECTURE.md](ARCHITECTURE.md) — Typen, Datenfluss, Modulmaps, kNN/Graph/RkNN, Cutoff-Invalidierung
 2. [README.md](README.md) — Features, Modul-Tabelle, Parameter-Defaults, Quick-Start, wenn sich die Nutzer-Oberfläche ändert
+3. [crates/sdostream/docs/SAMPLE.md](crates/sdostream/docs/SAMPLE.md) — wenn sich Sampling, Complementarity-IPW (`w(p)`/`w(o)`), `sample_mask`/Replace, Batch-Modes (Incremental vs Parallel) oder deren I/O ändern (auch wenn Clust nur `process_core` nutzt)
+4. [crates/sdostream/docs/OBSERVE.md](crates/sdostream/docs/OBSERVE.md) — wenn sich Query-für-Observe, Observe/Fit-Hits (`obs_count`/`obs_at`), `w(o)`, Predict-Active-Filter oder Batch-Age ändern
 
 Nicht nur den Diff der letzten Commits spiegeln: vor dem Schreiben den **Ist-Zustand** im Code prüfen (Config-Defaults, wer wen aufruft). Doc-only-PRs sind ok, wenn Code schon voraus ist.
 

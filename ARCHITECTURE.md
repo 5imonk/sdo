@@ -195,7 +195,7 @@ flowchart TB
 | `pipeline` | Phasen inkl. Layer-C-Patch |
 | `search` | Query, `ReplaceEvent`-Patch / Requery, Predict |
 | `complementarity` | `w(p)` / `w(o)` |
-| `sampler` | Binomial-Maske, gewichtete Keys |
+| `sampler` | Binomial-Budget, Keys; One-Shot-`sample_mask` (Tests) |
 
 ### `SdoStreamModel`-Felder
 
@@ -233,7 +233,11 @@ r = agg_j (d_j / cutoff_x(o_j))
 w = max_weight · tanh(γ · r)
 ```
 
-Defaults: Sampling-IPW an, Observe-IPW aus; `neutral_ratio = 1`, `max_weight = 2`, Agg = geometric mean. Sampling-Keys: `s_i / w_i`.
+Defaults: Sampling-IPW an, Observe-IPW aus; `neutral_ratio = 1`, `max_weight = 2`, Agg = geometric mean. Sampling-Keys: `s_i / w_i` (`s_i` einmal merken).
+
+Sample-Phase ist **sequentiell**: nach jedem Replace RkNN-affected Observer nur invalidieren; `nearest_w` inkrementell (Remove→Patch/Requery-only-on-fail, näherer Insert→lokal, sonst unverändert; Distanzen ε-aware); dirty Zeilen lazy nur `w(p)` via `ensure_model_density`. Budget `l` mit demselben RNG-Snapshot neu ziehen (meist `l' = l`). `sample` gibt `nearest_w` zurück — **kein** separates Post-Sample-Requery; Observe nutzt diese Liste, Predict filtert Actives.
+
+Detail (Pseudocode, Incremental vs Parallel, I/O): [crates/sdostream/docs/SAMPLE.md](crates/sdostream/docs/SAMPLE.md).
 
 ---
 
@@ -280,12 +284,13 @@ Optional: `learn_with_profile` bei Feature `profile`.
 
 ### Pipeline-Phasen (`process` / `process_core`)
 
-1. **Query** — `x` Nachbarn (`knn` bei `fit_only`, sonst `knn_active`)
-2. **Sample/Replace** — `sample_mask`; optional IPW + `refresh_density`; Replace worst-first; selektive Cutoff-Invalidate; danach erneut Density bei Misses
-3. **Re-Query (Layer C)** — `ReplaceEvent`s: aus `nearest` entfernen / neuen Observer mergen wenn `d ≤ kth`; bei unvollständiger Liste Fallback `requery_point` (seeded)
-4. **Observe** — bis `x` Hits: `obs_count ← faded + w` (`w = w(o)` oder `1`)
-5. **Predict** — `m`-te aktive Distanz, `m = ⌈x/2⌉` (sonst seeded `knn_active`)
-6. **Batch age** — `age ← f^(T_end−age_at)·age + Σ_t f^(T_end−t)` für alle Observer
+1. **Query** — live `x` Nachbarn (`knn`)
+2. **Sample/Replace** — sequentiell: Keys `s_i` einmal; live-`nearest_w` inkrementell patchen (ε via `distance_point_to_observer`); optional IPW + lazy `w(p)`; Budget-Recompute mit RNG-Snapshot; gibt `nearest_w` zurück (kein separates Post-Requery)
+3. **Observe** — bis `x` Hits auf Sample-`nearest`: `obs_count ← faded + w` (`w = w(o)` oder `1`)
+4. **Predict** — Actives aus live-`nearest` filtern wenn ≥ `m` (`m = ⌈x/2⌉`), sonst seeded `knn_active`
+5. **Batch age** — `age ← f^(T_end−age_at)·age + Σ_t f^(T_end−t)` für alle Observer
+
+Detail Observe/Fit/Age (Pseudocode, I/O): [crates/sdostream/docs/OBSERVE.md](crates/sdostream/docs/OBSERVE.md). Sampling: [crates/sdostream/docs/SAMPLE.md](crates/sdostream/docs/SAMPLE.md).
 
 ### Incremental vs. Parallel
 
