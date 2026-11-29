@@ -36,12 +36,199 @@ pub(crate) struct TreeIndex {
 }
 
 impl TreeIndex {
-    pub(crate) fn new(expected_capacity: usize) -> Self {
+    /// Builds the observer M-Tree with an All-Live kNN graph (`k_live`).
+    ///
+    /// Active-RkNN is enabled later via [`Self::enable_active_knn_graph`] when χ is known.
+    pub(crate) fn new(expected_capacity: usize, k_live: usize) -> Self {
+        let tree = if k_live > 0 {
+            MTree::with_capacity_hint_knn_graph(
+                expected_capacity,
+                k_live.max(1),
+                EuclideanDistance,
+            )
+        } else {
+            MTree::with_capacity_hint(expected_capacity, EuclideanDistance)
+        };
         Self {
-            tree: MTree::with_capacity_hint(expected_capacity, EuclideanDistance),
+            tree,
             entry_by_observer: HashMap::new(),
             observer_by_entry: HashMap::new(),
         }
+    }
+
+    /// Enable the Active-only kNN graph (`k_active` = χ). No-op if already enabled.
+    pub(crate) fn enable_active_knn_graph(&mut self, k_active: usize) {
+        if k_active == 0 || self.tree.knn_graph_active_enabled() {
+            return;
+        }
+        self.tree.enable_active_knn_graph(k_active.max(1));
+    }
+
+    /// Diff current Active-RkNN membership against `want_active` and apply it.
+    pub(crate) fn sync_active_membership(
+        &mut self,
+        want_active: impl Iterator<Item = ObserverIndex>,
+    ) {
+        if !self.tree.knn_graph_active_enabled() {
+            return;
+        }
+        let want: HashMap<EntryId, ()> = want_active
+            .filter_map(|obs| self.entry_by_observer.get(&obs).copied())
+            .map(|e| (e, ()))
+            .collect();
+        let mut to_active = Vec::new();
+        let mut to_idle = Vec::new();
+        for &entry in self.observer_by_entry.keys() {
+            let is = self.tree.is_active_member(entry);
+            let should = want.contains_key(&entry);
+            if should && !is {
+                to_active.push(entry);
+            } else if is && !should {
+                to_idle.push(entry);
+            }
+        }
+        self.tree.set_active_membership(&to_active, &to_idle);
+    }
+
+    /// χ-th Active-graph distance if the Active kNN graph is warm.
+    pub(crate) fn active_graph_rank_distance(
+        &self,
+        obs: ObserverIndex,
+        chi: usize,
+    ) -> Option<f64> {
+        if chi == 0 {
+            return None;
+        }
+        let entry = *self.entry_by_observer.get(&obs)?;
+        let list = self.tree.knn_graph_active_neighbors(entry)?;
+        let d = list.get(chi - 1)?.1;
+        d.is_finite().then_some(d)
+    }
+
+    /// x-th All-Live-graph distance if the Live kNN graph is warm.
+    pub(crate) fn live_graph_rank_distance(
+        &self,
+        obs: ObserverIndex,
+        x: usize,
+    ) -> Option<f64> {
+        if x == 0 {
+            return None;
+        }
+        let entry = *self.entry_by_observer.get(&obs)?;
+        let list = self.tree.knn_graph_neighbors(entry)?;
+        let d = list.get(x - 1)?.1;
+        d.is_finite().then_some(d)
+    }
+
+    /// Forward All-Live neighbors from the materialised graph (up to `limit`).
+    pub(crate) fn live_graph_neighbors(
+        &self,
+        obs: ObserverIndex,
+        limit: usize,
+    ) -> Option<Vec<(ObserverIndex, f64)>> {
+        let entry = *self.entry_by_observer.get(&obs)?;
+        let list = self.tree.knn_graph_neighbors(entry)?;
+        let take = if limit == 0 { list.len() } else { limit.min(list.len()) };
+        Some(
+            list[..take]
+                .iter()
+                .filter_map(|(id, d)| {
+                    let obs = self.observer_by_entry.get(id).copied()?;
+                    Some((obs, *d))
+                })
+                .collect(),
+        )
+    }
+
+    /// Forward Active neighbors from the materialised graph (up to `limit`).
+    pub(crate) fn active_graph_neighbors(
+        &self,
+        obs: ObserverIndex,
+        limit: usize,
+    ) -> Option<Vec<(ObserverIndex, f64)>> {
+        let entry = *self.entry_by_observer.get(&obs)?;
+        let list = self.tree.knn_graph_active_neighbors(entry)?;
+        let take = if limit == 0 { list.len() } else { limit.min(list.len()) };
+        Some(
+            list[..take]
+                .iter()
+                .filter_map(|(id, d)| {
+                    let obs = self.observer_by_entry.get(id).copied()?;
+                    Some((obs, *d))
+                })
+                .collect(),
+        )
+    }
+
+    /// Reverse-kNN over all live observers (`d(needle,o) ≤ knnDist_k(o)`).
+    pub(crate) fn rknn(
+        &self,
+        point: &[f64],
+        k: usize,
+    ) -> Option<Vec<(ObserverIndex, f64)>> {
+        if !self.tree.knn_graph_enabled() || k == 0 {
+            return None;
+        }
+        with_query_needle(point, |needle| {
+            let hits = self.tree.rknn_search(needle, k)?;
+            Some(self.map_knn_hits(hits))
+        })
+    }
+
+    /// Reverse-kNN from a stored observer (without self).
+    pub(crate) fn rknn_from_observer(
+        &self,
+        obs: ObserverIndex,
+        k: usize,
+    ) -> Option<Vec<(ObserverIndex, f64)>> {
+        if !self.tree.knn_graph_enabled() || k == 0 {
+            return None;
+        }
+        let entry = self.entry_id(obs)?;
+        let hits = self.tree.rknn_from_entry(entry, k)?;
+        Some(self.map_knn_hits(hits))
+    }
+
+    /// Active reverse-kNN for a needle point.
+    pub(crate) fn rknn_active(
+        &self,
+        point: &[f64],
+        k: usize,
+    ) -> Option<Vec<(ObserverIndex, f64)>> {
+        if !self.tree.knn_graph_active_enabled() || k == 0 {
+            return None;
+        }
+        with_query_needle(point, |needle| {
+            let hits = self.tree.rknn_active_search(needle, k)?;
+            Some(self.map_knn_hits(hits))
+        })
+    }
+
+    /// Active reverse-kNN from a stored observer (without self).
+    pub(crate) fn rknn_active_from_observer(
+        &self,
+        obs: ObserverIndex,
+        k: usize,
+    ) -> Option<Vec<(ObserverIndex, f64)>> {
+        if !self.tree.knn_graph_active_enabled() || k == 0 {
+            return None;
+        }
+        let entry = self.entry_id(obs)?;
+        let hits = self.tree.rknn_active_from_entry(entry, k)?;
+        Some(self.map_knn_hits(hits))
+    }
+
+    /// Distance from an external point (needle ε = 0) to a live observer.
+    pub(crate) fn distance_point_to_observer(
+        &self,
+        point: &[f64],
+        obs: ObserverIndex,
+    ) -> Option<f64> {
+        let entry = *self.entry_by_observer.get(&obs)?;
+        let key = self.tree.key(entry)?;
+        let eps = self.tree.epsilon(entry)?;
+        let base = EuclideanDistance::distance_slice(point, key.coords());
+        Some(base + eps.abs())
     }
 
     pub(crate) fn contains(&self, obs: ObserverIndex) -> bool {

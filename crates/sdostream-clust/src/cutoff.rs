@@ -161,7 +161,8 @@ impl ClusterGraph {
 fn compute_final(model: &SdoStreamModel, obs: ObserverIndex, chi: usize, zeta: f64) -> Option<f64> {
     let local = model.model_graph_cutoff(obs)?;
     let neighbors = model
-        .knn_active_from_observer(obs, chi, false)
+        .active_graph_neighbors(obs, chi)
+        .or_else(|| model.knn_active_from_observer(obs, chi, false))
         .unwrap_or_default();
     let mut neighbor_cutoffs: Vec<f64> = neighbors
         .iter()

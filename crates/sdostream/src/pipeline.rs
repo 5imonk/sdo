@@ -3,7 +3,8 @@
 //! - Phase 1: kNN with `x` neighbors into `nearest`.
 //! - Phase 2: optional complementarity weights `w(p)` from `nearest`, then parallel
 //!   [`sample_mask`] (`l` ~ Binomial, keep lowest `s/w`); worst-first replace queue.
-//! - Phase 3: after replaces, re-query each row with seed from the previous `nearest`.
+//! - Phase 3: after replaces, patch `nearest` via replace events (Layer C); full re-query
+//!   only for rows that cannot be patched.
 //! - Phase 4: observe uses fresh `nearest` (re-queries with seed if short).
 //! - Phase 5: after fit, score from fresh `nearest` when it has `m` actives, else seeded
 //!   `knn_active(m)`.
@@ -23,7 +24,7 @@ use crate::complementarity::{
 use crate::config::SdoStreamConfig;
 use crate::model::SdoStreamModel;
 use crate::sampler::{batch_time, sample_mask};
-use crate::search::{query_point, requery_point, score};
+use crate::search::{query_point, requery_point_with_replaces, score, ReplaceEvent};
 
 /// Session state for batch timing and row index.
 #[derive(Debug, Clone, Copy)]
@@ -54,7 +55,7 @@ pub fn replace(
     point: &[f64],
     now: f64,
     worst_q: &mut VecDeque<ObserverIndex>,
-) -> Option<ObserverIndex> {
+) -> Option<ReplaceEvent> {
     let worst = loop {
         let cand = worst_q.pop_front()?;
         if model.has_observer(cand) {
@@ -64,7 +65,10 @@ pub fn replace(
     let handle = model
         .replace(worst, point, now)
         .expect("replace with new coords");
-    Some(handle.observer_index)
+    Some(ReplaceEvent {
+        removed: worst,
+        inserted: handle.observer_index,
+    })
 }
 
 /// Query kNN for each point.
@@ -158,14 +162,14 @@ pub fn sample_replace(
     timestamps: &[f64],
     sampled_flags: &mut [bool],
     worst_q: &mut VecDeque<ObserverIndex>,
-) -> Vec<ObserverIndex> {
+) -> Vec<ReplaceEvent> {
     let mut sampled = Vec::new();
     for (i, (&point, &now)) in points.iter().zip(timestamps.iter()).enumerate() {
         if !sampled_flags[i] {
             continue;
         }
         match replace(model, point, now, worst_q) {
-            Some(obs) => sampled.push(obs),
+            Some(ev) => sampled.push(ev),
             None => {
                 for flag in &mut sampled_flags[i..] {
                     *flag = false;
@@ -197,7 +201,7 @@ pub fn sample(
     last_batch_end_time: f64,
     rng: &mut ChaCha8Rng,
     #[cfg(feature = "profile")] report: &mut Option<&mut ProfileReport>,
-) -> (Vec<bool>, Vec<ObserverIndex>) {
+) -> (Vec<bool>, Vec<ReplaceEvent>) {
     // Optional IPW: density → w(p) from nearest (same path for fit and predict).
     let weights: Option<Vec<f64>> = if config.importance_weighted_sampling {
         #[cfg(feature = "profile")]
@@ -285,21 +289,26 @@ pub fn sample(
     (sampled_flags, sampled)
 }
 
-/// Re-query each row's `nearest` after replaces, seeding from the previous result.
+/// Re-query each row's `nearest` after replaces: patch via [`ReplaceEvent`]s, full only on miss.
 pub fn requery(
     nearest: &mut [Vec<(ObserverIndex, f64)>],
     model: &SdoStreamModel,
     points: &[&[f64]],
     fit_only: bool,
+    replaces: &[ReplaceEvent],
     #[cfg(feature = "profile")] report: &mut Option<&mut ProfileReport>,
 ) {
+    let run_row = |nearest_row: &mut Vec<(ObserverIndex, f64)>, point: &[f64]| {
+        *nearest_row =
+            requery_point_with_replaces(model, point, fit_only, nearest_row, replaces);
+    };
     #[cfg(feature = "profile")]
     {
         maybe_profile_scope(ProfileSection::Requery, report, || {
             if points.len() <= 1 {
                 for (nearest_row, &point) in nearest.iter_mut().zip(points.iter()) {
                     let _guard = SectionGuard::new(ProfileSection::Requery);
-                    *nearest_row = requery_point(model, point, fit_only, nearest_row);
+                    run_row(nearest_row, point);
                 }
             } else {
                 nearest
@@ -307,7 +316,7 @@ pub fn requery(
                     .zip(points.par_iter())
                     .for_each(|(nearest_row, &point)| {
                         let _guard = SectionGuard::new(ProfileSection::Requery);
-                        *nearest_row = requery_point(model, point, fit_only, nearest_row);
+                        run_row(nearest_row, point);
                     });
             }
         });
@@ -316,14 +325,14 @@ pub fn requery(
     {
         if points.len() <= 1 {
             for (nearest_row, &point) in nearest.iter_mut().zip(points.iter()) {
-                *nearest_row = requery_point(model, point, fit_only, nearest_row);
+                run_row(nearest_row, point);
             }
         } else {
             nearest
                 .par_iter_mut()
                 .zip(points.par_iter())
                 .for_each(|(nearest_row, &point)| {
-                    *nearest_row = requery_point(model, point, fit_only, nearest_row);
+                    run_row(nearest_row, point);
                 });
         }
     }
@@ -460,7 +469,10 @@ pub fn predict(
 pub struct ProcessCore {
     pub nearest: Vec<Vec<(ObserverIndex, f64)>>,
     pub sampled_flags: Vec<bool>,
+    /// Newly inserted observers (one per successful replace), in replace order.
     pub sampled: Vec<ObserverIndex>,
+    /// Full replace events used for Layer-C nearest patching.
+    pub replaces: Vec<ReplaceEvent>,
 }
 
 /// Query → sample/replace → seeded re-query → observe (optional IPW). No predict/age.
@@ -481,6 +493,7 @@ pub fn process_core(
             nearest: Vec::new(),
             sampled_flags: Vec::new(),
             sampled: Vec::new(),
+            replaces: Vec::new(),
         };
     }
 
@@ -493,7 +506,7 @@ pub fn process_core(
         &mut report,
     );
 
-    let (sampled_flags, sampled) = sample(
+    let (sampled_flags, replaces) = sample(
         model,
         config,
         &nearest,
@@ -505,15 +518,17 @@ pub fn process_core(
         #[cfg(feature = "profile")]
         &mut report,
     );
+    let sampled: Vec<ObserverIndex> = replaces.iter().map(|e| e.inserted).collect();
 
-    // After any replace: warm active cutoff and re-query nearest for observe/predict.
-    if !sampled.is_empty() {
+    // After any replace: warm active cutoff and patch/re-query nearest for observe/predict.
+    if !replaces.is_empty() {
         model.fit(timestamps[n - 1]);
         requery(
             &mut nearest,
             model,
             points,
             fit_only,
+            &replaces,
             #[cfg(feature = "profile")]
             &mut report,
         );
@@ -534,6 +549,7 @@ pub fn process_core(
         nearest,
         sampled_flags,
         sampled,
+        replaces,
     }
 }
 
@@ -614,7 +630,7 @@ pub fn process_point(
 mod tests {
     use super::*;
     use crate::config::SdoStreamConfig;
-    use crate::search::{query_point, requery_point};
+    use crate::search::{query_point, requery_point_with_replaces, try_patch_nearest};
     use rand_chacha::rand_core::SeedableRng;
     use rand_chacha::ChaCha8Rng;
 
@@ -641,9 +657,13 @@ mod tests {
         model.fit(0.0);
         let nearest = query_point(&model, &point, false, None);
         let stale = nearest[0].0;
-        model.replace(stale, &[5.0, 5.0], 1.0).unwrap();
+        let handle = model.replace(stale, &[5.0, 5.0], 1.0).unwrap();
         model.fit(1.0);
-        let refreshed = requery_point(&model, &point, false, &nearest);
+        let ev = ReplaceEvent {
+            removed: stale,
+            inserted: handle.observer_index,
+        };
+        let refreshed = requery_point_with_replaces(&model, &point, false, &nearest, &[ev]);
         assert!(refreshed.iter().all(|&(o, _)| model.has_observer(o)));
         assert!(!refreshed.iter().any(|&(o, _)| o == stale));
     }
@@ -661,7 +681,11 @@ mod tests {
         let handle = model.replace(worst, &p0, 1.0).unwrap();
         let new_obs = handle.observer_index;
         model.fit(1.0);
-        let refreshed = requery_point(&model, &p1, false, &nearest1);
+        let ev = ReplaceEvent {
+            removed: worst,
+            inserted: new_obs,
+        };
+        let refreshed = requery_point_with_replaces(&model, &p1, false, &nearest1, &[ev]);
 
         assert!(
             refreshed.iter().any(|&(o, _)| o == new_obs),
@@ -669,6 +693,35 @@ mod tests {
         );
         let nx: Vec<_> = refreshed.iter().take(config.x()).copied().collect();
         assert!(nx.iter().any(|&(o, _)| o == new_obs) || refreshed[0].0 == new_obs);
+    }
+
+    #[test]
+    fn patch_leaves_unaffected_row_intact() {
+        let mut model = full_model(5, 2);
+        model.fit(0.0);
+        let far = [100.0, 100.0];
+        let near = [0.0, 0.0];
+        let nearest_far = query_point(&model, &far, true, None);
+        let nearest_near = query_point(&model, &near, true, None);
+        let worst = model.worst_index(1.0).unwrap();
+        // Replace with a point near `near`, far from `far`.
+        let handle = model.replace(worst, &[0.02, 0.02], 1.0).unwrap();
+        model.fit(1.0);
+        let ev = ReplaceEvent {
+            removed: worst,
+            inserted: handle.observer_index,
+        };
+
+        let mut patched_far = nearest_far.clone();
+        let far_ok = try_patch_nearest(&mut patched_far, &model, &far, true, &[ev]);
+        if far_ok && !nearest_far.iter().any(|&(o, _)| o == worst) {
+            assert_eq!(patched_far, nearest_far);
+        }
+
+        let refreshed_near =
+            requery_point_with_replaces(&model, &near, true, &nearest_near, &[ev]);
+        assert!(refreshed_near.iter().all(|&(o, _)| model.has_observer(o)));
+        assert!(!refreshed_near.iter().any(|&(o, _)| o == worst));
     }
 
     #[test]
@@ -683,13 +736,16 @@ mod tests {
         let new0 = replace(&mut model, &[0.0, 0.0], now, &mut worst_q).unwrap();
         let new1 = replace(&mut model, &[1.0, 1.0], now, &mut worst_q).unwrap();
 
-        assert!(!original.contains(&new0));
-        assert!(!original.contains(&new1));
-        assert_ne!(new0, new1);
-        assert!(model.has_observer(new0));
-        assert!(model.has_observer(new1));
+        assert!(!original.contains(&new0.inserted));
+        assert!(!original.contains(&new1.inserted));
+        assert_ne!(new0.inserted, new1.inserted);
+        assert!(model.has_observer(new0.inserted));
+        assert!(model.has_observer(new1.inserted));
         assert!(!model.has_observer(expected_first));
-        assert!(!worst_q.iter().any(|&o| o == new0 || o == new1));
+        assert_eq!(new0.removed, expected_first);
+        assert!(!worst_q
+            .iter()
+            .any(|&o| o == new0.inserted || o == new1.inserted));
     }
 
     #[test]
