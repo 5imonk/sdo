@@ -21,6 +21,11 @@ export const DEFAULTS = {
   no_importance_weighted: false,
   reverse_warmup: false,
   no_viz: false,
+  viz: false,
+  overwrite: false,
+  archive: false,
+  activate: false,
+  trial_out: null,
   search: "off",
   n_trials: "20",
   search_seed: "0",
@@ -152,7 +157,14 @@ export function flagArgs(params) {
     if (params.weighted_observe) args.push("--weighted-observe");
   }
   if (params.reverse_warmup) args.push("--reverse-warmup");
-  if (params.no_viz) args.push("--no-viz");
+  if (params.viz) args.push("--viz");
+  else if (params.no_viz) args.push("--no-viz");
+  if (params.overwrite) args.push("--overwrite");
+  if (params.archive) args.push("--archive");
+  if (params.activate) args.push("--activate");
+  if (params.trial_out != null && params.trial_out !== "") {
+    args.push("--trial-out", String(params.trial_out));
+  }
   return args;
 }
 

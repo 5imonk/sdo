@@ -32,6 +32,7 @@ for dir in "$SYN"/*/; do
     --data-dir "$DATA_DIR" \
     --out-dir "$OUT_DIR" \
     --glob "synthetic/${name}/*.arff" \
+    --no-viz \
     "${extra[@]}" \
     "$@"
 done

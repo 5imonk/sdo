@@ -69,7 +69,7 @@ cargo run --release -- \
 
 ### All synthetic families
 
-[`scripts/run_synthetic.sh`](scripts/run_synthetic.sh) loops over every immediate subdirectory of `../data/synthetic/` and runs `--glob 'synthetic/<folder>/*.arff'`. Reports land in `out/synthetic/<folder>/`. Override paths with `DATA_DIR` / `OUT_DIR`. Extra flags are passed through.
+[`scripts/run_synthetic.sh`](scripts/run_synthetic.sh) loops over every immediate subdirectory of `../data/synthetic/` and runs `--glob 'synthetic/<folder>/*.arff'` with `--no-viz`. Reports land in `out/synthetic/<folder>/`. Override paths with `DATA_DIR` / `OUT_DIR`. Extra flags are passed through (use the binary with `--viz` if you need scatter).
 
 ```bash
 ./scripts/run_synthetic.sh
@@ -104,7 +104,9 @@ python3 scripts/viz_server.py
 # Browser: http://127.0.0.1:8766/viz/
 ```
 
-`#run` sets the eval flags and starts `cargo run --release`. Random and TPE use a core of `k`, `x`, `t`, `chi`, `zeta`, `rho`, `rate` (fixed or a range) and optional `neutral`, `max w`, `e` under Erweitert; float ranges can be log-scaled. `--score-offset` drops the first points from ARI / NMI / purity on every run. `#results` charts those scores from `summary.csv` or search trials from `search.csv`.
+`#run` sets the eval flags and starts `cargo run --release`. Random and TPE use a core of `k`, `x`, `t`, `chi`, `zeta`, `rho`, `rate` (fixed or a range) and optional `neutral`, `max w`, `e` under Erweitert; float ranges can be log-scaled. `--score-offset` drops the first points from ARI / NMI / purity on every run. Scatter defaults to **on** for a single file and **off** when a target has multiple ARFFs (override with the checkbox / `--viz` / `--no-viz`). The form remembers settings (per dataset, search vs run) in `out/.form-state.json` under gitignored `out/`.
+
+Each report folder keeps **search** artifacts at the root (`search.*`) and **all full eval runs** under `trials/`: Einzellläufe as `trials/trial-e1`, … and search materializations as `trials/trial-<n>/`. `.active-trial` points at the active id (`e3` or `59`). New Einzellläufe append the next `eN` (no archive dialog). Overwriting a search archives/removes `search.*` and numeric `trial-<n>` folders but keeps `trial-e*`. `#results` lists Einzellläufe above the search table; star activates a finished trial folder (or runs it into `trials/`).
 
 ## Expected data
 
@@ -132,7 +134,8 @@ Plots and summaries are stored under `--out-dir` plus a path derived from the in
 | `{stem}_clusters.svg` | Cumulative unique predicted labels vs. stream index |
 | `{stem}_scores.svg` | Outlier score over the stream (subsampled) |
 | `{stem}_predictions.csv` | Only with `--write-predictions`: `index,y_true,y_pred,score` |
-| `{stem}_scatter.html` | Stream scatter: ground truth vs predicted (skipped with `--no-viz` or `--search`) |
+| `{stem}_scatter.html` | Stream scatter: ground truth vs predicted (skipped with `--no-viz`, multi-file default, or `--search`) |
+| `trials/trial-<n>/` | Optional per-trial eval under an active search (GUI **Lauf starten**) |
 
 ### Metrics
 
@@ -174,6 +177,10 @@ Defaults match a first clustering pass, not a paper grid search.
 | `--write-predictions` | off | Per-point CSV |
 | `--viz-x` / `--viz-y` | 0 / 1 | Feature indices for the scatter player. With one feature, y is the stream index |
 | `--no-viz` | off | Skip `{stem}_scatter.html` |
+| `--viz` | off | Force scatter when multiple files would default to `--no-viz` |
+| `--overwrite` | off | Replace the active search slot (search mode) |
+| `--archive` | off | Move the search slot under `out/archive/…` before writing |
+| `--trial-out <id>` | next `eN` | Write eval under `trials/trial-<id>/` (`12` or `e3`); sets `.active-trial` |
 | `--no-weighted-sampling` | off | Disable complementarity-weighted sampling (default on); alias `--no-ipw-sampling` |
 | `--weighted-observe` | off | Enable complementarity-weighted observe hits (default off); alias `--ipw-observe` |
 | `--no-importance-weighted` | off | Shorthand: both off (`w=1`); alias `--no-ipw`. Overrides the two flags above |

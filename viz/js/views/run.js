@@ -1,4 +1,5 @@
 import { el } from "../charts.js";
+import { askSlotAction } from "../dialog.js";
 import {
   ADVANCED,
   CORE,
@@ -14,55 +15,85 @@ const FORM_STORE_KEY = "sdo-eval.form.v1";
 
 let pollTimer = 0;
 let persistForm = null;
+let persistTimer = 0;
 
 export function unmount() {
   window.clearInterval(pollTimer);
   pollTimer = 0;
-  if (persistForm) persistForm(false);
+  if (persistForm) persistForm(false, { flush: true });
   persistForm = null;
 }
 
 export async function mount(root) {
   window.clearInterval(pollTimer);
-  const catalog = await fetch("/api/datasets").then(async (res) => {
-    if (!res.ok) throw new Error(await res.text());
-    return res.json();
-  });
+  const [catalog, store] = await Promise.all([
+    fetch("/api/datasets").then(async (res) => {
+      if (!res.ok) throw new Error(await res.text());
+      return res.json();
+    }),
+    loadFormStore(),
+  ]);
 
   const known = new Set(catalog.targets.map((target) => target.id));
-  const store = readFormStore();
   let ready = false;
   let restoring = false;
+  let scatterClass = null;
+  let scatterTouched = false;
   const state = {
     params: cloneParams(DEFAULTS),
     selected: new Set(),
     running: false,
   };
   state.params.search = "off";
+  state.params.viz = false;
+  state.params.overwrite = false;
+  state.params.archive = false;
+  state.params.trial_out = null;
 
-  function persist(commitSlots) {
-    if (!ready || restoring) return;
-    try {
-      const form = JSON.parse(JSON.stringify(state.params));
-      store.form = form;
-      store.selected = [...state.selected].filter((id) => known.has(id));
-      const ids =
-        commitSlots === "all" ? store.selected : commitSlots && store.selected.length === 1 ? store.selected : [];
-      const slot = form.search === "off" ? "run" : "search";
-      for (const id of ids) {
-        if (!store.datasets[id]) store.datasets[id] = {};
-        store.datasets[id][slot] = form;
-      }
-      localStorage.setItem(FORM_STORE_KEY, JSON.stringify(store));
-    } catch {
-      /* privater Modus oder voller Speicher: die Maske läuft ohne Gedächtnis weiter */
+  function snapshotStore(commitSlots) {
+    const form = JSON.parse(JSON.stringify(state.params));
+    store.form = form;
+    store.selected = [...state.selected].filter((id) => known.has(id));
+    const ids =
+      commitSlots === "all" ? store.selected : commitSlots && store.selected.length === 1 ? store.selected : [];
+    const slot = form.search === "off" ? "run" : "search";
+    for (const id of ids) {
+      if (!store.datasets[id]) store.datasets[id] = {};
+      store.datasets[id][slot] = form;
     }
+    return {
+      form: store.form,
+      selected: store.selected,
+      datasets: store.datasets,
+      ui: store.ui || {},
+    };
+  }
+
+  function persist(commitSlots, opts = {}) {
+    if (!ready || restoring) return;
+    snapshotStore(commitSlots);
+    window.clearTimeout(persistTimer);
+    const write = () => {
+      persistTimer = 0;
+      fetch("/api/form", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          form: store.form,
+          selected: store.selected,
+          datasets: store.datasets,
+          ui: store.ui || {},
+        }),
+      }).catch(() => {});
+    };
+    if (opts.flush) write();
+    else persistTimer = window.setTimeout(write, 250);
   }
   persistForm = persist;
 
   root.appendChild(
     el("div", { className: "view-header" }, [
-      el("h2", { text: "Lauf" }),
+      el("h2", { text: "Ausführen" }),
       el("div", { className: "meta", text: catalog.data_dir }),
     ])
   );
@@ -88,6 +119,7 @@ export async function mount(root) {
       if (input.checked) state.selected.add(target.id);
       else state.selected.delete(target.id);
       if (state.selected.size === 1) loadDatasetSlot([...state.selected][0]);
+      applyScatterDefault(false);
       refreshPreview();
       persist(false);
     });
@@ -341,6 +373,10 @@ export async function mount(root) {
     input.checked = state.params[key];
     input.addEventListener("change", () => {
       state.params[key] = input.checked;
+      if (key === "no_viz") {
+        scatterTouched = true;
+        state.params.viz = !input.checked && selectionScatterClass() === "multi";
+      }
       refreshPreview();
       persist(true);
     });
@@ -399,9 +435,36 @@ export async function mount(root) {
     restoring = false;
   }
 
+  function selectionScatterClass() {
+    const selected = catalog.targets.filter((target) => state.selected.has(target.id));
+    if (!selected.length) return null;
+    return selected.some((target) => Number(target.n_files) > 1) ? "multi" : "single";
+  }
+
+  function applyScatterDefault(force) {
+    const next = selectionScatterClass();
+    if (next == null) return;
+    if (scatterClass !== next) scatterTouched = false;
+    if (!force && scatterTouched) {
+      scatterClass = next;
+      return;
+    }
+    scatterClass = next;
+    const wantNoViz = next === "multi";
+    state.params.no_viz = wantNoViz;
+    state.params.viz = false;
+    if (flagInputs.no_viz) flagInputs.no_viz.checked = wantNoViz;
+  }
+
+  function reportIdForTarget(target) {
+    if (target.kind === "glob") return target.id;
+    return String(target.file || target.id).replace(/\.arff$/, "");
+  }
+
   function setSelection(ids) {
     state.selected = new Set(ids);
     for (const box of boxes) box.input.checked = state.selected.has(box.target.id);
+    applyScatterDefault(false);
     refreshPreview();
     persist(false);
   }
@@ -436,7 +499,7 @@ export async function mount(root) {
       status.textContent = "Lauf abgebrochen.";
     } else if (body.exit_code === 0) {
       status.className = "msg info";
-      status.textContent = "Lauf fertig (Exit 0). Berichte unter Ergebnisse.";
+      status.textContent = "Lauf fertig (Exit 0). Siehe Berichte.";
     } else {
       status.className = "msg warn";
       status.textContent = `Lauf beendet (Exit ${body.exit_code}).`;
@@ -455,11 +518,47 @@ export async function mount(root) {
       status.textContent = "Mindestens einen Datensatz wählen.";
       return;
     }
-    persist("all");
+    persist("all", { flush: true });
+    const payload = {
+      ...state.params,
+      targets,
+      overwrite: false,
+      archive: false,
+      activate: false,
+      trial_out: null,
+      viz: !state.params.no_viz && selectionScatterClass() === "multi",
+    };
+    if (payload.no_viz) payload.viz = false;
+    try {
+      const reportsRes = await fetch("/api/reports");
+      if (reportsRes.ok) {
+        const reports = (await reportsRes.json()).reports || [];
+        const byId = new Map(reports.map((report) => [report.id, report]));
+        const searching = payload.search !== "off";
+        // Einzellläufe landen unter trials/trial-eN — kein Eval-Slot-Dialog.
+        if (searching) {
+          const occupied = targets.some((id) => {
+            const target = catalog.targets.find((item) => item.id === id);
+            if (!target) return false;
+            const report = byId.get(reportIdForTarget(target));
+            if (!report || report.archived) return false;
+            return report.search_occupied;
+          });
+          if (occupied) {
+            const action = await askSlotAction("die Suche");
+            if (!action) return;
+            if (action === "archive") payload.archive = true;
+            else payload.overwrite = true;
+          }
+        }
+      }
+    } catch {
+      /* Belegung unbekannt: Binary bricht ggf. mit Hinweis ab */
+    }
     const res = await fetch("/api/run", {
       method: "POST",
       headers: { "content-type": "application/json" },
-      body: JSON.stringify({ targets, ...state.params }),
+      body: JSON.stringify(payload),
     });
     const body = await res.json().catch(() => ({}));
     if (!res.ok) {
@@ -480,11 +579,13 @@ export async function mount(root) {
     restoring = true;
     applyStored(store.form);
     restoring = false;
+    scatterTouched = true;
   } else {
     syncSearch();
     refreshPreview();
   }
   setSelection(store.selected.filter((id) => known.has(id)));
+  if (!store.form) applyScatterDefault(true);
   ready = true;
   await refreshStatus();
   pollTimer = window.setInterval(() => {
@@ -519,19 +620,74 @@ const BOOL_KEYS = [
   "no_viz",
 ];
 
-function readFormStore() {
-  const empty = { form: null, selected: [], datasets: {} };
+async function loadFormStore() {
+  const empty = { form: null, selected: [], datasets: {}, ui: {} };
   try {
-    const raw = JSON.parse(localStorage.getItem(FORM_STORE_KEY) || "null");
-    if (!raw || typeof raw !== "object") return empty;
-    return {
-      form: sanitizeParams(raw.form),
-      selected: Array.isArray(raw.selected) ? raw.selected.filter((id) => typeof id === "string") : [],
-      datasets: raw.datasets && typeof raw.datasets === "object" ? raw.datasets : {},
-    };
+    const res = await fetch("/api/form");
+    if (res.ok) {
+      const raw = await res.json();
+      const parsed = parseFormStore(raw);
+      if (
+        parsed.form ||
+        parsed.selected.length ||
+        Object.keys(parsed.datasets).length ||
+        Object.keys(parsed.ui).length
+      ) {
+        return parsed;
+      }
+    }
   } catch {
-    return empty;
+    /* Server noch ohne /api/form oder offline: unten ggf. Browser-Stand */
   }
+  const legacy = readLegacyBrowserStore();
+  if (legacy.form || legacy.selected.length || Object.keys(legacy.datasets).length) {
+    try {
+      await fetch("/api/form", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify(legacy),
+      });
+      localStorage.removeItem(FORM_STORE_KEY);
+    } catch {
+      /* Migration optional */
+    }
+    return legacy;
+  }
+  return empty;
+}
+
+function readLegacyBrowserStore() {
+  try {
+    return parseFormStore(JSON.parse(localStorage.getItem(FORM_STORE_KEY) || "null"));
+  } catch {
+    return { form: null, selected: [], datasets: {}, ui: {} };
+  }
+}
+
+function parseFormStore(raw) {
+  if (!raw || typeof raw !== "object") return { form: null, selected: [], datasets: {}, ui: {} };
+  const datasets = {};
+  if (raw.datasets && typeof raw.datasets === "object") {
+    for (const [id, slots] of Object.entries(raw.datasets)) {
+      if (!slots || typeof slots !== "object") continue;
+      datasets[id] = {};
+      for (const slot of ["run", "search"]) {
+        const cleaned = sanitizeParams(slots[slot]);
+        if (cleaned) datasets[id][slot] = cleaned;
+      }
+    }
+  }
+  const ui = {};
+  if (raw.ui && typeof raw.ui === "object" && typeof raw.ui.results_report === "string") {
+    const report = raw.ui.results_report.trim();
+    if (report && !report.split("/").includes("..")) ui.results_report = report;
+  }
+  return {
+    form: sanitizeParams(raw.form),
+    selected: Array.isArray(raw.selected) ? raw.selected.filter((id) => typeof id === "string") : [],
+    datasets,
+    ui,
+  };
 }
 
 function sanitizeParams(raw) {

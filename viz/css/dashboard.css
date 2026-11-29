@@ -431,6 +431,102 @@ table.data td.run {
   padding-left: 1rem;
 }
 
+table.data th.star,
+table.data td.star {
+  width: 1.75rem;
+  text-align: center;
+  padding-left: 0.35rem;
+  padding-right: 0.15rem;
+}
+
+table.data tr.active-trial td {
+  background: rgba(91, 159, 212, 0.08);
+}
+
+table.data tr.einzel-trial td {
+  border-bottom-color: #3a4654;
+}
+
+table.data th.toggle,
+table.data td.toggle {
+  width: 1.5rem;
+  text-align: center;
+  padding: 0.2rem;
+}
+
+.row-toggle {
+  background: transparent;
+  border: none;
+  color: var(--muted);
+  cursor: pointer;
+  padding: 0.1rem 0.25rem;
+  font-size: 0.75rem;
+}
+
+.row-toggle:hover {
+  color: var(--text);
+}
+
+table.data tr.trial-detail td.detail {
+  color: var(--muted);
+  font-size: 0.8rem;
+  white-space: normal;
+  background: rgba(0, 0, 0, 0.15);
+  padding: 0.45rem 0.75rem 0.55rem 2.5rem;
+}
+
+h3.section-title {
+  margin: 1.25rem 0 0.5rem;
+  font-size: 0.95rem;
+  font-weight: 600;
+  color: var(--muted);
+  letter-spacing: 0.02em;
+}
+
+button.linkish {
+  background: none;
+  border: none;
+  color: var(--accent);
+  cursor: pointer;
+  font: inherit;
+  padding: 0;
+  margin-left: 0.5rem;
+}
+
+button.linkish.danger {
+  color: var(--danger);
+}
+
+button.linkish:hover {
+  text-decoration: underline;
+}
+
+.star-btn {
+  background: transparent;
+  border: none;
+  color: var(--muted);
+  font-size: 1.05rem;
+  line-height: 1;
+  padding: 0.15rem 0.2rem;
+  cursor: pointer;
+  border-radius: 4px;
+}
+
+.star-btn:hover:not(:disabled),
+.star-btn:focus-visible:not(:disabled) {
+  color: #e6c35c;
+  background: rgba(230, 195, 92, 0.12);
+}
+
+.star-btn.active {
+  color: #e6c35c;
+}
+
+.star-btn:disabled {
+  opacity: 0.35;
+  cursor: not-allowed;
+}
+
 .table-wrap {
   overflow-x: auto;
   background: var(--panel);
@@ -445,6 +541,50 @@ table.data td.run {
 
 .status-bad {
   color: #f0a0a0;
+}
+
+.modal-backdrop {
+  position: fixed;
+  top: 0;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  width: 100vw;
+  height: 100vh;
+  background: rgba(8, 12, 18, 0.72);
+  z-index: 10000;
+  overflow: auto;
+}
+
+.modal {
+  position: fixed;
+  top: 2rem;
+  left: 50%;
+  transform: translateX(-50%);
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 1rem 1.15rem;
+  max-width: 28rem;
+  width: min(28rem, calc(100vw - 2rem));
+  box-shadow: 0 12px 40px rgba(0, 0, 0, 0.45);
+  z-index: 10001;
+}
+
+.modal h3 {
+  margin: 0 0 0.5rem;
+  font-size: 1rem;
+}
+
+.modal p {
+  margin: 0 0 1rem;
+  color: var(--muted);
+  font-size: 0.9rem;
+}
+
+.modal .row-actions {
+  margin-bottom: 0;
+  justify-content: flex-end;
 }
 
 @media (max-width: 800px) {

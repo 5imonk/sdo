@@ -3,6 +3,7 @@ mod grid;
 mod metrics;
 mod report;
 mod scatter;
+mod slots;
 mod tpe_search;
 
 use anyhow::{bail, Context, Result};
@@ -29,6 +30,9 @@ use report::{
     SearchTrialRow,
 };
 use scatter::write_scatter_html;
+use slots::{
+    next_einzel_id, prepare_slot, prepare_trial_folder, trial_dir, write_active_trial, Slot, TrialId,
+};
 
 const DEFAULT_FILE: &str = "synthetic/sequential_clean/sequentialdata_clean_1.arff";
 
@@ -157,6 +161,22 @@ struct Args {
     /// Skip the HTML scatter player. Ignored with `--search`.
     #[arg(long, default_value_t = false)]
     no_viz: bool,
+    /// Force the HTML scatter player when multiple input files would default to `--no-viz`.
+    #[arg(long, default_value_t = false)]
+    viz: bool,
+    /// Replace the active eval or search slot without keeping the previous files.
+    #[arg(long, default_value_t = false)]
+    overwrite: bool,
+    /// Move the active eval or search slot under `out/archive/…` before writing.
+    #[arg(long, default_value_t = false)]
+    archive: bool,
+    /// Write eval artifacts under `trials/trial-<id>/` (`12` or `e3`). Default: next `eN`.
+    #[arg(long)]
+    trial_out: Option<String>,
+    /// Mark this trial as `.active-trial` after a successful eval.
+    /// Einzellläufe (`eN`) always become active; search materializations need this flag.
+    #[arg(long, default_value_t = false)]
+    activate: bool,
     /// Disable complementarity-weighted sampling (default: sampling on).
     #[arg(
         long = "no-weighted-sampling",
@@ -286,14 +306,25 @@ fn file_report_dir(out_dir: &Path, data_dir: &Path, arff: &Path) -> PathBuf {
     out_dir.join(rel_path(data_dir, arff).with_extension(""))
 }
 
-fn dataset_out_dir(args: &Args, arff: &Path) -> PathBuf {
-    if args.glob.is_some() {
-        let rel = rel_path(&args.data_dir, arff);
-        let parent = rel.parent().unwrap_or_else(|| Path::new(""));
-        args.out_dir.join(parent)
+fn resolve_trial_id(args: &Args, report_root: &Path) -> Result<TrialId> {
+    if let Some(raw) = &args.trial_out {
+        TrialId::parse(raw)
     } else {
-        file_report_dir(&args.out_dir, &args.data_dir, arff)
+        next_einzel_id(report_root)
     }
+}
+
+fn resolve_no_viz(args: &Args, n_files: usize) -> Result<bool> {
+    if args.viz && args.no_viz {
+        bail!("--viz and --no-viz cannot be combined");
+    }
+    if args.viz {
+        return Ok(false);
+    }
+    if args.no_viz {
+        return Ok(true);
+    }
+    Ok(n_files > 1)
 }
 
 fn batch_mode(args: &Args) -> Result<Option<StreamBatchMode>> {
@@ -473,15 +504,21 @@ fn eval_file_with_preds(
     })
 }
 
-fn run_one(args: &Args, hp: &HParams, path: &Path) -> Result<FileResult> {
-    let fe = eval_file_with_preds(args, hp, path, !args.no_viz)?;
+fn run_one(
+    args: &Args,
+    hp: &HParams,
+    path: &Path,
+    write_root: &Path,
+    no_viz: bool,
+) -> Result<FileResult> {
+    let fe = eval_file_with_preds(args, hp, path, !no_viz)?;
     let eval = &fe.eval;
     let stem = path
         .file_stem()
         .and_then(|s| s.to_str())
         .unwrap_or("dataset");
-    let plots_dir = dataset_out_dir(args, path);
-    fs::create_dir_all(&plots_dir).with_context(|| format!("mkdir {}", plots_dir.display()))?;
+    let plots_dir = write_root;
+    fs::create_dir_all(plots_dir).with_context(|| format!("mkdir {}", plots_dir.display()))?;
     let hist_svg = plots_dir.join(format!("{stem}_hist.svg"));
     let clusters_svg = plots_dir.join(format!("{stem}_clusters.svg"));
     let scores_svg = plots_dir.join(format!("{stem}_scores.svg"));
@@ -490,7 +527,7 @@ fn run_one(args: &Args, hp: &HParams, path: &Path) -> Result<FileResult> {
     plot_clusters_over_time(&clusters_svg, &unique_pred_over_time(&fe.y_pred, 400))?;
     plot_scores_over_time(&scores_svg, &fe.scores_vec, 400)?;
 
-    let scatter_html = if args.no_viz {
+    let scatter_html = if no_viz {
         None
     } else {
         let scatter_path = plots_dir.join(format!("{stem}_scatter.html"));
@@ -628,6 +665,16 @@ fn eval_trial_across_files(
 }
 
 fn run_search(args: &Args, files: &[PathBuf], report_root: &Path) -> Result<()> {
+    if args.trial_out.is_some() {
+        bail!("--trial-out cannot be combined with --search");
+    }
+    prepare_slot(
+        report_root,
+        &args.out_dir,
+        Slot::Search,
+        args.archive,
+        args.overwrite,
+    )?;
     let space = search_space(args)?;
     let mode = args.search.expect("search mode");
     match mode {
@@ -795,6 +842,9 @@ fn hp_brief(h: &HParams) -> String {
 
 fn main() -> Result<()> {
     let args = Args::parse();
+    if args.archive && args.overwrite {
+        bail!("--archive and --overwrite cannot be combined");
+    }
     let files = collect_files(&args)?;
     if files.is_empty() {
         bail!("no input files");
@@ -804,12 +854,23 @@ fn main() -> Result<()> {
             bail!("file not found: {}", path.display());
         }
     }
+    let no_viz = resolve_no_viz(&args, files.len())?;
     let report_root = report_root(&args, &files);
     fs::create_dir_all(&report_root).with_context(|| format!("mkdir {}", report_root.display()))?;
 
     if args.search.is_some() {
         return run_search(&args, &files, &report_root);
     }
+
+    if args.archive {
+        bail!("--archive is only valid with --search (eval runs use trials/trial-eN)");
+    }
+
+    let trial = resolve_trial_id(&args, &report_root)?;
+    let write_root = trial_dir(&report_root, &trial);
+    // Replace only this trial folder (never the report-root eval slot).
+    prepare_trial_folder(&write_root, true)?;
+    fs::create_dir_all(&write_root).with_context(|| format!("mkdir {}", write_root.display()))?;
 
     let space = search_space(&args)?;
     if space.has_list_or_range() {
@@ -818,11 +879,11 @@ fn main() -> Result<()> {
     let hp = space.as_fixed()?;
     let mut results = Vec::with_capacity(files.len());
     for path in &files {
-        results.push(run_one(&args, &hp, path)?);
+        results.push(run_one(&args, &hp, path, &write_root, no_viz)?);
     }
     let (weighted_sampling, weighted_observe) = args.ipw_flags();
     write_summaries(
-        &report_root,
+        &write_root,
         &results,
         args.window,
         args.score_offset,
@@ -834,9 +895,18 @@ fn main() -> Result<()> {
         args.ratio_agg.as_str(),
         args.reverse_warmup,
     )?;
+    let become_active = trial.is_einzel() || args.activate;
+    if become_active {
+        write_active_trial(&report_root, &trial)?;
+    }
     eprintln!(
-        "wrote {} (summary.csv, summary.md, index.html)",
-        report_root.display()
+        "wrote {} (summary.csv, summary.md, index.html){}",
+        write_root.display(),
+        if become_active {
+            format!("; active={}", trial.as_str())
+        } else {
+            String::new()
+        }
     );
     Ok(())
 }

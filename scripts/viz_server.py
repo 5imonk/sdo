@@ -7,10 +7,12 @@ Bind address is loopback only. Arguments are built here; nothing is passed throu
 
 from __future__ import annotations
 
+import csv
 import json
 import math
 import os
 import re
+import shutil
 import signal
 import subprocess
 import threading
@@ -21,9 +23,12 @@ from urllib.parse import urlparse
 ROOT = Path(__file__).resolve().parents[1]
 DATA_DIR = (ROOT / ".." / "data").resolve()
 OUT_DIR = ROOT / "out"
+VIZ_DIR = ROOT / "viz"
+FORM_STATE_PATH = OUT_DIR / ".form-state.json"
 HOST = "127.0.0.1"
 PORT = 8766
 LOG_MAX = 64_000
+FORM_STATE_MAX = 512_000
 
 INT_FIELDS = {
     "seed": (0, 2**63 - 1),
@@ -51,6 +56,10 @@ BOOL_FIELDS = (
     "no_importance_weighted",
     "reverse_warmup",
     "no_viz",
+    "viz",
+    "overwrite",
+    "archive",
+    "activate",
 )
 
 
@@ -66,6 +75,7 @@ class RunState:
         self.target_index = 0
         self.proc: subprocess.Popen[bytes] | None = None
         self.stop_requested = False
+        self.run_seq = 0
 
     def snapshot(self) -> dict:
         with self.lock:
@@ -77,6 +87,7 @@ class RunState:
                 "stopped": self.stopped,
                 "target_index": self.target_index,
                 "n_targets": len(self.commands),
+                "run_seq": self.run_seq,
             }
 
     def append_log(self, text: str) -> None:
@@ -142,6 +153,202 @@ def _backtick(text: str, name: str) -> str | None:
     return match.group(1) if match else None
 
 
+SPEC_VALUE_KEYS = (
+    "k",
+    "x",
+    "t",
+    "chi",
+    "zeta",
+    "rho",
+    "target_sampling_rate",
+    "neutral_ratio",
+    "max_weight",
+    "e",
+)
+
+
+def report_path(report_id: str) -> Path:
+    text = report_id.strip().replace("\\", "/")
+    if not text or text.startswith("/") or ".." in text.split("/"):
+        raise ValueError("report_id ungültig")
+    folder = (OUT_DIR / text).resolve()
+    try:
+        folder.relative_to(OUT_DIR.resolve())
+    except ValueError as exc:
+        raise ValueError("report_id ungültig") from exc
+    return folder
+
+
+def report_folder(report_id: str) -> Path:
+    folder = report_path(report_id)
+    if not folder.is_dir():
+        raise ValueError("Bericht nicht gefunden")
+    return folder
+
+
+def parse_trial_id(raw: object) -> str:
+    if not isinstance(raw, (str, int)) or str(raw).strip() == "":
+        raise ValueError("trial_id fehlt")
+    text = str(raw).strip()
+    if text.startswith("e"):
+        rest = text[1:]
+        if not rest.isdigit() or int(rest) < 1:
+            raise ValueError(f"ungültige Trial-Id `{text}`")
+        return f"e{int(rest)}"
+    if text.isdigit() and int(text) >= 1:
+        return str(int(text))
+    raise ValueError(f"ungültige Trial-Id `{text}`")
+
+
+def trial_dir(report_id: str, trial: str) -> Path:
+    tid = parse_trial_id(trial)
+    return report_path(report_id) / "trials" / f"trial-{tid}"
+
+
+def next_einzel_id_at(folder: Path) -> str:
+    max_n = 0
+    trials = folder / "trials"
+    if trials.is_dir():
+        for entry in trials.iterdir():
+            name = entry.name
+            if not name.startswith("trial-e"):
+                continue
+            rest = name[len("trial-e") :]
+            if rest.isdigit():
+                max_n = max(max_n, int(rest))
+    return f"e{max_n + 1}"
+
+
+def mean_summary_metrics(summary: Path) -> dict:
+    if not summary.is_file():
+        return {}
+    with summary.open(encoding="utf-8", newline="") as handle:
+        rows = list(csv.DictReader(handle))
+    if not rows:
+        return {}
+    out: dict = {"n_files": len(rows)}
+    out["mean_ari"] = sum(float(r.get("ari") or 0) for r in rows) / len(rows)
+    out["mean_nmi"] = sum(float(r.get("nmi") or 0) for r in rows) / len(rows)
+    out["mean_purity"] = sum(float(r.get("purity") or 0) for r in rows) / len(rows)
+    elapsed_vals = [
+        float(r["elapsed_s"]) for r in rows if r.get("elapsed_s") not in (None, "")
+    ]
+    if elapsed_vals:
+        out["elapsed_s"] = sum(elapsed_vals)
+    first = rows[0]
+    for key in SPEC_VALUE_KEYS:
+        if key in first and first[key] != "":
+            out[key] = first[key]
+    for key in (
+        "batch_mode",
+        "chunk_size",
+        "weighted_sampling",
+        "weighted_observe",
+        "ratio_agg",
+        "reverse_warmup",
+    ):
+        if key in first:
+            out[key] = first[key]
+    return out
+
+
+def build_trial_entry(folder: Path, trial_no: str) -> dict:
+    summary = folder / "summary.csv"
+    index = folder / "index.html"
+    metrics = mean_summary_metrics(summary)
+    kind = "einzel" if trial_no.startswith("e") else "search"
+    entry = {
+        "trial": trial_no,
+        "kind": kind,
+        "summary": summary.relative_to(ROOT).as_posix() if summary.is_file() else None,
+        "index": index.relative_to(ROOT).as_posix() if index.is_file() else None,
+        "scatters": [
+            path.relative_to(ROOT).as_posix() for path in sorted(folder.glob("*_scatter.html"))
+        ],
+    }
+    entry.update(metrics)
+    return entry
+
+
+def delete_trial(report_id: str, trial: str) -> None:
+    tid = parse_trial_id(trial)
+    folder = report_folder(report_id)
+    path = folder / "trials" / f"trial-{tid}"
+    if not path.is_dir():
+        raise ValueError("Trial-Ordner nicht gefunden")
+    shutil.rmtree(path)
+    active = read_active_trial(folder)
+    if active == tid:
+        marker = folder / ".active-trial"
+        if marker.is_file():
+            marker.unlink()
+
+
+def read_search_trial(report_id: str, trial: str | int) -> dict[str, str]:
+    folder = report_folder(report_id)
+    path = folder / "search.csv"
+    if not path.is_file():
+        raise ValueError("search.csv fehlt")
+    want = str(trial).strip()
+    with path.open(encoding="utf-8", newline="") as handle:
+        reader = csv.DictReader(handle)
+        for row in reader:
+            if str(row.get("trial", "")).strip() == want:
+                missing = [key for key in SPEC_VALUE_KEYS if key != "e" and not str(row.get(key, "")).strip()]
+                if missing:
+                    raise ValueError(f"Trial {want}: Spalten fehlen ({', '.join(missing)})")
+                out = {key: str(row.get(key, "")).strip() for key in SPEC_VALUE_KEYS}
+                if not out["e"]:
+                    out["e"] = "3"
+                return out
+    raise ValueError(f"Trial {want} nicht in search.csv")
+
+
+def apply_replay_trial(body: dict) -> dict:
+    """Override specs/meta from search.csv so promote cannot send the wrong HPs."""
+    raw = body.get("replay_trial")
+    if raw is None:
+        return body
+    if not isinstance(raw, dict):
+        raise ValueError("replay_trial muss ein Objekt sein")
+    report_id = raw.get("report_id")
+    trial = raw.get("trial")
+    if not isinstance(report_id, str) or not report_id.strip():
+        raise ValueError("replay_trial.report_id fehlt")
+    if trial is None or str(trial).strip() == "":
+        raise ValueError("replay_trial.trial fehlt")
+    hp = read_search_trial(report_id.strip(), trial)
+    meta = search_replay(report_folder(report_id.strip())) or {}
+    sampling = meta.get("weighted_sampling", True) is not False
+    observe = meta.get("weighted_observe") is True
+    out = dict(body)
+    out["search"] = "off"
+    out["seed"] = str(meta.get("seed", out.get("seed", "0")))
+    out["window"] = str(meta.get("window", out.get("window", "1000")))
+    out["score_offset"] = str(meta.get("score_offset", out.get("score_offset", "0")))
+    out["chunk_size"] = str(meta.get("chunk_size", out.get("chunk_size", "16")))
+    out["batch_mode"] = meta.get("batch_mode") or out.get("batch_mode") or "parallel"
+    out["ratio_agg"] = meta.get("ratio_agg") or out.get("ratio_agg") or "geometric-mean"
+    out["reverse_warmup"] = meta.get("reverse_warmup") is True
+    out["no_weighted_sampling"] = not sampling
+    out["weighted_observe"] = observe
+    out["no_importance_weighted"] = not sampling and not observe
+    out["specs"] = {
+        key: {
+            "include": True,
+            "mode": "fixed",
+            "value": hp[key],
+            "lo": "",
+            "hi": "",
+            "log": False,
+        }
+        for key in SPEC_VALUE_KEYS
+    }
+    # Materialize under trials/trial-<n>/ (never report-root eval slot).
+    out["trial_out"] = parse_trial_id(trial)
+    return out
+
+
 def search_replay(folder: Path) -> dict | None:
     page = folder / "search.md"
     if not page.is_file():
@@ -175,13 +382,93 @@ def search_replay(folder: Path) -> dict | None:
     }
 
 
+def empty_form_state() -> dict:
+    return {"form": None, "selected": [], "datasets": {}, "ui": {}}
+
+
+def normalize_ui_state(raw: object) -> dict:
+    if not isinstance(raw, dict):
+        return {}
+    out: dict = {}
+    report = raw.get("results_report")
+    if isinstance(report, str) and report.strip() and ".." not in report.split("/"):
+        out["results_report"] = report.strip().replace("\\", "/")
+    return out
+
+
+def load_form_state() -> dict:
+    if not FORM_STATE_PATH.is_file():
+        return empty_form_state()
+    try:
+        raw = json.loads(FORM_STATE_PATH.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError):
+        return empty_form_state()
+    return normalize_form_state(raw)
+
+
+def normalize_form_state(raw: object) -> dict:
+    if not isinstance(raw, dict):
+        return empty_form_state()
+    selected = raw.get("selected")
+    datasets = raw.get("datasets")
+    form = raw.get("form")
+    return {
+        "form": form if isinstance(form, dict) else None,
+        "selected": [item for item in selected if isinstance(item, str)] if isinstance(selected, list) else [],
+        "datasets": datasets if isinstance(datasets, dict) else {},
+        "ui": normalize_ui_state(raw.get("ui")),
+    }
+
+
+def save_form_state(payload: dict) -> None:
+    OUT_DIR.mkdir(parents=True, exist_ok=True)
+    tmp = FORM_STATE_PATH.with_suffix(".tmp")
+    text = json.dumps(payload, ensure_ascii=False, indent=2) + "\n"
+    tmp.write_text(text, encoding="utf-8")
+    tmp.replace(FORM_STATE_PATH)
+
+
+def eval_slot_occupied(folder: Path) -> bool:
+    """Match Rust slots::eval_paths: summary/index or plot/scatter leftovers."""
+    if not folder.is_dir():
+        return False
+    for name in ("summary.csv", "summary.md", "index.html"):
+        if (folder / name).is_file():
+            return True
+    for path in folder.iterdir():
+        if not path.is_file():
+            continue
+        name = path.name
+        if name.endswith(
+            ("_hist.svg", "_clusters.svg", "_scores.svg", "_scatter.html", "_predictions.csv")
+        ):
+            return True
+    return False
+
+
+def read_active_trial(folder: Path) -> str | None:
+    path = folder / ".active-trial"
+    if not path.is_file():
+        return None
+    text = path.read_text(encoding="utf-8", errors="replace").strip()
+    return text or None
+
+
+def write_active_trial(report_id: str, trial: str) -> None:
+    tid = parse_trial_id(trial)
+    folder = report_folder(report_id)
+    trial_folder = folder / "trials" / f"trial-{tid}"
+    if not (trial_folder / "summary.csv").is_file():
+        raise ValueError(f"Trial `{tid}` hat keinen summary.csv")
+    (folder / ".active-trial").write_text(f"{tid}\n", encoding="utf-8")
+
+
 def list_reports() -> list[dict]:
     if not OUT_DIR.is_dir():
         return []
     found: dict[str, dict] = {}
 
-    def slot(folder: Path) -> dict:
-        key = folder.relative_to(OUT_DIR).as_posix()
+    def slot(key: str) -> dict:
         if key not in found:
             found[key] = {
                 "id": key,
@@ -190,28 +477,84 @@ def list_reports() -> list[dict]:
                 "search": None,
                 "search_html": None,
                 "scatters": [],
+                "trials": [],
                 "replay": None,
+                "archived": key.startswith("archive/"),
             }
         return found[key]
 
+    def trial_parent(folder: Path) -> tuple[str, str] | None:
+        parts = folder.relative_to(OUT_DIR).parts
+        if len(parts) >= 2 and parts[-2] == "trials" and parts[-1].startswith("trial-"):
+            parent = "/".join(parts[:-2])
+            if not parent:
+                return None
+            return parent, parts[-1].removeprefix("trial-")
+        return None
+
     for summary in OUT_DIR.rglob("summary.csv"):
-        item = slot(summary.parent)
-        item["summary"] = summary.relative_to(ROOT).as_posix()
-        index = summary.parent / "index.html"
-        if index.is_file():
-            item["index"] = index.relative_to(ROOT).as_posix()
+        folder = summary.parent
+        trial = trial_parent(folder)
+        if trial is None:
+            # Legacy root-level eval artifacts: ignore for listing.
+            continue
+        parent_key, trial_no = trial
+        item = slot(parent_key)
+        item["trials"].append(build_trial_entry(folder, trial_no))
     for search in OUT_DIR.rglob("search.csv"):
-        item = slot(search.parent)
+        folder = search.parent
+        rel = folder.relative_to(OUT_DIR).as_posix()
+        if trial_parent(folder) is not None:
+            continue
+        item = slot(rel)
         item["search"] = search.relative_to(ROOT).as_posix()
-        page = search.parent / "search.html"
+        page = folder / "search.html"
         if page.is_file():
             item["search_html"] = page.relative_to(ROOT).as_posix()
     for key, item in found.items():
         folder = OUT_DIR / key
-        item["scatters"] = [
-            path.relative_to(ROOT).as_posix() for path in sorted(folder.glob("*_scatter.html"))
-        ]
-        item["replay"] = search_replay(folder)
+        if folder.is_dir():
+            item["replay"] = search_replay(folder)
+            active = read_active_trial(folder)
+            if active is not None:
+                try:
+                    active = parse_trial_id(active)
+                except ValueError:
+                    active = None
+            if active is not None:
+                active_dir = folder / "trials" / f"trial-{active}"
+                if not (active_dir / "summary.csv").is_file():
+                    active = None
+            item["active_trial"] = active
+            if active is not None:
+                active_dir = folder / "trials" / f"trial-{active}"
+                item["summary"] = (active_dir / "summary.csv").relative_to(ROOT).as_posix()
+                index = active_dir / "index.html"
+                item["index"] = index.relative_to(ROOT).as_posix() if index.is_file() else None
+                item["scatters"] = [
+                    path.relative_to(ROOT).as_posix()
+                    for path in sorted(active_dir.glob("*_scatter.html"))
+                ]
+            else:
+                item["summary"] = None
+                item["index"] = None
+                item["scatters"] = []
+            item["next_einzel"] = next_einzel_id_at(folder)
+            item["eval_occupied"] = False
+        else:
+            item["active_trial"] = None
+            item["eval_occupied"] = False
+            item["next_einzel"] = "e1"
+        def trial_sort_key(row: dict) -> tuple:
+            tid = str(row["trial"])
+            if tid.startswith("e"):
+                return (0, int(tid[1:] or 0))
+            if tid.isdigit():
+                return (1, int(tid))
+            return (2, 0)
+
+        item["trials"].sort(key=trial_sort_key)
+        item["search_occupied"] = bool(item["search"])
     return [found[key] for key in sorted(found)]
 
 
@@ -319,6 +662,15 @@ def validate_params(body: dict) -> dict:
         if not isinstance(value, bool):
             raise ValueError(f"{name} muss true oder false sein")
         params[name] = value
+    if params["overwrite"] and params["archive"]:
+        raise ValueError("overwrite und archive gehen nicht zusammen")
+    if params["viz"] and params["no_viz"]:
+        raise ValueError("viz und no_viz gehen nicht zusammen")
+    trial_out = body.get("trial_out")
+    if trial_out is None or trial_out == "":
+        params["trial_out"] = None
+    else:
+        params["trial_out"] = parse_trial_id(trial_out)
     return params
 
 
@@ -366,8 +718,18 @@ def flag_args(params: dict) -> list[str]:
             args.append("--weighted-observe")
     if params["reverse_warmup"]:
         args.append("--reverse-warmup")
-    if params["no_viz"]:
+    if params["viz"]:
+        args.append("--viz")
+    elif params["no_viz"]:
         args.append("--no-viz")
+    if params["overwrite"]:
+        args.append("--overwrite")
+    if params["archive"]:
+        args.append("--archive")
+    if params.get("activate"):
+        args.append("--activate")
+    if params.get("trial_out") is not None:
+        args.extend(["--trial-out", params["trial_out"]])
     return args
 
 
@@ -395,6 +757,12 @@ def clean_out_dir(raw: object) -> str:
     return "/".join(parts)
 
 
+def report_id_for_target(target: dict) -> str:
+    if target["kind"] == "glob":
+        return target["id"]
+    return str(target.get("file") or target["id"]).replace(".arff", "")
+
+
 def build_commands(target_ids: list[str], params: dict) -> list[list[str]]:
     catalog = {item["id"]: item for item in scan_targets()}
     if not target_ids:
@@ -412,11 +780,29 @@ def build_commands(target_ids: list[str], params: dict) -> list[list[str]]:
         "--out-dir",
         params.get("out_dir", "out"),
     ]
-    flags = flag_args(params)
+    base_flags = [arg for arg in flag_args(params) if True]
+    # Strip trial-out from shared flags; attach per target below.
+    stripped: list[str] = []
+    skip_next = False
+    for arg in base_flags:
+        if skip_next:
+            skip_next = False
+            continue
+        if arg == "--trial-out":
+            skip_next = True
+            continue
+        stripped.append(arg)
     commands = []
     for target_id in target_ids:
         target = catalog[target_id]
-        cmd = head + flags
+        cmd = head + list(stripped)
+        if params["search"] == "off":
+            trial = params.get("trial_out")
+            if trial is None:
+                trial = next_einzel_id_at(report_path(report_id_for_target(target)))
+            cmd.extend(["--trial-out", trial])
+        elif params.get("trial_out") is not None:
+            raise ValueError("trial_out geht nicht mit search")
         if target["kind"] == "glob":
             cmd.extend(["--glob", target["glob"]])
         else:
@@ -497,7 +883,11 @@ class Handler(SimpleHTTPRequestHandler):
         super().__init__(*args, directory=str(ROOT), **kwargs)
 
     def log_message(self, fmt: str, *args) -> None:
-        if args and str(args[0]).startswith("GET /api/run "):
+        if args and (
+            str(args[0]).startswith("GET /api/run ")
+            or str(args[0]).startswith("GET /api/form ")
+            or str(args[0]).startswith("POST /api/form ")
+        ):
             return
         super().log_message(fmt, *args)
 
@@ -524,18 +914,153 @@ class Handler(SimpleHTTPRequestHandler):
         if path == "/api/run":
             self.end_json(200, STATE.snapshot())
             return
+        if path == "/api/form":
+            self.end_json(200, load_form_state())
+            return
         if path in ("/", "/viz"):
             self.send_response(302)
             self.send_header("Location", "/viz/")
             self.end_headers()
             return
+        if path.startswith("/viz/"):
+            self._serve_viz_static(path)
+            return
+        if path.startswith("/out/"):
+            self._serve_repo_file(path[1:], no_store=True)
+            return
         super().do_GET()
+
+    def _serve_repo_file(self, rel: str, *, no_store: bool) -> None:
+        if ".." in rel.split("/"):
+            self.send_error(404)
+            return
+        file_path = (ROOT / rel).resolve()
+        try:
+            file_path.relative_to(ROOT.resolve())
+        except ValueError:
+            self.send_error(404)
+            return
+        if not file_path.is_file():
+            self.send_error(404)
+            return
+        data = file_path.read_bytes()
+        ctype = self.guess_type(str(file_path))
+        self.send_response(200)
+        self.send_header("Content-Type", ctype)
+        self.send_header("Content-Length", str(len(data)))
+        if no_store:
+            self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        self.wfile.write(data)
+
+    def _serve_viz_static(self, path: str) -> None:
+        rel = path[len("/viz/") :] if path.startswith("/viz/") else ""
+        if rel in ("", "/"):
+            rel = "index.html"
+        if ".." in rel.split("/"):
+            self.send_error(404)
+            return
+        file_path = (VIZ_DIR / rel).resolve()
+        try:
+            file_path.relative_to(VIZ_DIR.resolve())
+        except ValueError:
+            self.send_error(404)
+            return
+        if file_path.is_dir():
+            file_path = file_path / "index.html"
+        if not file_path.is_file():
+            self.send_error(404)
+            return
+        data = file_path.read_bytes()
+        ctype = self.guess_type(str(file_path))
+        self.send_response(200)
+        self.send_header("Content-Type", ctype)
+        self.send_header("Content-Length", str(len(data)))
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        self.wfile.write(data)
 
     def do_POST(self) -> None:
         path = urlparse(self.path).path
         if path == "/api/run/stop":
             stop_run()
             self.end_json(200, STATE.snapshot())
+            return
+        if path == "/api/form":
+            length = int(self.headers.get("Content-Length", "0") or "0")
+            if length > FORM_STATE_MAX:
+                self.end_json(400, {"error": "Anfrage zu groß"})
+                return
+            try:
+                body = json.loads(self.rfile.read(length).decode("utf-8"))
+            except (UnicodeDecodeError, json.JSONDecodeError):
+                self.end_json(400, {"error": "JSON ungültig"})
+                return
+            state = normalize_form_state(body)
+            try:
+                save_form_state(state)
+            except OSError as exc:
+                self.end_json(500, {"error": f"Speichern fehlgeschlagen: {exc}"})
+                return
+            self.end_json(200, state)
+            return
+        if path == "/api/active-trial":
+            length = int(self.headers.get("Content-Length", "0") or "0")
+            if length > 4096:
+                self.end_json(400, {"error": "Anfrage zu groß"})
+                return
+            try:
+                body = json.loads(self.rfile.read(length).decode("utf-8"))
+            except (UnicodeDecodeError, json.JSONDecodeError):
+                self.end_json(400, {"error": "JSON ungültig"})
+                return
+            if not isinstance(body, dict):
+                self.end_json(400, {"error": "JSON-Objekt erwartet"})
+                return
+            report_id = body.get("report_id")
+            trial = body.get("trial")
+            if not isinstance(report_id, str) or not report_id.strip():
+                self.end_json(400, {"error": "report_id fehlt"})
+                return
+            try:
+                tid = parse_trial_id(trial)
+                write_active_trial(report_id.strip(), tid)
+            except ValueError as exc:
+                self.end_json(400, {"error": str(exc)})
+                return
+            except OSError as exc:
+                self.end_json(500, {"error": f"Speichern fehlgeschlagen: {exc}"})
+                return
+            self.end_json(200, {"report_id": report_id.strip(), "trial": tid})
+            return
+        if path == "/api/trial/delete":
+            length = int(self.headers.get("Content-Length", "0") or "0")
+            if length > 4096:
+                self.end_json(400, {"error": "Anfrage zu groß"})
+                return
+            try:
+                body = json.loads(self.rfile.read(length).decode("utf-8"))
+            except (UnicodeDecodeError, json.JSONDecodeError):
+                self.end_json(400, {"error": "JSON ungültig"})
+                return
+            if not isinstance(body, dict):
+                self.end_json(400, {"error": "JSON-Objekt erwartet"})
+                return
+            report_id = body.get("report_id")
+            trial = body.get("trial")
+            if not isinstance(report_id, str) or not report_id.strip():
+                self.end_json(400, {"error": "report_id fehlt"})
+                return
+            try:
+                tid = parse_trial_id(trial)
+                delete_trial(report_id.strip(), tid)
+            except ValueError as exc:
+                self.end_json(400, {"error": str(exc)})
+                return
+            except OSError as exc:
+                self.end_json(500, {"error": f"Löschen fehlgeschlagen: {exc}"})
+                return
+            self.end_json(200, {"report_id": report_id.strip(), "trial": tid})
             return
         if path != "/api/run":
             self.end_json(404, {"error": "unbekannt"})
@@ -553,6 +1078,7 @@ class Handler(SimpleHTTPRequestHandler):
             self.end_json(400, {"error": "JSON-Objekt erwartet"})
             return
         try:
+            body = apply_replay_trial(body)
             params = validate_params(body)
             targets = body.get("targets")
             if not isinstance(targets, list) or not all(isinstance(item, str) for item in targets):
@@ -566,6 +1092,7 @@ class Handler(SimpleHTTPRequestHandler):
                 self.end_json(409, {"error": "es läuft bereits eine Auswertung"})
                 return
             STATE.running = True
+            STATE.run_seq += 1
             STATE.commands = commands
             STATE.command_lines = [format_command(cmd) for cmd in commands]
             STATE.log = ""

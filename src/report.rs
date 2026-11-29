@@ -214,7 +214,7 @@ pub fn write_summaries(
     reverse_warmup: bool,
 ) -> Result<()> {
     let mut csv = String::from(
-        "file,n_rows,n_features,n_eval,n_noise_true,n_unassigned,n_true_clusters,n_pred_clusters,ari,nmi,purity,window_ari,window_nmi,window_purity,k,x,t,chi,zeta,rho,target_sampling_rate,neutral_ratio,max_weight,batch_mode,chunk_size,e,weighted_sampling,weighted_observe,ratio_agg,reverse_warmup\n",
+        "file,n_rows,n_features,n_eval,n_noise_true,n_unassigned,n_true_clusters,n_pred_clusters,ari,nmi,purity,window_ari,window_nmi,window_purity,k,x,t,chi,zeta,rho,target_sampling_rate,neutral_ratio,max_weight,batch_mode,chunk_size,e,weighted_sampling,weighted_observe,ratio_agg,reverse_warmup,elapsed_s\n",
     );
     let mut md = String::from("# SDOstream-clust evaluation\n\n");
     md.push_str(&format!(
@@ -252,7 +252,7 @@ h2 { margin-top: 2rem; }
     for r in results {
         let ev = &r.eval;
         csv.push_str(&format!(
-            "{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{}\n",
+            "{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{:.4}\n",
             ev.rel_path,
             ev.n_rows,
             ev.n_features,
@@ -275,6 +275,7 @@ h2 { margin-top: 2rem; }
             weighted_observe,
             ratio_agg,
             reverse_warmup,
+            ev.elapsed_s,
         ));
         md.push_str(&format!(
             "| {} | {} | {} | {} | {} | {} |\n",
