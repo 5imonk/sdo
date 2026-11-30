@@ -340,6 +340,16 @@ pub struct HParams {
     pub e: usize,
 }
 
+/// Match Python/viz `format(x, ".12g")` → `float` (12 significant digits).
+pub fn quantize_search_float(x: f64) -> f64 {
+    if !x.is_finite() || x == 0.0 {
+        return x;
+    }
+    let exp = x.abs().log10().floor() as i32;
+    let scale = 10f64.powi(12 - 1 - exp);
+    (x * scale).round() / scale
+}
+
 /// Library dual-mode χ: `(0, 1]` proportion of `k`, or absolute integer `≥ 3`.
 fn chi_is_valid(chi: f64) -> bool {
     if !chi.is_finite() {
@@ -351,6 +361,19 @@ fn chi_is_valid(chi: f64) -> bool {
 }
 
 impl HParams {
+    /// Round float HPs to 12 significant digits (same as viz `parse_number` `.12g`).
+    /// Keeps search trials bit-stable when replayed/activated through the UI.
+    pub fn quantize_for_search(mut self) -> Self {
+        self.t = quantize_search_float(self.t);
+        self.chi = quantize_search_float(self.chi);
+        self.zeta = quantize_search_float(self.zeta);
+        self.rho = quantize_search_float(self.rho);
+        self.target_sampling_rate = quantize_search_float(self.target_sampling_rate);
+        self.neutral_ratio = quantize_search_float(self.neutral_ratio);
+        self.max_weight = quantize_search_float(self.max_weight);
+        self
+    }
+
     pub fn is_valid(&self) -> bool {
         if self.k == 0 || self.x == 0 || self.x > self.k || self.e == 0 {
             return false;
@@ -585,7 +608,8 @@ pub fn expand_grid(space: &SearchSpace) -> Result<Vec<HParams>> {
                                             neutral_ratio,
                                             max_weight,
                                             e,
-                                        };
+                                        }
+                                        .quantize_for_search();
                                         if hp.is_valid() {
                                             out.push(hp);
                                         } else {
@@ -645,7 +669,8 @@ fn sample_one_valid(space: &SearchSpace, rng: &mut ChaCha8Rng) -> Option<HParams
             neutral_ratio: space.neutral_ratio.sample(rng),
             max_weight: space.max_weight.sample(rng),
             e: space.e.sample(rng),
-        };
+        }
+        .quantize_for_search();
         if hp.is_valid() {
             return Some(hp);
         }
@@ -665,6 +690,25 @@ pub fn mean_std(xs: &[f64]) -> (f64, f64) {
     }
     let var = finite.iter().map(|v| (v - mean).powi(2)).sum::<f64>() / (n - 1.0);
     (mean, var.sqrt())
+}
+
+/// Median, minimum, and maximum. Non-finite values are dropped.
+/// An even count uses the mean of the two central values.
+pub fn median_min_max(xs: &[f64]) -> (f64, f64, f64) {
+    let mut finite: Vec<f64> = xs.iter().copied().filter(|v| v.is_finite()).collect();
+    if finite.is_empty() {
+        return (f64::NAN, f64::NAN, f64::NAN);
+    }
+    finite.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+    let n = finite.len();
+    let min = finite[0];
+    let max = finite[n - 1];
+    let median = if n % 2 == 1 {
+        finite[n / 2]
+    } else {
+        (finite[n / 2 - 1] + finite[n / 2]) / 2.0
+    };
+    (median, min, max)
 }
 
 pub fn pick_metric(metric: RankMetric, ari: f64, nmi: f64, purity: f64) -> f64 {
@@ -767,6 +811,32 @@ mod tests {
     }
 
     #[test]
+    fn quantize_search_float_matches_viz_12g() {
+        // Same truncations as scripts/viz_server.py parse_number `.12g`.
+        assert_eq!(quantize_search_float(874.4180425662668), 874.418042566);
+        assert_eq!(quantize_search_float(0.07267976208873148), 0.0726797620887);
+        assert_eq!(quantize_search_float(0.15), 0.15);
+        assert_eq!(quantize_search_float(15.0), 15.0);
+        let again = quantize_search_float(quantize_search_float(390.9343456498468));
+        assert_eq!(again, quantize_search_float(390.9343456498468));
+        let hp = HParams {
+            k: 100,
+            x: 5,
+            t: 874.4180425662668,
+            chi: 0.07267976208873148,
+            zeta: 0.24274006810081167,
+            rho: 0.08457556083301168,
+            target_sampling_rate: 0.4393240285947153,
+            neutral_ratio: 1.0,
+            max_weight: 2.0,
+            e: 3,
+        }
+        .quantize_for_search();
+        assert_eq!(hp.t, 874.418042566);
+        assert_eq!(hp, hp.quantize_for_search());
+    }
+
+    #[test]
     fn random_search_seed_reproducible() {
         let space = SearchSpace {
             k: UsizeSpec::Range { lo: 50, hi: 200 },
@@ -828,6 +898,20 @@ mod tests {
             (median - geometric).abs() < (median - arithmetic).abs(),
             "median={median} geometric={geometric} arithmetic={arithmetic}"
         );
+    }
+
+    #[test]
+    fn median_min_max_odd_even_and_non_finite() {
+        let (med, min, max) = median_min_max(&[1.0]);
+        assert_eq!((med, min, max), (1.0, 1.0, 1.0));
+        let (med, min, max) = median_min_max(&[3.0, 1.0, 2.0]);
+        assert_eq!((med, min, max), (2.0, 1.0, 3.0));
+        let (med, min, max) = median_min_max(&[4.0, 1.0, 3.0, 2.0]);
+        assert_eq!((med, min, max), (2.5, 1.0, 4.0));
+        let (med, min, max) = median_min_max(&[f64::NAN, 5.0, f64::INFINITY]);
+        assert_eq!((med, min, max), (5.0, 5.0, 5.0));
+        let (med, min, max) = median_min_max(&[f64::NAN]);
+        assert!(med.is_nan() && min.is_nan() && max.is_nan());
     }
 
     #[test]

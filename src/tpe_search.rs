@@ -134,7 +134,8 @@ impl ParamSlots {
             neutral_ratio: suggest_float(&self.neutral_ratio, trial)?,
             max_weight: suggest_float(&self.max_weight, trial)?,
             e: suggest_usize(&self.e, trial)?,
-        })
+        }
+        .quantize_for_search())
     }
 }
 

@@ -193,59 +193,85 @@ pub fn write_scatter_html(
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>{title_esc} — scatter</title>
 <style>
-body {{ font-family: sans-serif; margin: 1rem; color: #222; }}
-h1 {{ font-size: 1.1rem; margin: 0 0 0.6rem; }}
-.main {{ display: flex; gap: 1rem; flex-wrap: wrap; align-items: flex-start; }}
-.plots {{ flex: 1 1 640px; min-width: 280px; }}
-.row {{ display: flex; gap: 1rem; flex-wrap: wrap; }}
-.panel {{ flex: 1 1 320px; min-width: 280px; position: relative; }}
-.panel h2 {{ font-size: 0.95rem; margin: 0 0 0.35rem; font-weight: 600; }}
-.canvas-wrap {{ position: relative; }}
-canvas {{ display: block; width: 100%; height: auto; background: #fafafa; border: 1px solid #ccc; cursor: crosshair; touch-action: none; }}
-.sidebar {{ flex: 0 1 260px; min-width: 220px; border: 1px solid #ddd; padding: 0.7rem 0.85rem; background: #fafafa; font-size: 0.85rem; }}
-.sidebar h2 {{ font-size: 0.95rem; margin: 0 0 0.5rem; }}
-.sidebar dl {{ margin: 0; display: grid; grid-template-columns: auto 1fr; gap: 0.25rem 0.6rem; }}
-.sidebar dt {{ color: #666; }}
-.sidebar dd {{ margin: 0; font-variant-numeric: tabular-nums; }}
-.sidebar .empty {{ color: #888; }}
-.sidebar .missing {{ color: #a40; margin-top: 0.5rem; }}
-.controls {{ margin: 0.8rem 0; display: flex; flex-wrap: wrap; gap: 0.6rem 1rem; align-items: center; }}
-.controls input[type="range"] {{ flex: 1 1 200px; min-width: 120px; }}
-.controls select {{ padding: 0.25rem 0.4rem; }}
-button {{ padding: 0.3rem 0.7rem; }}
-.meta {{ color: #555; font-size: 0.85rem; }}
-.legend {{ font-size: 0.8rem; color: #444; margin-top: 0.6rem; }}
-.legend table {{ border-collapse: collapse; }}
-.legend th, .legend td {{ border: 1px solid #ddd; padding: 0.15rem 0.45rem; text-align: right; }}
-.legend th:first-child, .legend td:first-child {{ text-align: left; }}
-.legend .swatch {{ display: inline-block; width: 0.7rem; height: 0.7rem; border-radius: 50%; margin-right: 0.3rem; vertical-align: middle; border: 1px solid #333; }}
-.hint {{ color: #666; font-size: 0.8rem; margin: 0.2rem 0 0.6rem; }}
-#tooltip {{
-  display: none; position: fixed; z-index: 20; pointer-events: none;
-  background: rgba(30,30,30,0.92); color: #fff; font-size: 0.78rem;
-  padding: 0.4rem 0.55rem; border-radius: 4px; max-width: 240px;
-  box-shadow: 0 2px 8px rgba(0,0,0,0.25); line-height: 1.35;
+:root {{
+  --bg: #0f1419; --panel: #1a222c; --border: #2a3542; --text: #e7ecf1;
+  --muted: #8b9aab; --accent: #5b9fd4;
+  --font: "IBM Plex Sans", "Segoe UI", system-ui, sans-serif;
+  --mono: "IBM Plex Mono", ui-monospace, monospace;
 }}
-#tooltip strong {{ display: block; margin-bottom: 0.15rem; }}
+body {{ font-family: var(--font); margin: 0.6rem 0.85rem 0.85rem; color: var(--text); background: var(--bg); }}
+.main {{ display: flex; gap: 0.85rem; align-items: stretch; }}
+.plots {{ flex: 1 1 640px; min-width: 0; }}
+.row {{ display: flex; gap: 0.85rem; height: 100%; }}
+.plot-panel {{ flex: 1 1 280px; min-width: 0; position: relative; display: flex; flex-direction: column; }}
+.plot-panel h2 {{ font-size: 0.72rem; margin: 0 0 0.35rem; font-weight: 600; color: var(--muted); text-transform: uppercase; letter-spacing: 0.06em; }}
+.canvas-wrap {{ position: relative; flex: 1; }}
+canvas {{ display: block; width: 100%; height: auto; background: #12181f; border: 1px solid var(--border); border-radius: 8px; cursor: crosshair; touch-action: none; }}
+.legend {{
+  flex: 0 0 220px; align-self: stretch; box-sizing: border-box;
+  border: 1px solid var(--border); border-radius: 10px;
+  padding: 0.55rem 0.7rem; background: var(--panel); font-size: 0.8rem;
+}}
+.legend table {{ border-collapse: collapse; width: 100%; }}
+.legend th, .legend td {{ padding: 0.18rem 0.3rem; text-align: right; border-bottom: 1px solid var(--border); }}
+.legend th {{ color: var(--muted); font-weight: 600; font-size: 0.68rem; text-transform: uppercase; letter-spacing: 0.04em; }}
+.legend th:first-child, .legend td:first-child {{ text-align: left; }}
+.legend .swatch {{ display: inline-block; width: 0.7rem; height: 0.7rem; border-radius: 50%; margin-right: 0.3rem; vertical-align: middle; border: 1px solid #111; }}
+.controls {{
+  margin: 0.75rem 0 0.45rem; display: flex; flex-wrap: wrap; gap: 0.65rem 0.85rem; align-items: end;
+  background: var(--panel); border: 1px solid var(--border); border-radius: 10px; padding: 0.7rem 0.85rem;
+}}
+.controls .ctl {{ display: flex; flex-direction: column; gap: 0.2rem; min-width: 0; }}
+.controls .ctl > span {{ font-size: 0.68rem; color: var(--muted); text-transform: uppercase; letter-spacing: 0.05em; }}
+.controls .check {{ display: flex; gap: 0.35rem; align-items: center; font-size: 0.82rem; color: var(--text); padding-bottom: 0.3rem; }}
+.radios {{ display: flex; gap: 0.55rem; align-items: center; padding-bottom: 0.15rem; }}
+.radios label {{ display: flex; gap: 0.25rem; align-items: center; font-size: 0.82rem; text-transform: none; letter-spacing: 0; color: var(--text); }}
+.transport {{ display: flex; gap: 0.3rem; align-items: center; }}
+.controls input[type="range"] {{ width: 160px; }}
+.controls select, button {{
+  background: var(--bg); color: var(--text); border: 1px solid var(--border); border-radius: 6px;
+  padding: 0.32rem 0.55rem; font: inherit; cursor: pointer;
+}}
+button.primary {{ background: var(--accent); color: #0f1419; font-weight: 600; padding: 0.28rem 0.55rem; line-height: 1; }}
+button.danger {{ background: #c75c5c; color: #fff; padding: 0.28rem 0.55rem; line-height: 1; }}
+button:disabled {{ opacity: 0.45; cursor: not-allowed; }}
+button:hover:not(:disabled) {{ border-color: var(--accent); }}
+.view-params {{ margin: 0.65rem 0 1.15rem; color: var(--muted); font-size: 0.72rem; }}
+.view-params summary {{ cursor: pointer; font-family: var(--mono); font-size: 0.68rem; line-height: 1.45; }}
+.view-params summary .k {{ font-family: var(--font); margin-right: 0.35rem; }}
+.view-params .row {{ display: flex; gap: 0.85rem; height: auto; margin-top: 0.4rem; }}
+.view-params label {{ display: flex; flex-direction: column; gap: 0.15rem; font-size: 0.68rem; text-transform: uppercase; letter-spacing: 0.05em; }}
+.view-params input {{ width: 6.5rem; background: var(--bg); color: var(--text); border: 1px solid var(--border); border-radius: 6px; padding: 0.28rem 0.4rem; font: inherit; text-transform: none; }}
+.hint {{ color: var(--muted); font-size: 0.68rem; line-height: 1.45; margin: 0; max-width: 70rem; }}
+.hint p {{ margin: 0.28rem 0 0; }}
+#pointdetail {{
+  display: none; position: fixed; z-index: 30; max-width: 280px;
+  background: var(--panel); color: var(--text); border: 1px solid var(--border);
+  border-radius: 10px; padding: 0.65rem 0.75rem; font-size: 0.8rem;
+  box-shadow: 0 8px 24px rgba(0,0,0,0.35);
+}}
+#pointdetail h2 {{ font-size: 0.72rem; margin: 0 0 0.4rem; color: var(--muted); text-transform: uppercase; letter-spacing: 0.06em; }}
+#pointdetail dl {{ margin: 0; display: grid; grid-template-columns: auto 1fr; gap: 0.18rem 0.55rem; }}
+#pointdetail dt {{ color: var(--muted); }}
+#pointdetail dd {{ margin: 0; font-family: var(--mono); font-variant-numeric: tabular-nums; }}
+#pointdetail .missing {{ color: #e0a15c; margin: 0; }}
 .brush {{
-  position: absolute; border: 1px solid rgba(30,90,180,0.9);
-  background: rgba(60,120,220,0.15); pointer-events: none; display: none;
+  position: absolute; border: 1px solid rgba(91,159,212,0.95);
+  background: rgba(91,159,212,0.18); pointer-events: none; display: none;
 }}
 </style>
 </head>
 <body>
-<h1>{title_esc}</h1>
-<p class="meta" id="axes"></p>
 <div class="main">
   <div class="plots">
     <div class="row">
-      <div class="panel"><h2>Ground truth</h2>
+      <div class="plot-panel"><h2>Ground truth</h2>
         <div class="canvas-wrap">
           <canvas id="gt" width="640" height="480"></canvas>
           <div class="brush"></div>
         </div>
       </div>
-      <div class="panel"><h2>Predicted</h2>
+      <div class="plot-panel"><h2>Predicted</h2>
         <div class="canvas-wrap">
           <canvas id="pred" width="640" height="480"></canvas>
           <div class="brush"></div>
@@ -253,20 +279,24 @@ button {{ padding: 0.3rem 0.7rem; }}
       </div>
     </div>
   </div>
-  <aside class="sidebar" id="detail">
-    <h2>Observer detail</h2>
-    <p class="empty" id="detail-empty">Click an observer on the predicted canvas.</p>
-    <dl id="detail-body" style="display:none"></dl>
-    <p class="missing" id="detail-missing" style="display:none"></p>
+  <aside class="legend">
+    <div id="obscounts"></div>
   </aside>
 </div>
 <div class="controls">
-  <button type="button" id="fastback" title="Jump back by 5× batch">««</button>
-  <button type="button" id="stepback" title="Jump back by one batch">«</button>
-  <button type="button" id="play">Play</button>
-  <button type="button" id="stepfwd" title="Jump forward by one batch">»</button>
-  <button type="button" id="fastfwd" title="Jump forward by 5× batch">»»</button>
-  <label>speed
+  <div class="ctl">
+    <span>Schritt</span>
+    <div class="transport">
+      <button type="button" id="fastback" title="5× Batch zurück">««</button>
+      <button type="button" id="stepback" title="ein Batch zurück">«</button>
+      <button type="button" id="play" class="primary" title="Play">▶</button>
+      <button type="button" id="stop" class="danger" title="Stop" disabled>■</button>
+      <button type="button" id="stepfwd" title="ein Batch vor">»</button>
+      <button type="button" id="fastfwd" title="5× Batch vor">»»</button>
+    </div>
+  </div>
+  <div class="ctl">
+    <span>Tempo</span>
     <select id="speed">
       <option value="0.25">0.25×</option>
       <option value="0.5">0.5×</option>
@@ -274,46 +304,102 @@ button {{ padding: 0.3rem 0.7rem; }}
       <option value="2">2×</option>
       <option value="4">4×</option>
     </select>
-  </label>
-  <input type="range" id="slider" min="0" max="0" value="0" step="1">
-  <span id="tlabel">0 / 0</span>
-  <label><input type="checkbox" id="all"> show all points</label>
-  <label><input type="checkbox" id="clusterof"> colour observers by cluster_of</label>
-  <label id="cutoff-label" style="display:none"><input type="checkbox" id="cutoff"> show cutoff</label>
-  <label id="warmup-label" style="display:none"><input type="checkbox" id="showwarmup"> show warmup</label>
-  <button type="button" id="resetview">Reset view</button>
+  </div>
+  <div class="ctl">
+    <span>Zeit <span id="tlabel">0 / 0</span></span>
+    <input type="range" id="slider" min="0" max="0" value="0" step="1">
+  </div>
+  <div class="ctl">
+    <span>Alle Punkte</span>
+    <div class="radios">
+      <label><input type="radio" name="all" value="on"> an</label>
+      <label><input type="radio" name="all" value="off" checked> aus</label>
+    </div>
+  </div>
+  <div class="ctl">
+    <span>Observer</span>
+    <div class="radios">
+      <label><input type="radio" name="observer" value="hist" checked> historisch</label>
+      <label><input type="radio" name="observer" value="snapshot"> snapshot</label>
+    </div>
+  </div>
+  <div class="ctl" id="cutoff-label" style="display:none">
+    <span>Cutoff</span>
+    <div class="radios">
+      <label><input type="radio" name="cutoff" value="on"> an</label>
+      <label><input type="radio" name="cutoff" value="off" checked> aus</label>
+    </div>
+  </div>
+  <label class="check" id="warmup-label" style="display:none"><input type="checkbox" id="showwarmup"> Warmup</label>
+  <div class="ctl">
+    <span>Ansicht</span>
+    <button type="button" id="resetview">Zurücksetzen</button>
+  </div>
 </div>
-<p class="hint">Predicted: small dots = stream points; large filled = active observers; large hollow = idle. Colour defaults to hard_label; <em>colour observers by cluster_of</em> switches observer colour (a cross marks where cluster_of ≠ hard_label). <em>show cutoff</em> draws the final cutoff radius (two feature axes only); a clicked observer keeps a darker, thicker ellipse even when that box is off. Hover observers for a tooltip; click for the sidebar. « / » step by batch size (model update); «« / »» jump 5× that. Drag to pan, wheel to zoom, Shift+drag to brush-zoom. Escape clears selection / brush. With reverse warmup, uncheck <em>show warmup</em> (default) to scrub only the forward eval pass.</p>
-<div class="legend" id="obscounts"></div>
-<div id="tooltip"></div>
+<details class="view-params">
+  <summary><span class="k">Einstellungen:</span><span id="axes"></span></summary>
+  <div class="row">
+    <label>Fenster<input id="winsize" type="number" min="1" step="1"></label>
+    <label>Schritt<input id="stepsize" type="number" min="1" step="1"></label>
+  </div>
+</details>
+<div class="hint">
+  <p>Predicted: kleine Punkte sind der Strom, große gefüllte Kreise aktive Observer, große hohle Kreise idle.</p>
+  <p>Historisch färbt Observer nach hard_label. Snapshot färbt nach cluster_of und setzt ein Kreuz, wenn beide auseinanderfallen.</p>
+  <p>Cutoff zeichnet den Radius, nur bei zwei Feature-Achsen. Der gehoverte Observer behält eine dickere Ellipse.</p>
+  <p>Hover öffnet das Detail, ein Klick daneben oder Escape schließt es. « und » gehen einen Batch, «« und »» fünf. Ziehen verschiebt, das Rad zoomt, Shift und Ziehen rahmt den Zoom.</p>
+</div>
+<div id="pointdetail">
+  <h2>Punkt</h2>
+  <dl id="detail-body"></dl>
+  <p class="missing" id="detail-missing" style="display:none"></p>
+</div>
 <script type="application/json" id="data">{json}</script>
 <script>
 (function () {{
   const D = JSON.parse(document.getElementById("data").textContent);
   const n = D.n;
   const warmupN = D.warmup_n || 0;
-  const win = D.window > 0 ? D.window : n;
-  const step = Math.max(1, D.step || 1);
-  const fastStep = Math.max(step, D.fast_step || step * 5);
+  let win = D.window > 0 ? D.window : n;
+  let step = Math.max(1, D.step || 1);
+  function fastStep() {{ return Math.max(step, step * 5); }}
+  const winInput = document.getElementById("winsize");
+  const stepInput = document.getElementById("stepsize");
+  winInput.max = String(Math.max(1, n));
+  winInput.value = String(Math.min(win, Math.max(1, n)));
+  stepInput.value = String(step);
+  function readViewParams() {{
+    const maxWin = Math.max(1, n);
+    let nextWin = Math.round(Number(winInput.value));
+    if (!Number.isFinite(nextWin)) nextWin = win;
+    win = Math.max(1, Math.min(maxWin, nextWin));
+    winInput.value = String(win);
+    let nextStep = Math.round(Number(stepInput.value));
+    if (!Number.isFinite(nextStep)) nextStep = step;
+    step = Math.max(1, nextStep);
+    stepInput.value = String(step);
+    syncJumpTitles();
+  }}
   const gt = document.getElementById("gt");
   const pred = document.getElementById("pred");
   const slider = document.getElementById("slider");
   const playBtn = document.getElementById("play");
+  const stopBtn = document.getElementById("stop");
   const stepBack = document.getElementById("stepback");
   const stepFwd = document.getElementById("stepfwd");
   const fastBack = document.getElementById("fastback");
   const fastFwd = document.getElementById("fastfwd");
   const speedSel = document.getElementById("speed");
   const tlabel = document.getElementById("tlabel");
-  const allBox = document.getElementById("all");
-  const clusterOfBox = document.getElementById("clusterof");
-  const cutoffBox = document.getElementById("cutoff");
   const cutoffLabel = document.getElementById("cutoff-label");
+  function radioIs(name, value) {{
+    const picked = document.querySelector('input[name="' + name + '"]:checked');
+    return !!(picked && picked.value === value);
+  }}
   const showWarmupBox = document.getElementById("showwarmup");
   const warmupLabel = document.getElementById("warmup-label");
   const resetBtn = document.getElementById("resetview");
-  const tooltip = document.getElementById("tooltip");
-  const detailEmpty = document.getElementById("detail-empty");
+  const detailEl = document.getElementById("pointdetail");
   const detailBody = document.getElementById("detail-body");
   const detailMissing = document.getElementById("detail-missing");
   if (warmupN > 0) warmupLabel.style.display = "";
@@ -329,18 +415,21 @@ button {{ padding: 0.3rem 0.7rem; }}
   }}
   syncSliderRange();
   slider.value = String(tMax());
-  stepBack.title = "Jump back by one batch (" + step + ")";
-  stepFwd.title = "Jump forward by one batch (" + step + ")";
-  fastBack.title = "Jump back by 5× batch (" + fastStep + ")";
-  fastFwd.title = "Jump forward by 5× batch (" + fastStep + ")";
+  function syncJumpTitles() {{
+    stepBack.title = "ein Schritt zurück (" + step + ")";
+    stepFwd.title = "ein Schritt vor (" + step + ")";
+    fastBack.title = "fünf Schritte zurück (" + fastStep() + ")";
+    fastFwd.title = "fünf Schritte vor (" + fastStep() + ")";
+  }}
+  syncJumpTitles();
 
   const yAxis = D.y_is_time ? "time (index)" : ("feature " + D.y_idx);
   const axesEl = document.getElementById("axes");
   function setAxesMeta(zoomed) {{
     axesEl.textContent =
       "x: feature " + D.x_idx + " · y: " + yAxis +
-      " · step: " + step + " · fast: " + fastStep +
-      (D.window > 0 ? " · default window: last " + D.window + " points" : "") +
+      " · step: " + step + " · fast: " + fastStep() +
+      " · window: last " + win + " points" +
       (warmupN > 0 ? (showWarmup() ? " · warmup shown" : " · warmup hidden") : "") +
       (zoomed ? " · zoomed" : "");
   }}
@@ -515,46 +604,29 @@ button {{ padding: 0.3rem 0.7rem; }}
     return best;
   }}
 
-  function obsFieldsHtml(o) {{
-    return "<strong>observer " + o.observer_index + "</strong>" +
-      "active: " + (o.active ? "yes" : "no") + "<br>" +
-      "hard_label: " + fmtLabel(o.hard_label) + "<br>" +
-      "cluster_of: " + fmtLabel(o.cluster_of) + "<br>" +
-      "cutoff: " + fmtNum(o.final_cutoff, 4) + "<br>" +
-      "compl r: " + fmtNum(o.complementarity_ratio, 4) + "<br>" +
-      "compl w: " + fmtNum(o.complementarity_weight, 4) + "<br>" +
-      "obs: " + fmtNum(o.observations, 4) + "<br>" +
-      "obs/age: " + fmtNum(o.normalized_observations, 4) + "<br>" +
-      "Lω: " + fmtHist(o.cluster_observations, 3) + "<br>" +
-      "Lω̂: " + fmtHist(o.normalized_cluster_observations, 3);
-  }}
-
-  function showTooltip(html, clientX, clientY) {{
-    tooltip.innerHTML = html;
-    tooltip.style.display = "block";
-    const pad = 12;
+  function placeDetail(clientX, clientY) {{
+    detailEl.style.display = "block";
+    const pad = 14;
     let left = clientX + pad, top = clientY + pad;
-    const tw = tooltip.offsetWidth || 180, th = tooltip.offsetHeight || 80;
-    if (left + tw > window.innerWidth - 8) left = clientX - tw - pad;
-    if (top + th > window.innerHeight - 8) top = clientY - th - pad;
-    tooltip.style.left = left + "px";
-    tooltip.style.top = top + "px";
+    const tw = detailEl.offsetWidth || 220, th = detailEl.offsetHeight || 160;
+    if (left + tw > window.innerWidth - 8) left = Math.max(8, clientX - tw - pad);
+    if (top + th > window.innerHeight - 8) top = Math.max(8, clientY - th - pad);
+    detailEl.style.left = left + "px";
+    detailEl.style.top = top + "px";
   }}
 
-  function hideTooltip() {{
-    tooltip.style.display = "none";
+  function hideDetail() {{
+    selectedIndex = null;
+    detailEl.style.display = "none";
   }}
 
   let selectedIndex = null;
 
   function renderDetail(t) {{
     if (selectedIndex == null) {{
-      detailEmpty.style.display = "";
-      detailBody.style.display = "none";
-      detailMissing.style.display = "none";
+      detailEl.style.display = "none";
       return;
     }}
-    detailEmpty.style.display = "none";
     const o = findObsByIndex(t, selectedIndex);
     if (!o) {{
       detailBody.style.display = "none";
@@ -583,10 +655,10 @@ button {{ padding: 0.3rem 0.7rem; }}
     const ctx = canvas.getContext("2d");
     const w = canvas.width, h = canvas.height;
     ctx.clearRect(0, 0, w, h);
-    ctx.fillStyle = "#fafafa";
+    ctx.fillStyle = "#12181f";
     ctx.fillRect(0, 0, w, h);
     const lo = tMin();
-    const showAll = allBox.checked;
+    const showAll = radioIs("all", "on");
     const start = showAll ? lo : Math.max(lo, t + 1 - win);
     const r = Math.max(2.2, Math.min(4.5, 220 / Math.sqrt(Math.max(1, t - start + 1))));
     const rp = r * 0.45;
@@ -595,8 +667,8 @@ button {{ padding: 0.3rem 0.7rem; }}
       const lab = labels[i];
       marker(ctx, p.px, p.py, withObs ? rp : r, shapeFor(lab), colorFor(lab));
     }}
-    const byCluster = withObs && clusterOfBox.checked;
-    const showCutoff = withObs && !D.y_is_time && cutoffBox.checked;
+    const byCluster = withObs && radioIs("observer", "snapshot");
+    const showCutoff = withObs && !D.y_is_time && radioIs("cutoff", "on");
     let obsR = Math.max(6, r * 1.8);
     if (withObs && ok > 0 && t >= lo) {{
       const xScale = (w - 16) / (view.xmax - view.xmin);
@@ -675,7 +747,7 @@ button {{ padding: 0.3rem 0.7rem; }}
     let totA = 0, totI = 0;
     const base = t * ok;
     for (let j = 0; j < ok; j++) {{
-      const lab = clusterOfBox.checked
+      const lab = radioIs("observer", "snapshot")
         ? (D.obs_cluster[base + j] == null ? -1 : D.obs_cluster[base + j])
         : D.obs_label[base + j];
       const active = D.obs_active[base + j];
@@ -738,7 +810,7 @@ button {{ padding: 0.3rem 0.7rem; }}
     }}
     if (t >= tMax()) {{
       playing = false;
-      playBtn.textContent = "Play";
+      syncTransport();
       lastTs = 0;
       acc = 0;
       return;
@@ -746,24 +818,30 @@ button {{ padding: 0.3rem 0.7rem; }}
     raf = requestAnimationFrame(tick);
   }}
 
+  function syncTransport() {{
+    playBtn.disabled = playing;
+    stopBtn.disabled = !playing;
+  }}
+
   function stopPlay() {{
     if (!playing) return;
     playing = false;
-    playBtn.textContent = "Play";
+    syncTransport();
     cancelAnimationFrame(raf);
     lastTs = 0;
     acc = 0;
   }}
 
   playBtn.addEventListener("click", function () {{
-    if (playing) {{ stopPlay(); return; }}
+    if (playing) return;
     if (t >= tMax()) t = tMin();
     playing = true;
-    playBtn.textContent = "Pause";
+    syncTransport();
     lastTs = 0;
     acc = 0;
     raf = requestAnimationFrame(tick);
   }});
+  stopBtn.addEventListener("click", stopPlay);
   function jumpBy(delta) {{
     stopPlay();
     if (n === 0) return;
@@ -772,16 +850,18 @@ button {{ padding: 0.3rem 0.7rem; }}
   }}
   stepBack.addEventListener("click", function () {{ jumpBy(-step); }});
   stepFwd.addEventListener("click", function () {{ jumpBy(step); }});
-  fastBack.addEventListener("click", function () {{ jumpBy(-fastStep); }});
-  fastFwd.addEventListener("click", function () {{ jumpBy(fastStep); }});
+  fastBack.addEventListener("click", function () {{ jumpBy(-fastStep()); }});
+  fastFwd.addEventListener("click", function () {{ jumpBy(fastStep()); }});
+  winInput.addEventListener("change", function () {{ readViewParams(); render(); }});
+  stepInput.addEventListener("change", function () {{ readViewParams(); render(); }});
   slider.addEventListener("input", function () {{
     stopPlay();
     t = Number(slider.value);
     render();
   }});
-  allBox.addEventListener("change", render);
-  clusterOfBox.addEventListener("change", render);
-  cutoffBox.addEventListener("change", render);
+  document.querySelectorAll('input[name="all"], input[name="observer"], input[name="cutoff"]').forEach(function (input) {{
+    input.addEventListener("change", render);
+  }});
   showWarmupBox.addEventListener("change", function () {{
     stopPlay();
     syncSliderRange();
@@ -879,10 +959,12 @@ button {{ padding: 0.3rem 0.7rem; }}
     if (canvas !== pred) return;
     const hit = hitTestObserver(pred, ev.clientX, ev.clientY, t, lastObsR + 2);
     if (hit) {{
-      showTooltip(obsFieldsHtml(hit), ev.clientX, ev.clientY);
+      const same = selectedIndex === hit.observer_index && detailEl.style.display === "block";
+      selectedIndex = hit.observer_index;
+      renderDetail(t);
+      if (!same) placeDetail(ev.clientX, ev.clientY);
       pred.style.cursor = "pointer";
     }} else {{
-      hideTooltip();
       pred.style.cursor = "crosshair";
     }}
   }}
@@ -903,8 +985,14 @@ button {{ padding: 0.3rem 0.7rem; }}
     if (mode === "pan" && moved) return;
     if (canvas === pred) {{
       const hit = hitTestObserver(pred, ev.clientX, ev.clientY, t, lastObsR + 2);
-      selectedIndex = hit ? hit.observer_index : null;
-      render();
+      if (hit) {{
+        selectedIndex = hit.observer_index;
+        render();
+        placeDetail(ev.clientX, ev.clientY);
+      }} else {{
+        hideDetail();
+        render();
+      }}
     }}
   }}
 
@@ -931,8 +1019,12 @@ button {{ padding: 0.3rem 0.7rem; }}
     }});
     canvas.addEventListener("wheel", function (ev) {{ onWheel(ev, canvas); }}, {{ passive: false }});
   }});
-  pred.addEventListener("pointerleave", function () {{
-    if (!dragMode) hideTooltip();
+  document.addEventListener("pointerdown", function (ev) {{
+    if (detailEl.style.display === "none") return;
+    if (detailEl.contains(ev.target)) return;
+    if (ev.target === pred) return;
+    hideDetail();
+    render();
   }});
 
   resetBtn.addEventListener("click", function () {{
@@ -950,7 +1042,7 @@ button {{ padding: 0.3rem 0.7rem; }}
         return;
       }}
       if (selectedIndex != null) {{
-        selectedIndex = null;
+        hideDetail();
         render();
       }}
     }}

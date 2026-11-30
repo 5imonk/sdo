@@ -79,7 +79,7 @@ pub fn search_occupied(dir: &Path) -> bool {
 
 pub fn eval_paths(dir: &Path) -> Vec<PathBuf> {
     let mut out = Vec::new();
-    for name in ["summary.csv", "summary.md", "index.html"] {
+    for name in ["summary.csv", "summary.md", "index.html", "kpi.csv"] {
         let path = dir.join(name);
         if path.exists() {
             out.push(path);

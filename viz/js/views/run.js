@@ -1,11 +1,11 @@
 import { el } from "../charts.js";
 import { askSlotAction } from "../dialog.js";
+import { mountLogDock, unmountLogDock } from "../logdock.js";
 import {
   ADVANCED,
   CORE,
   DEFAULTS,
-  FIXED_FIELDS,
-  PRESET_NOV8,
+  TRIAL_FIELDS,
   cloneParams,
   commandsFor,
   formatCommand,
@@ -22,6 +22,7 @@ export function unmount() {
   pollTimer = 0;
   if (persistForm) persistForm(false, { flush: true });
   persistForm = null;
+  unmountLogDock();
 }
 
 export async function mount(root) {
@@ -39,6 +40,7 @@ export async function mount(root) {
   let restoring = false;
   let scatterClass = null;
   let scatterTouched = false;
+  let savedScatter = null;
   const state = {
     params: cloneParams(DEFAULTS),
     selected: new Set(),
@@ -91,83 +93,152 @@ export async function mount(root) {
   }
   persistForm = persist;
 
+  const startBtn = el("button", {
+    type: "button",
+    className: "primary icon-btn",
+    title: "Start",
+    text: "▶",
+  });
+  const stopBtn = el("button", {
+    type: "button",
+    className: "danger icon-btn",
+    title: "Stop",
+    text: "■",
+    disabled: "disabled",
+  });
   root.appendChild(
     el("div", { className: "view-header" }, [
       el("h2", { text: "Ausführen" }),
-      el("div", { className: "meta", text: catalog.data_dir }),
+      el("div", { className: "header-actions" }, [startBtn, stopBtn]),
     ])
   );
 
-  const status = el("div", { className: "msg info", text: "Kein Lauf aktiv." });
-  root.appendChild(status);
-
-  const actions = el("div", { className: "row-actions" });
-  const presetBtn = el("button", { type: "button", text: "Stand 8. Nov." });
-  const allBtn = el("button", { type: "button", text: "Alle Datensätze" });
-  const noneBtn = el("button", { type: "button", text: "Keine" });
-  const startBtn = el("button", { type: "button", className: "primary", text: "Start" });
-  const stopBtn = el("button", { type: "button", className: "danger", text: "Stop", disabled: "disabled" });
-  actions.append(presetBtn, allBtn, noneBtn, startBtn, stopBtn);
-  root.appendChild(actions);
-
-  const datasetPanel = el("div", { className: "panel" }, [el("h3", { text: "Datensätze" })]);
-  const grid = el("div", { className: "check-grid" });
+  const datasetPanel = el("div", { className: "panel" }, [
+    el("div", { className: "panel-head" }, [
+      el("h3", { text: "Datensätze" }),
+      el("div", { className: "meta", text: catalog.data_dir }),
+    ]),
+  ]);
+  const columns = el("div", { className: "dataset-columns" });
   const boxes = [];
+  const groups = new Map();
   for (const target of catalog.targets) {
-    const input = el("input", { type: "checkbox", value: target.id });
-    input.addEventListener("change", () => {
-      if (input.checked) state.selected.add(target.id);
-      else state.selected.delete(target.id);
+    const top = target.id.split("/")[0] || "sonst";
+    if (!groups.has(top)) groups.set(top, []);
+    groups.get(top).push(target);
+  }
+  const groupOrder = ["real", "synthetic", "example"];
+  const ordered = [
+    ...groupOrder.filter((name) => groups.has(name)),
+    ...[...groups.keys()].filter((name) => !groupOrder.includes(name)),
+  ];
+  const groupAll = [];
+  for (const name of ordered) {
+    const members = groups.get(name);
+    const all = el("input", { type: "checkbox" });
+    const list = el("div", { className: "check-col" });
+    const memberBoxes = [];
+    for (const target of members) {
+      const input = el("input", { type: "checkbox", value: target.id });
+      input.addEventListener("change", () => {
+        if (input.checked) state.selected.add(target.id);
+        else state.selected.delete(target.id);
+        syncGroupAll();
+        if (state.selected.size === 1) loadDatasetSlot([...state.selected][0]);
+        applyScatterDefault(false);
+        refreshPreview();
+        persist(false);
+      });
+      const box = { target, input, group: name };
+      boxes.push(box);
+      memberBoxes.push(box);
+      const short = target.label.startsWith(`${name}/`) ? target.label.slice(name.length + 1) : target.label;
+      list.appendChild(
+        el("label", {}, [input, short, el("span", { className: "n", text: ` (${target.n_files})` })])
+      );
+    }
+    all.addEventListener("change", () => {
+      for (const box of memberBoxes) {
+        box.input.checked = all.checked;
+        if (all.checked) state.selected.add(box.target.id);
+        else state.selected.delete(box.target.id);
+      }
+      all.indeterminate = false;
       if (state.selected.size === 1) loadDatasetSlot([...state.selected][0]);
       applyScatterDefault(false);
       refreshPreview();
       persist(false);
     });
-    boxes.push({ target, input });
-    grid.appendChild(
-      el("label", {}, [
-        input,
-        `${target.label}`,
-        el("span", { className: "n", text: ` (${target.n_files})` }),
+    groupAll.push({ name, all, memberBoxes });
+    columns.appendChild(
+      el("div", { className: "dataset-col" }, [
+        el("h4", { text: name }),
+        el("label", { className: "col-all" }, [all, "Alle"]),
+        list,
       ])
     );
   }
-  datasetPanel.appendChild(grid);
+  datasetPanel.appendChild(columns);
   root.appendChild(datasetPanel);
 
-  const searchBar = el("div", { className: "controls" });
-  const searchMode = el("select", { id: "f-search" });
-  for (const [value, label] of [
-    ["off", "aus"],
-    ["random", "random"],
-    ["tpe", "tpe"],
-  ]) {
-    searchMode.appendChild(el("option", { value, text: label }));
+  function syncGroupAll() {
+    for (const group of groupAll) {
+      const n = group.memberBoxes.filter((box) => state.selected.has(box.target.id)).length;
+      group.all.checked = n > 0 && n === group.memberBoxes.length;
+      group.all.indeterminate = n > 0 && n < group.memberBoxes.length;
+    }
   }
-  searchMode.value = state.params.search;
+
+  const searchBar = el("details", { className: "panel stack", open: "" }, [
+    el("summary", { text: "Suche" }),
+  ]);
+  const searchMode = radioValue(
+    "search-mode",
+    [
+      ["off", "aus"],
+      ["random", "random"],
+      ["tpe", "tpe"],
+    ],
+    state.params.search,
+    () => {
+      syncSearch({ swap: true });
+      refreshPreview();
+      persist(true);
+    }
+  );
   const nTrials = el("input", { type: "text", id: "f-trials", value: state.params.n_trials });
   const searchSeed = el("input", { type: "text", id: "f-search-seed", value: state.params.search_seed });
-  const metric = el("select", { id: "f-metric" });
-  for (const name of ["ari", "nmi", "purity"]) {
-    metric.appendChild(el("option", { value: name, text: name }));
-  }
-  metric.value = state.params.metric;
+  const metric = radioValue(
+    "metric",
+    [
+      ["ari", "ari"],
+      ["nmi", "nmi"],
+      ["purity", "purity"],
+    ],
+    state.params.metric,
+    () => {
+      syncSearch();
+      refreshPreview();
+      persist(true);
+    }
+  );
   const trialsWrap = el("div", { className: "control" }, [
     el("label", { text: "trials", for: "f-trials" }),
     nTrials,
   ]);
   const seedWrap = el("div", { className: "control" }, [
     el("label", { text: "search seed", for: "f-search-seed" }),
-    searchSeed,
+    seedField(searchSeed, () => {
+      syncSearch();
+      refreshPreview();
+      persist(true);
+    }),
   ]);
-  const metricWrap = el("div", { className: "control" }, [
-    el("label", { text: "metric", for: "f-metric" }),
-    metric,
-  ]);
+  const metricWrap = el("div", { className: "control" }, [el("label", { text: "metric" }), metric.wrap]);
   searchBar.append(
-    el("div", { className: "control" }, [el("label", { text: "Suche", for: "f-search" }), searchMode]),
     trialsWrap,
     seedWrap,
+    el("div", { className: "control" }, [el("label", { text: "Modus" }), searchMode.wrap]),
     metricWrap
   );
   root.appendChild(searchBar);
@@ -190,12 +261,7 @@ export async function mount(root) {
     const logWrap = el("label", { className: "inline" }, [log, "log"]);
     const row = el("div", { className: "spec-row" }, [
       el("div", { className: "name", text: field.label }),
-      includeWrap,
-      mode,
-      value,
-      lo,
-      hi,
-      logWrap,
+      el("div", { className: "spec-controls" }, [includeWrap, mode, value, lo, hi, logWrap]),
     ]);
 
     function read() {
@@ -246,21 +312,17 @@ export async function mount(root) {
     return row;
   }
 
-  const corePanel = el("div", { className: "panel" }, [
-    el("h3", { text: "Kern" }),
+  const corePanel = el("details", { className: "panel", open: "" }, [
+    el("summary", { text: "Kern" }),
     el("div", { className: "spec-list" }, CORE.map(makeSpecRow)),
   ]);
   root.appendChild(corePanel);
 
-  const advanced = el("details", { className: "advanced" }, [
-    el("summary", { text: "Erweitert" }),
-    el("div", { className: "spec-list" }, ADVANCED.map(makeSpecRow)),
+  const trialPanel = el("details", { className: "panel stack", open: "" }, [
+    el("summary", { text: "Trial" }),
   ]);
-  root.appendChild(advanced);
-
-  const form = el("div", { className: "controls" });
   const inputs = {};
-  for (const [key, label] of FIXED_FIELDS) {
+  for (const [key, label] of TRIAL_FIELDS) {
     const input = el("input", { type: "text", value: state.params[key], id: `f-${key}` });
     input.addEventListener("input", () => {
       state.params[key] = input.value.trim();
@@ -268,21 +330,140 @@ export async function mount(root) {
       persist(true);
     });
     inputs[key] = input;
-    form.appendChild(el("div", { className: "control" }, [el("label", { text: label, for: `f-${key}` }), input]));
+    const field = key === "seed" ? seedField(input, () => {
+      state.params.seed = input.value.trim();
+      refreshPreview();
+      persist(true);
+    }) : input;
+    trialPanel.appendChild(el("div", { className: "control" }, [el("label", { text: label, for: `f-${key}` }), field]));
   }
-  const batch = el("select", { id: "f-batch" });
-  for (const mode of ["parallel", "incremental"]) {
-    batch.appendChild(el("option", { value: mode, text: mode }));
-  }
-  batch.value = state.params.batch_mode;
-  batch.addEventListener("change", () => {
-    state.params.batch_mode = batch.value;
+  const scatterMode = radioValue(
+    "scatter",
+    [
+      ["on", "an"],
+      ["off", "aus"],
+    ],
+    state.params.no_viz ? "off" : "on",
+    (value) => {
+      scatterTouched = true;
+      state.params.no_viz = value === "off";
+      state.params.viz = value === "on" && selectionScatterClass() === "multi";
+      syncRepeatHint();
+      refreshPreview();
+      persist(true);
+    }
+  );
+  trialPanel.appendChild(el("div", { className: "control" }, [el("label", { text: "Scatter" }), scatterMode.wrap]));
+  const repeatHint = el("p", { className: "field-hint" });
+  repeatHint.hidden = true;
+  trialPanel.appendChild(repeatHint);
+
+  const batchMode = radioValue(
+    "batch",
+    [
+      ["incremental", "inkrementell"],
+      ["parallel", "parallel"],
+    ],
+    state.params.batch_mode,
+    (value) => {
+      state.params.batch_mode = value;
+      refreshPreview();
+      persist(true);
+    }
+  );
+  const samplingMode = radioValue(
+    "sampling",
+    [
+      ["weighted", "an"],
+      ["off", "aus"],
+    ],
+    state.params.weighted_sampling === false ? "off" : "weighted",
+    (value) => {
+      state.params.weighted_sampling = value === "weighted";
+      refreshPreview();
+      persist(true);
+    }
+  );
+  const repairMode = radioValue(
+    "repair",
+    [
+      ["full", "full"],
+      ["candidate", "candidate"],
+      ["frozen", "frozen"],
+    ],
+    state.params.sample_repair || "full",
+    (value) => {
+      state.params.sample_repair = value;
+      refreshPreview();
+      persist(true);
+    }
+  );
+  const observeMode = radioValue(
+    "observe",
+    [
+      ["on", "an"],
+      ["off", "aus"],
+    ],
+    state.params.weighted_observe ? "on" : "off",
+    (value) => {
+      state.params.weighted_observe = value === "on";
+      refreshPreview();
+      persist(true);
+    }
+  );
+  const chunk = el("input", { type: "text", id: "f-chunk", value: state.params.chunk_size });
+  chunk.addEventListener("input", () => {
+    state.params.chunk_size = chunk.value.trim();
     refreshPreview();
     persist(true);
   });
-  inputs.batch_mode = batch;
-  form.appendChild(el("div", { className: "control" }, [el("label", { text: "batch", for: "f-batch" }), batch]));
-  root.appendChild(form);
+  inputs.chunk_size = chunk;
+  const warmup = radioValue(
+    "warmup",
+    [
+      ["on", "an"],
+      ["off", "aus"],
+    ],
+    state.params.reverse_warmup ? "on" : "off",
+    (value) => {
+      state.params.reverse_warmup = value === "on";
+      refreshPreview();
+      persist(true);
+    }
+  );
+  const ratioAgg = radioValue(
+    "ratio-agg",
+    [
+      ["geometric-mean", "geometric-mean"],
+      ["mean", "mean"],
+      ["median", "median"],
+      ["min", "min"],
+      ["max", "max"],
+    ],
+    state.params.ratio_agg || "geometric-mean",
+    (value) => {
+      state.params.ratio_agg = value;
+      refreshPreview();
+      persist(true);
+    }
+  );
+  const advanced = el("details", { className: "panel", open: "" }, [
+    el("summary", { text: "Erweitert" }),
+    el("div", { className: "spec-list" }, ADVANCED.map(makeSpecRow)),
+  ]);
+  const fixed = el("details", { className: "panel stack", open: "" }, [
+    el("summary", { text: "Fest" }),
+    el("div", { className: "control" }, [el("label", { text: "chunk", for: "f-chunk" }), chunk]),
+    el("div", { className: "control" }, [el("label", { text: "batch" }), batchMode.wrap]),
+    el("div", { className: "control" }, [el("label", { text: "sampling" }), samplingMode.wrap]),
+    el("div", { className: "control" }, [el("label", { text: "observe" }), observeMode.wrap]),
+    el("div", { className: "control" }, [el("label", { text: "sample-repair" }), repairMode.wrap]),
+    el("div", { className: "control" }, [el("label", { text: "ratio-agg" }), ratioAgg.wrap]),
+    el("div", { className: "control" }, [el("label", { text: "Reverse-Warmup" }), warmup.wrap]),
+  ]);
+  root.appendChild(advanced);
+  root.appendChild(fixed);
+  root.appendChild(trialPanel);
 
   function defaultRange(field) {
     const spec = state.params.specs[field.key];
@@ -334,6 +515,34 @@ export async function mount(root) {
     trialsWrap.hidden = !searching;
     seedWrap.hidden = !searching;
     metricWrap.hidden = !searching;
+    if (searching) {
+      if (prev === "off") {
+        savedScatter = {
+          no_viz: state.params.no_viz,
+          viz: state.params.viz,
+          touched: scatterTouched,
+        };
+      }
+      state.params.no_viz = true;
+      state.params.viz = false;
+      scatterMode.value = "off";
+      scatterMode.setDisabled(true);
+    } else {
+      scatterMode.setDisabled(false);
+      if (prev !== "off" && savedScatter) {
+        if (savedScatter.touched) {
+          state.params.no_viz = savedScatter.no_viz;
+          state.params.viz = savedScatter.viz;
+          scatterMode.value = savedScatter.no_viz ? "off" : "on";
+          scatterTouched = true;
+        } else {
+          scatterTouched = false;
+          applyScatterDefault(true);
+        }
+        savedScatter = null;
+      }
+    }
+    syncRepeatHint();
     if (!restoring && prev === "off" && searching) {
       for (const field of CORE) defaultRange(field);
       for (const field of ADVANCED) {
@@ -342,12 +551,7 @@ export async function mount(root) {
     }
     for (const widget of Object.values(specWidgets)) widget.sync();
   }
-  searchMode.addEventListener("change", () => {
-    syncSearch({ swap: true });
-    refreshPreview();
-    persist(true);
-  });
-  for (const node of [nTrials, searchSeed, metric]) {
+  for (const node of [nTrials, searchSeed]) {
     node.addEventListener("input", () => {
       syncSearch();
       refreshPreview();
@@ -360,37 +564,9 @@ export async function mount(root) {
     });
   }
 
-  const flagBox = el("div", { className: "panel flags" });
-  const flagInputs = {};
-  for (const [key, label] of [
-    ["no_weighted_sampling", "Sampling aus"],
-    ["weighted_observe", "Observe gewichtet"],
-    ["no_importance_weighted", "beides aus"],
-    ["reverse_warmup", "Reverse-Warmup"],
-    ["no_viz", "kein Scatter"],
-  ]) {
-    const input = el("input", { type: "checkbox" });
-    input.checked = state.params[key];
-    input.addEventListener("change", () => {
-      state.params[key] = input.checked;
-      if (key === "no_viz") {
-        scatterTouched = true;
-        state.params.viz = !input.checked && selectionScatterClass() === "multi";
-      }
-      refreshPreview();
-      persist(true);
-    });
-    flagInputs[key] = input;
-    flagBox.appendChild(el("label", {}, [input, label]));
-  }
-  root.appendChild(flagBox);
-
-  root.appendChild(el("h3", { text: "Kommando" }));
   const preview = el("pre", { className: "terminal" });
-  root.appendChild(preview);
-  root.appendChild(el("h3", { text: "Protokoll" }));
-  const log = el("pre", { className: "terminal", text: "" });
-  root.appendChild(log);
+  root.appendChild(el("div", { className: "panel" }, [el("h3", { text: "Kommando" }), preview]));
+  const logDock = mountLogDock(root);
 
   function selectedTargets() {
     return catalog.targets.filter((t) => state.selected.has(t.id));
@@ -422,17 +598,17 @@ export async function mount(root) {
       widget.include.checked = spec.include;
       widget.log.checked = spec.log;
     }
-    for (const [key] of FIXED_FIELDS) inputs[key].value = next[key];
-    inputs.batch_mode.value = next.batch_mode;
-    for (const key of Object.keys(flagInputs)) flagInputs[key].checked = next[key];
+    for (const [key] of TRIAL_FIELDS) inputs[key].value = next[key];
+    inputs.chunk_size.value = next.chunk_size;
+    batchMode.value = next.batch_mode;
+    samplingMode.value = samplingChoice(next);
+    observeMode.value = next.weighted_observe ? "on" : "off";
+    warmup.value = next.reverse_warmup ? "on" : "off";
+    repairMode.value = next.sample_repair || "full";
+    ratioAgg.value = next.ratio_agg || "geometric-mean";
+    scatterMode.value = next.no_viz ? "off" : "on";
     syncSearch();
     refreshPreview();
-  }
-
-  function applyParams(next) {
-    restoring = true;
-    applyStored(cloneParams(next));
-    restoring = false;
   }
 
   function selectionScatterClass() {
@@ -444,6 +620,15 @@ export async function mount(root) {
   function applyScatterDefault(force) {
     const next = selectionScatterClass();
     if (next == null) return;
+    if (state.params.search !== "off") {
+      scatterClass = next;
+      state.params.no_viz = true;
+      state.params.viz = false;
+      scatterMode.value = "off";
+      scatterMode.setDisabled(true);
+      syncRepeatHint();
+      return;
+    }
     if (scatterClass !== next) scatterTouched = false;
     if (!force && scatterTouched) {
       scatterClass = next;
@@ -453,7 +638,16 @@ export async function mount(root) {
     const wantNoViz = next === "multi";
     state.params.no_viz = wantNoViz;
     state.params.viz = false;
-    if (flagInputs.no_viz) flagInputs.no_viz.checked = wantNoViz;
+    scatterMode.value = wantNoViz ? "off" : "on";
+    syncRepeatHint();
+  }
+
+  function syncRepeatHint() {
+    const scatter = state.params.search === "off" && !state.params.no_viz;
+    repeatHint.hidden = !scatter;
+    repeatHint.textContent = scatter
+      ? "Zusätzlich ein Visualisierungslauf mit zufälligem Seed."
+      : "";
   }
 
   function reportIdForTarget(target) {
@@ -464,23 +658,16 @@ export async function mount(root) {
   function setSelection(ids) {
     state.selected = new Set(ids);
     for (const box of boxes) box.input.checked = state.selected.has(box.target.id);
+    syncGroupAll();
     applyScatterDefault(false);
     refreshPreview();
     persist(false);
   }
 
-  presetBtn.addEventListener("click", () => {
-    applyParams(PRESET_NOV8);
-    setSelection(catalog.targets.map((t) => t.id));
-  });
-  allBtn.addEventListener("click", () => setSelection(catalog.targets.map((t) => t.id)));
-  noneBtn.addEventListener("click", () => setSelection([]));
-
   function setBusy(running) {
     state.running = running;
     startBtn.disabled = running;
     stopBtn.disabled = !running;
-    presetBtn.disabled = running;
   }
 
   async function refreshStatus() {
@@ -489,23 +676,18 @@ export async function mount(root) {
     const body = await res.json();
     setBusy(body.running);
     if (!body.running && !body.commands.length) {
-      status.className = "msg info";
-      status.textContent = "Kein Lauf aktiv.";
+      logDock.setStatus("Kein Lauf aktiv.", "info");
     } else if (body.running) {
-      status.className = "msg info";
-      status.textContent = `Läuft: Ziel ${body.target_index + 1} von ${body.n_targets}.`;
+      logDock.setStatus(`Läuft: Ziel ${body.target_index + 1} von ${body.n_targets}.`, "info");
     } else if (body.stopped) {
-      status.className = "msg warn";
-      status.textContent = "Lauf abgebrochen.";
+      logDock.setStatus("Lauf abgebrochen.", "warn");
     } else if (body.exit_code === 0) {
-      status.className = "msg info";
-      status.textContent = "Lauf fertig (Exit 0). Siehe Berichte.";
+      logDock.setStatus("Lauf fertig (Exit 0). Siehe Berichte.", "info");
     } else {
-      status.className = "msg warn";
-      status.textContent = `Lauf beendet (Exit ${body.exit_code}).`;
+      logDock.setStatus(`Lauf beendet (Exit ${body.exit_code}).`, "warn");
     }
-    log.textContent = body.log || "";
-    log.scrollTop = log.scrollHeight;
+    logDock.noteRunning(body.running);
+    logDock.setLog(body.log || "");
     if (body.running && body.commands.length) {
       preview.textContent = body.commands.join("\n");
     }
@@ -514,8 +696,7 @@ export async function mount(root) {
   startBtn.addEventListener("click", async () => {
     const targets = [...state.selected];
     if (targets.length === 0) {
-      status.className = "msg warn";
-      status.textContent = "Mindestens einen Datensatz wählen.";
+      logDock.setStatus("Mindestens einen Datensatz wählen.", "warn");
       return;
     }
     persist("all", { flush: true });
@@ -562,8 +743,7 @@ export async function mount(root) {
     });
     const body = await res.json().catch(() => ({}));
     if (!res.ok) {
-      status.className = "msg warn";
-      status.textContent = body.error || `Start fehlgeschlagen (HTTP ${res.status}).`;
+      logDock.setStatus(body.error || `Start fehlgeschlagen (HTTP ${res.status}).`, "warn");
       return;
     }
     if (body.commands) preview.textContent = body.commands.join("\n");
@@ -593,6 +773,47 @@ export async function mount(root) {
   }, 1000);
 }
 
+function samplingChoice(params) {
+  return params.weighted_sampling === false ? "off" : "weighted";
+}
+
+function radioValue(name, options, current, onChange) {
+  const inputs = [];
+  const wrap = el("div", { className: "radio-row", role: "radiogroup" });
+  const api = {
+    wrap,
+    get value() {
+      return inputs.find((input) => input.checked)?.value ?? current;
+    },
+    set value(next) {
+      for (const input of inputs) input.checked = input.value === next;
+    },
+    setDisabled(disabled) {
+      for (const input of inputs) input.disabled = disabled;
+    },
+  };
+  for (const [value, label] of options) {
+    const input = el("input", { type: "radio", name, value });
+    input.checked = value === current;
+    input.addEventListener("change", () => {
+      if (input.checked) onChange(value);
+    });
+    inputs.push(input);
+    wrap.appendChild(el("label", { className: "radio" }, [input, label]));
+  }
+  return api;
+}
+
+function seedField(input, onRoll) {
+  const btn = el("button", { type: "button", className: "dice", title: "Zufälligen Seed", text: "⚄" });
+  btn.addEventListener("click", () => {
+    input.value = String(Math.floor(Math.random() * 2147483647));
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+    onRoll();
+  });
+  return el("div", { className: "seed-field" }, [input, btn]);
+}
+
 const TEXT_KEYS = [
   "k",
   "x",
@@ -605,17 +826,18 @@ const TEXT_KEYS = [
   "max_weight",
   "e",
   "seed",
+  "n_repeats",
   "window",
   "score_offset",
   "chunk_size",
   "n_trials",
   "search_seed",
+  "initial_points",
 ];
 
 const BOOL_KEYS = [
-  "no_weighted_sampling",
+  "weighted_sampling",
   "weighted_observe",
-  "no_importance_weighted",
   "reverse_warmup",
   "no_viz",
 ];
@@ -700,6 +922,21 @@ function sanitizeParams(raw) {
     if (typeof raw[key] === "boolean") base[key] = raw[key];
   }
   if (raw.search === "off" || raw.search === "random" || raw.search === "tpe") base.search = raw.search;
+  if (raw.no_importance_weighted === true || raw.no_weighted_sampling === true) {
+    base.weighted_sampling = false;
+  }
+  if (raw.sample_repair === "full" || raw.sample_repair === "candidate" || raw.sample_repair === "frozen") {
+    base.sample_repair = raw.sample_repair;
+  }
+  if (
+    raw.ratio_agg === "geometric-mean" ||
+    raw.ratio_agg === "mean" ||
+    raw.ratio_agg === "median" ||
+    raw.ratio_agg === "min" ||
+    raw.ratio_agg === "max"
+  ) {
+    base.ratio_agg = raw.ratio_agg;
+  }
   if (raw.batch_mode === "parallel" || raw.batch_mode === "incremental") base.batch_mode = raw.batch_mode;
   if (raw.metric === "ari" || raw.metric === "nmi" || raw.metric === "purity") base.metric = raw.metric;
   if (raw.specs && typeof raw.specs === "object") {

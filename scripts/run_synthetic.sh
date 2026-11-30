@@ -15,8 +15,11 @@ fi
 
 cd "$ROOT"
 extra=()
-if [[ -n "${NO_IMPORTANCE_WEIGHTED:-}" || -n "${NO_IPW:-}" ]]; then
-  extra+=(--no-importance-weighted)
+if [[ "${WEIGHTED_SAMPLING:-1}" == "0" || "${WEIGHTED_SAMPLING:-}" == "false" ]]; then
+  extra+=(--weighted-sampling false)
+fi
+if [[ "${WEIGHTED_OBSERVE:-0}" == "1" || "${WEIGHTED_OBSERVE:-}" == "true" ]]; then
+  extra+=(--weighted-observe true)
 fi
 shopt -s nullglob
 

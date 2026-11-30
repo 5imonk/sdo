@@ -87,12 +87,12 @@ This can take a while (eight families × ~20 ARFFs).
 ./scripts/run_example_real.sh --k 80 --t 200
 ```
 
-Set `NO_IMPORTANCE_WEIGHTED=1` or `NO_IPW=1` to pass `--no-importance-weighted` (both weighted sampling and observe off). For observe-only, pass `--weighted-observe` on the CLI. Flags after the script still override.
+`WEIGHTED_SAMPLING=0` passes `--weighted-sampling false`. `WEIGHTED_OBSERVE=1` passes `--weighted-observe true`. Flags after the script still override.
 
 ```bash
-NO_IMPORTANCE_WEIGHTED=1 ./scripts/run_example_real.sh
-./scripts/run_example_real.sh --no-importance-weighted --k 80
-./scripts/run_example_real.sh --weighted-observe --k 80
+WEIGHTED_SAMPLING=0 ./scripts/run_example_real.sh
+./scripts/run_example_real.sh --weighted-sampling false --k 80
+./scripts/run_example_real.sh --weighted-observe true --k 80
 ```
 
 ## Oberfläche
@@ -181,9 +181,10 @@ Defaults match a first clustering pass, not a paper grid search.
 | `--overwrite` | off | Replace the active search slot (search mode) |
 | `--archive` | off | Move the search slot under `out/archive/…` before writing |
 | `--trial-out <id>` | next `eN` | Write eval under `trials/trial-<id>/` (`12` or `e3`); sets `.active-trial` |
-| `--no-weighted-sampling` | off | Disable complementarity-weighted sampling (default on); alias `--no-ipw-sampling` |
-| `--weighted-observe` | off | Enable complementarity-weighted observe hits (default off); alias `--ipw-observe` |
-| `--no-importance-weighted` | off | Shorthand: both off (`w=1`); alias `--no-ipw`. Overrides the two flags above |
+| `--weighted-sampling` | `true` | Complementarity weight `w(p)` on sample keys (`true` or `false`) |
+| `--weighted-observe` | `false` | Complementarity weight `w(o)` on observe hits (`true` or `false`) |
+| `--sample-repair` | `full` | Mid-batch `w(p)` repair: `full`, `candidate`, or `frozen` |
+| `--initial-points` | unset | ARFF; the first `k` rows are the initial observers (random counts). A `time` or `timestamp` column sets `t0`, otherwise `t0 = 0`. Coordinates use the eval file's unit-box |
 | `--reverse-warmup` | off | Same model: learn the stream reversed first, then forward. ARI/NMI/purity, SVGs, and `predictions.csv` use **forward only**. Scatter embeds both passes; **show warmup** is off by default |
 
 Example: exact incremental learn + predictions dump:
@@ -216,7 +217,7 @@ Then open `out/example/concept_drift/index.html` or `concept_drift_scatter.html`
 
 `--search grid`, `--search random`, or `--search tpe` over `--file` (one ARFF) or `--glob` (a folder/family). No SVGs and no `--write-predictions`. Ranking uses `--metric ari|nmi|purity` (default `ari`); with `--glob` that is the **mean** across files (`std` and `n_files` in the CSV).
 
-Without `--search`, `--k` / `--x` / `--t` / `--chi` / `--zeta` / `--rho` / `--target-sampling-rate` / `--neutral-ratio` / `--max-weight` / `--e` must be a single value. Lists or ranges require `--search`. `--ratio-agg`, `--no-weighted-sampling` / `--weighted-observe`, and `--no-importance-weighted` are global meta switches (not searched). `--score-offset` (default `0`) drops that many leading points from ARI / NMI / purity for a normal run and for search; the model still sees them. `--window` stays a separate last-N column. Prefer **relative** `--chi` in `(0, 1]` when searching so χ scales with `k`.
+Without `--search`, `--k` / `--x` / `--t` / `--chi` / `--zeta` / `--rho` / `--target-sampling-rate` / `--neutral-ratio` / `--max-weight` / `--e` must be a single value. Lists or ranges require `--search`. `--ratio-agg`, `--weighted-sampling`, `--weighted-observe`, `--sample-repair`, and `--initial-points` are global meta switches (not searched). `--score-offset` (default `0`) drops that many leading points from ARI / NMI / purity for a normal run and for search; the model still sees them. `--window` stays a separate last-N column. Prefer **relative** `--chi` in `(0, 1]` when searching so χ scales with `k`.
 
 | Spec | Example | Grid | Random | TPE |
 |------|---------|------|--------|-----|
