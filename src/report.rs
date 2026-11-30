@@ -27,22 +27,67 @@ pub struct FileResult {
     pub scatter_html: Option<PathBuf>,
 }
 
+/// Median and the min/max of the same series (seed-level scores).
+#[derive(Clone, Copy)]
+pub struct ScoreSpan {
+    pub median: f64,
+    pub min: f64,
+    pub max: f64,
+}
+
+/// One dataset row in `summary.csv`: plots plus the per-file score span.
+pub struct SummaryFile {
+    pub result: FileResult,
+    pub ari: ScoreSpan,
+    pub nmi: ScoreSpan,
+    pub purity: ScoreSpan,
+}
+
+/// Trial KPI across seeds. `elapsed_s` is the mean file time across seeds, not a sum.
+/// The scatter run is excluded.
+pub struct TrialKpi {
+    pub n_repeats: usize,
+    pub viz_seed: Option<u64>,
+    pub ari: ScoreSpan,
+    pub nmi: ScoreSpan,
+    pub purity: ScoreSpan,
+    /// Mean of the per-seed mean file times. Scatter is excluded.
+    pub elapsed_s: f64,
+    pub elapsed_min: f64,
+    pub elapsed_max: f64,
+}
+
 pub struct SearchTrialRow {
     pub trial: usize,
     pub hparams: HParams,
     pub n_files: usize,
+    /// Mean and sample std of the per-file medians (across files).
     pub mean_ari: f64,
     pub std_ari: f64,
     pub mean_nmi: f64,
     pub std_nmi: f64,
     pub mean_purity: f64,
     pub std_purity: f64,
+    /// Median / min / max across seeds of each seed's mean-across-files score.
+    pub median_ari: f64,
+    pub min_ari: f64,
+    pub max_ari: f64,
+    pub median_nmi: f64,
+    pub min_nmi: f64,
+    pub max_nmi: f64,
+    pub median_purity: f64,
+    pub min_purity: f64,
+    pub max_purity: f64,
     pub mean_n_unassigned: f64,
+    /// Mean of the per-seed mean file times.
     pub elapsed_s: f64,
+    pub elapsed_min: f64,
+    pub elapsed_max: f64,
 }
 
 pub struct SearchDetailRow {
     pub trial: usize,
+    pub seed: u64,
     pub hparams: HParams,
     pub eval: PointEval,
 }
@@ -58,11 +103,17 @@ pub struct SearchMeta {
     /// Leading points excluded from ARI / NMI / purity.
     pub score_offset: usize,
     /// Model RNG seed (`--seed`), not the search sampler seed.
+    /// KPI repeats use `seed`, `seed+1`, … (`n_repeats` times).
     pub seed: u64,
+    pub n_repeats: usize,
     pub batch_mode: String,
     pub chunk_size: usize,
     pub weighted_sampling: bool,
     pub weighted_observe: bool,
+    /// `--sample-repair` (`full` matches the library default).
+    pub sample_repair: String,
+    /// `--initial-points` path when set.
+    pub initial_points: Option<String>,
     /// `--ratio-agg` value (`geometric-mean` matches the library default).
     pub ratio_agg: String,
     pub reverse_warmup: bool,
@@ -202,7 +253,8 @@ pub fn write_predictions(path: &Path, y_true: &[i64], y_pred: &[i64], scores: &[
 
 pub fn write_summaries(
     out_dir: &Path,
-    results: &[FileResult],
+    results: &[SummaryFile],
+    kpi: &TrialKpi,
     window: usize,
     score_offset: usize,
     hp: &HParams,
@@ -210,15 +262,21 @@ pub fn write_summaries(
     chunk_size: usize,
     weighted_sampling: bool,
     weighted_observe: bool,
+    sample_repair: &str,
     ratio_agg: &str,
     reverse_warmup: bool,
 ) -> Result<()> {
     let mut csv = String::from(
-        "file,n_rows,n_features,n_eval,n_noise_true,n_unassigned,n_true_clusters,n_pred_clusters,ari,nmi,purity,window_ari,window_nmi,window_purity,k,x,t,chi,zeta,rho,target_sampling_rate,neutral_ratio,max_weight,batch_mode,chunk_size,e,weighted_sampling,weighted_observe,ratio_agg,reverse_warmup,elapsed_s\n",
+        "file,n_rows,n_features,n_eval,n_noise_true,n_unassigned,n_true_clusters,n_pred_clusters,ari,nmi,purity,ari_min,ari_max,nmi_min,nmi_max,purity_min,purity_max,window_ari,window_nmi,window_purity,k,x,t,chi,zeta,rho,target_sampling_rate,neutral_ratio,max_weight,batch_mode,chunk_size,e,weighted_sampling,weighted_observe,sample_repair,ratio_agg,reverse_warmup,elapsed_s\n",
     );
+    let viz_seed_label = match kpi.viz_seed {
+        Some(seed) => seed.to_string(),
+        None => "none".to_string(),
+    };
     let mut md = String::from("# SDOstream-clust evaluation\n\n");
     md.push_str(&format!(
-        "Window size: `{window}` · score-offset: `{score_offset}` · batch-mode: `{}` · chunk-size: `{chunk_size}` · e: `{}` · weighted_sampling: `{weighted_sampling}` · weighted_observe: `{weighted_observe}` · ratio_agg: `{ratio_agg}` · reverse_warmup: `{reverse_warmup}`\n\n",
+        "Window size: `{window}` · score-offset: `{score_offset}` · n-repeats: `{}` · viz-seed: `{viz_seed_label}` · batch-mode: `{}` · chunk-size: `{chunk_size}` · e: `{}` · weighted_sampling: `{weighted_sampling}` · weighted_observe: `{weighted_observe}` · sample_repair: `{sample_repair}` · ratio_agg: `{ratio_agg}` · reverse_warmup: `{reverse_warmup}`\n\n",
+        kpi.n_repeats,
         batch_mode,
         hp.e
     ));
@@ -241,18 +299,22 @@ h2 { margin-top: 2rem; }
 "#,
     );
     html.push_str(&format!(
-        "<p>Window size: <code>{window}</code> · score-offset: <code>{score_offset}</code> · batch-mode: <code>{}</code> · chunk-size: <code>{chunk_size}</code> · e: <code>{}</code> · weighted_sampling: <code>{weighted_sampling}</code> · weighted_observe: <code>{weighted_observe}</code> · ratio_agg: <code>{}</code> · reverse_warmup: <code>{reverse_warmup}</code></p>",
+        "<p>Window size: <code>{window}</code> · score-offset: <code>{score_offset}</code> · n-repeats: <code>{}</code> · viz-seed: <code>{}</code> · batch-mode: <code>{}</code> · chunk-size: <code>{chunk_size}</code> · e: <code>{}</code> · weighted_sampling: <code>{weighted_sampling}</code> · weighted_observe: <code>{weighted_observe}</code> · sample_repair: <code>{}</code> · ratio_agg: <code>{}</code> · reverse_warmup: <code>{reverse_warmup}</code></p>",
+        kpi.n_repeats,
+        escape(&viz_seed_label),
         escape(batch_mode),
         hp.e,
+        escape(sample_repair),
         escape(ratio_agg)
     ));
     html.push_str(&format!("<p><code>{}</code></p>", escape(&hp.to_string())));
     html.push_str("<table><thead><tr><th>file</th><th>n</th><th>ARI</th><th>NMI</th><th>purity</th><th>window ARI</th></tr></thead><tbody>");
 
-    for r in results {
+    for row in results {
+        let r = &row.result;
         let ev = &r.eval;
         csv.push_str(&format!(
-            "{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{:.4}\n",
+            "{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{:.4}\n",
             ev.rel_path,
             ev.n_rows,
             ev.n_features,
@@ -261,9 +323,15 @@ h2 { margin-top: 2rem; }
             ev.n_unassigned,
             ev.scores.n_true_clusters,
             ev.scores.n_pred_clusters,
-            fmt_score(ev.scores.ari),
-            fmt_score(ev.scores.nmi),
-            fmt_score(ev.scores.purity),
+            fmt_score(row.ari.median),
+            fmt_score(row.nmi.median),
+            fmt_score(row.purity.median),
+            fmt_score(row.ari.min),
+            fmt_score(row.ari.max),
+            fmt_score(row.nmi.min),
+            fmt_score(row.nmi.max),
+            fmt_score(row.purity.min),
+            fmt_score(row.purity.max),
             fmt_opt(ev.window, |s| s.ari),
             fmt_opt(ev.window, |s| s.nmi),
             fmt_opt(ev.window, |s| s.purity),
@@ -273,6 +341,7 @@ h2 { margin-top: 2rem; }
             hp.e,
             weighted_sampling,
             weighted_observe,
+            sample_repair,
             ratio_agg,
             reverse_warmup,
             ev.elapsed_s,
@@ -281,24 +350,25 @@ h2 { margin-top: 2rem; }
             "| {} | {} | {} | {} | {} | {} |\n",
             ev.rel_path,
             ev.n_rows,
-            fmt_score(ev.scores.ari),
-            fmt_score(ev.scores.nmi),
-            fmt_score(ev.scores.purity),
+            fmt_span_text(row.ari),
+            fmt_span_text(row.nmi),
+            fmt_span_text(row.purity),
             fmt_opt(ev.window, |s| s.ari),
         ));
         html.push_str(&format!(
             "<tr><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td></tr>",
             escape(&ev.rel_path),
             ev.n_rows,
-            fmt_score(ev.scores.ari),
-            fmt_score(ev.scores.nmi),
-            fmt_score(ev.scores.purity),
+            fmt_span_html(row.ari),
+            fmt_span_html(row.nmi),
+            fmt_span_html(row.purity),
             fmt_opt(ev.window, |s| s.ari),
         ));
     }
     html.push_str("</tbody></table>");
 
-    for r in results {
+    for row in results {
+        let r = &row.result;
         let e = &r.eval;
         html.push_str(&format!(
             "<h2>{}</h2><p>eval points (non-noise): {}, true clusters: {}, pred clusters: {}, unassigned: {}</p>",
@@ -326,10 +396,55 @@ h2 { margin-top: 2rem; }
     }
     html.push_str("</body></html>");
 
+    let viz_seed_csv = match kpi.viz_seed {
+        Some(seed) => seed.to_string(),
+        None => String::new(),
+    };
+    let kpi_csv = format!(
+        "n_repeats,viz_seed,median_ari,min_ari,max_ari,median_nmi,min_nmi,max_nmi,median_purity,min_purity,max_purity,elapsed_s,elapsed_min,elapsed_max\n{},{},{},{},{},{},{},{},{},{},{},{:.4},{:.4},{:.4}\n",
+        kpi.n_repeats,
+        viz_seed_csv,
+        fmt_score(kpi.ari.median),
+        fmt_score(kpi.ari.min),
+        fmt_score(kpi.ari.max),
+        fmt_score(kpi.nmi.median),
+        fmt_score(kpi.nmi.min),
+        fmt_score(kpi.nmi.max),
+        fmt_score(kpi.purity.median),
+        fmt_score(kpi.purity.min),
+        fmt_score(kpi.purity.max),
+        kpi.elapsed_s,
+        kpi.elapsed_min,
+        kpi.elapsed_max,
+    );
+
     fs::write(out_dir.join("summary.csv"), csv)?;
+    fs::write(out_dir.join("kpi.csv"), kpi_csv)?;
     fs::write(out_dir.join("summary.md"), md)?;
     fs::write(out_dir.join("index.html"), html)?;
     Ok(())
+}
+
+fn fmt_span_text(span: ScoreSpan) -> String {
+    let med = fmt_score(span.median);
+    if fmt_score(span.min) == med && fmt_score(span.max) == med {
+        med
+    } else {
+        format!("{med} ({}–{})", fmt_score(span.min), fmt_score(span.max))
+    }
+}
+
+fn fmt_span_html(span: ScoreSpan) -> String {
+    let med = fmt_score(span.median);
+    if fmt_score(span.min) == med && fmt_score(span.max) == med {
+        med
+    } else {
+        format!(
+            "{med}<br><small>{}–{}</small>",
+            fmt_score(span.min),
+            fmt_score(span.max)
+        )
+    }
 }
 
 fn hparam_csv(h: &HParams) -> String {
@@ -364,15 +479,19 @@ fn trial_run_command(meta: &SearchMeta, hp: &HParams) -> String {
         }
         (None, None) => {}
     }
-    if !meta.weighted_sampling && !meta.weighted_observe {
-        cmd.push_str(" --no-importance-weighted");
-    } else {
-        if !meta.weighted_sampling {
-            cmd.push_str(" --no-weighted-sampling");
-        }
-        if meta.weighted_observe {
-            cmd.push_str(" --weighted-observe");
-        }
+    if !meta.weighted_sampling {
+        cmd.push_str(" --weighted-sampling false");
+    }
+    if meta.weighted_observe {
+        cmd.push_str(" --weighted-observe true");
+    }
+    if meta.sample_repair != "full" {
+        cmd.push_str(" --sample-repair ");
+        cmd.push_str(&meta.sample_repair);
+    }
+    if let Some(path) = &meta.initial_points {
+        cmd.push_str(" --initial-points ");
+        cmd.push_str(path);
     }
     if meta.batch_mode != "parallel" {
         cmd.push_str(" --batch-mode ");
@@ -389,6 +508,9 @@ fn trial_run_command(meta: &SearchMeta, hp: &HParams) -> String {
     }
     if meta.seed != 0 {
         cmd.push_str(&format!(" --seed {}", meta.seed));
+    }
+    if meta.n_repeats != 1 {
+        cmd.push_str(&format!(" --n-repeats {}", meta.n_repeats));
     }
     if hp.e != 3 {
         cmd.push_str(&format!(" --e {}", hp.e));
@@ -422,11 +544,11 @@ pub fn write_search_reports(
     meta: &SearchMeta,
 ) -> Result<()> {
     let mut csv = String::from(
-        "trial,k,x,t,chi,zeta,rho,target_sampling_rate,neutral_ratio,max_weight,e,n_files,mean_ari,std_ari,mean_nmi,std_nmi,mean_purity,std_purity,mean_n_unassigned,elapsed_s\n",
+        "trial,k,x,t,chi,zeta,rho,target_sampling_rate,neutral_ratio,max_weight,e,n_files,mean_ari,std_ari,mean_nmi,std_nmi,mean_purity,std_purity,median_ari,min_ari,max_ari,median_nmi,min_nmi,max_nmi,median_purity,min_purity,max_purity,mean_n_unassigned,elapsed_s,elapsed_min,elapsed_max\n",
     );
     let mut md = String::from("# SDOstream-clust hyperparameter search\n\n");
     md.push_str(&format!(
-        "Mode: `{}` · metric: `{}` · trials: `{}` · search-seed: `{}` · log-scale: `{}` · window: `{}` · score-offset: `{}` · seed: `{}` · batch-mode: `{}` · chunk-size: `{}` · weighted_sampling: `{}` · weighted_observe: `{}` · ratio_agg: `{}` · reverse_warmup: `{}`\n\n",
+        "Mode: `{}` · metric: `{}` · trials: `{}` · search-seed: `{}` · log-scale: `{}` · window: `{}` · score-offset: `{}` · seed: `{}` · n-repeats: `{}` · batch-mode: `{}` · chunk-size: `{}` · weighted_sampling: `{}` · weighted_observe: `{}` · sample_repair: `{}` · ratio_agg: `{}` · reverse_warmup: `{}`\n\n",
         meta.mode.as_str(),
         meta.metric.as_str(),
         meta.n_trials,
@@ -435,14 +557,16 @@ pub fn write_search_reports(
         meta.window,
         meta.score_offset,
         meta.seed,
+        meta.n_repeats,
         meta.batch_mode,
         meta.chunk_size,
         meta.weighted_sampling,
         meta.weighted_observe,
+        meta.sample_repair,
         meta.ratio_agg,
         meta.reverse_warmup,
     ));
-    md.push_str("| trial | k | x | t | chi | zeta | rho | rate | neutral | max_w | e | mean ARI | mean NMI | mean purity |\n");
+    md.push_str("| trial | k | x | t | chi | zeta | rho | rate | neutral | max_w | e | median ARI | median NMI | median purity |\n");
     md.push_str("|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|\n");
 
     let mut html = String::from(
@@ -453,12 +577,13 @@ body { font-family: sans-serif; margin: 1.5rem; color: #222; }
 table { border-collapse: collapse; margin: 1rem 0; }
 th, td { border: 1px solid #ccc; padding: 0.35rem 0.6rem; }
 th { background: #f4f4f4; }
+small { color: #666; }
 </style></head><body>
 <h1>SDOstream-clust hyperparameter search</h1>
 "#,
     );
     html.push_str(&format!(
-        "<p>Mode: <code>{}</code> · metric: <code>{}</code> · trials: <code>{}</code> · search-seed: <code>{}</code> · log-scale: <code>{}</code> · window: <code>{}</code> · score-offset: <code>{}</code> · seed: <code>{}</code> · batch-mode: <code>{}</code> · chunk-size: <code>{}</code> · weighted_sampling: <code>{}</code> · weighted_observe: <code>{}</code> · ratio_agg: <code>{}</code> · reverse_warmup: <code>{}</code></p>",
+        "<p>Mode: <code>{}</code> · metric: <code>{}</code> · trials: <code>{}</code> · search-seed: <code>{}</code> · log-scale: <code>{}</code> · window: <code>{}</code> · score-offset: <code>{}</code> · seed: <code>{}</code> · n-repeats: <code>{}</code> · batch-mode: <code>{}</code> · chunk-size: <code>{}</code> · weighted_sampling: <code>{}</code> · weighted_observe: <code>{}</code> · sample_repair: <code>{}</code> · ratio_agg: <code>{}</code> · reverse_warmup: <code>{}</code></p>",
         meta.mode.as_str(),
         meta.metric.as_str(),
         meta.n_trials,
@@ -467,19 +592,21 @@ th { background: #f4f4f4; }
         meta.window,
         meta.score_offset,
         meta.seed,
+        meta.n_repeats,
         escape(&meta.batch_mode),
         meta.chunk_size,
         meta.weighted_sampling,
         meta.weighted_observe,
+        escape(&meta.sample_repair),
         escape(&meta.ratio_agg),
         meta.reverse_warmup,
     ));
     html.push_str("<p><a href=\"search.csv\">search.csv</a> · <a href=\"search_detail.csv\">search_detail.csv</a></p>");
-    html.push_str("<table><thead><tr><th>trial</th><th>k</th><th>x</th><th>t</th><th>chi</th><th>zeta</th><th>rho</th><th>rate</th><th>neutral</th><th>max_w</th><th>e</th><th>mean ARI</th><th>mean NMI</th><th>mean purity</th></tr></thead><tbody>");
+    html.push_str("<table><thead><tr><th>trial</th><th>k</th><th>x</th><th>t</th><th>chi</th><th>zeta</th><th>rho</th><th>rate</th><th>neutral</th><th>max_w</th><th>e</th><th>median ARI</th><th>median NMI</th><th>median purity</th></tr></thead><tbody>");
 
     for t in trials {
         csv.push_str(&format!(
-            "{},{},{},{},{},{},{},{},{},{},{},{}\n",
+            "{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{}\n",
             t.trial,
             hparam_csv(&t.hparams),
             t.hparams.e,
@@ -490,8 +617,19 @@ th { background: #f4f4f4; }
             fmt_score(t.std_nmi),
             fmt_score(t.mean_purity),
             fmt_score(t.std_purity),
+            fmt_score(t.median_ari),
+            fmt_score(t.min_ari),
+            fmt_score(t.max_ari),
+            fmt_score(t.median_nmi),
+            fmt_score(t.min_nmi),
+            fmt_score(t.max_nmi),
+            fmt_score(t.median_purity),
+            fmt_score(t.min_purity),
+            fmt_score(t.max_purity),
             fmt_score(t.mean_n_unassigned),
             format!("{:.4}", t.elapsed_s),
+            format!("{:.4}", t.elapsed_min),
+            format!("{:.4}", t.elapsed_max),
         ));
         md.push_str(&format!(
             "| {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} |\n",
@@ -506,9 +644,21 @@ th { background: #f4f4f4; }
             t.hparams.neutral_ratio,
             t.hparams.max_weight,
             t.hparams.e,
-            fmt_score(t.mean_ari),
-            fmt_score(t.mean_nmi),
-            fmt_score(t.mean_purity),
+            fmt_span_text(ScoreSpan {
+                median: t.median_ari,
+                min: t.min_ari,
+                max: t.max_ari,
+            }),
+            fmt_span_text(ScoreSpan {
+                median: t.median_nmi,
+                min: t.min_nmi,
+                max: t.max_nmi,
+            }),
+            fmt_span_text(ScoreSpan {
+                median: t.median_purity,
+                min: t.min_purity,
+                max: t.max_purity,
+            }),
         ));
         html.push_str(&format!(
             "<tr><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td></tr>",
@@ -523,9 +673,21 @@ th { background: #f4f4f4; }
             t.hparams.neutral_ratio,
             t.hparams.max_weight,
             t.hparams.e,
-            fmt_score(t.mean_ari),
-            fmt_score(t.mean_nmi),
-            fmt_score(t.mean_purity),
+            fmt_span_html(ScoreSpan {
+                median: t.median_ari,
+                min: t.min_ari,
+                max: t.max_ari,
+            }),
+            fmt_span_html(ScoreSpan {
+                median: t.median_nmi,
+                min: t.min_nmi,
+                max: t.max_nmi,
+            }),
+            fmt_span_html(ScoreSpan {
+                median: t.median_purity,
+                min: t.min_purity,
+                max: t.max_purity,
+            }),
         ));
     }
     html.push_str("</tbody></table>");
@@ -552,13 +714,14 @@ th { background: #f4f4f4; }
     html.push_str("</pre></details></body></html>");
 
     let mut detail = String::from(
-        "trial,k,x,t,chi,zeta,rho,target_sampling_rate,neutral_ratio,max_weight,e,file,n_rows,n_features,n_eval,n_noise_true,n_unassigned,n_true_clusters,n_pred_clusters,ari,nmi,purity,window_ari,window_nmi,window_purity,elapsed_s\n",
+        "trial,seed,k,x,t,chi,zeta,rho,target_sampling_rate,neutral_ratio,max_weight,e,file,n_rows,n_features,n_eval,n_noise_true,n_unassigned,n_true_clusters,n_pred_clusters,ari,nmi,purity,window_ari,window_nmi,window_purity,elapsed_s\n",
     );
     for d in details {
         let e = &d.eval;
         detail.push_str(&format!(
-            "{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{}\n",
+            "{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{}\n",
             d.trial,
+            d.seed,
             hparam_csv(&d.hparams),
             d.hparams.e,
             e.rel_path,

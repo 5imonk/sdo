@@ -12,13 +12,16 @@ export const DEFAULTS = {
   max_weight: "2",
   e: "3",
   seed: "0",
+  n_repeats: "1",
   window: "1000",
   score_offset: "0",
   chunk_size: "16",
   batch_mode: "parallel",
-  no_weighted_sampling: false,
+  weighted_sampling: true,
   weighted_observe: false,
-  no_importance_weighted: false,
+  sample_repair: "full",
+  ratio_agg: "geometric-mean",
+  initial_points: "",
   reverse_warmup: false,
   no_viz: false,
   viz: false,
@@ -30,15 +33,6 @@ export const DEFAULTS = {
   n_trials: "20",
   search_seed: "0",
   metric: "ari",
-};
-
-/** Protocol of the 8 Nov 2026 summaries (absolute χ, not the CLI default 0.15). */
-export const PRESET_NOV8 = {
-  ...DEFAULTS,
-  k: "80",
-  t: "200",
-  chi: "15",
-  search: "off",
 };
 
 export const CORE = [
@@ -77,11 +71,11 @@ export const ADVANCED = [
 
 export const SEARCH_FIELDS = [...CORE, ...ADVANCED];
 
-export const FIXED_FIELDS = [
+export const TRIAL_FIELDS = [
   ["seed", "seed"],
+  ["n_repeats", "Wiederholungen"],
   ["window", "window"],
   ["score_offset", "offset"],
-  ["chunk_size", "chunk"],
 ];
 
 export function specsFrom(values) {
@@ -141,6 +135,8 @@ export function flagArgs(params) {
   args.push(
     "--seed",
     params.seed,
+    "--n-repeats",
+    params.n_repeats,
     "--window",
     params.window,
     "--score-offset",
@@ -150,12 +146,15 @@ export function flagArgs(params) {
     "--chunk-size",
     params.chunk_size
   );
-  if (params.no_importance_weighted) {
-    args.push("--no-importance-weighted");
-  } else {
-    if (params.no_weighted_sampling) args.push("--no-weighted-sampling");
-    if (params.weighted_observe) args.push("--weighted-observe");
+  args.push("--weighted-sampling", params.weighted_sampling ? "true" : "false");
+  args.push("--weighted-observe", params.weighted_observe ? "true" : "false");
+  if (params.sample_repair && params.sample_repair !== "full") {
+    args.push("--sample-repair", params.sample_repair);
   }
+  if (params.ratio_agg && params.ratio_agg !== "geometric-mean") {
+    args.push("--ratio-agg", params.ratio_agg);
+  }
+  if (params.initial_points) args.push("--initial-points", params.initial_points);
   if (params.reverse_warmup) args.push("--reverse-warmup");
   if (params.viz) args.push("--viz");
   else if (params.no_viz) args.push("--no-viz");

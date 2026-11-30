@@ -12,13 +12,14 @@ import json
 import math
 import os
 import re
+import secrets
 import shutil
 import signal
 import subprocess
 import threading
 from http.server import ThreadingHTTPServer, SimpleHTTPRequestHandler
 from pathlib import Path
-from urllib.parse import urlparse
+from urllib.parse import parse_qs, urlparse
 
 ROOT = Path(__file__).resolve().parents[1]
 DATA_DIR = (ROOT / ".." / "data").resolve()
@@ -36,6 +37,7 @@ INT_FIELDS = {
     "score_offset": (0, 10_000_000),
     "chunk_size": (1, 1_000_000),
     "n_trials": (1, 10_000),
+    "n_repeats": (1, 1_000),
     "search_seed": (0, 2**63 - 1),
 }
 SPEC_FIELDS = (
@@ -51,15 +53,15 @@ SPEC_FIELDS = (
     ("e", "e", True, False),
 )
 BOOL_FIELDS = (
-    "no_weighted_sampling",
+    "weighted_sampling",
     "weighted_observe",
-    "no_importance_weighted",
     "reverse_warmup",
     "no_viz",
     "viz",
     "overwrite",
     "archive",
     "activate",
+    "viz_only",
 )
 
 
@@ -149,7 +151,8 @@ def scan_targets() -> list[dict]:
 
 
 def _backtick(text: str, name: str) -> str | None:
-    match = re.search(rf"{re.escape(name)}: `([^`]*)`", text)
+    # Do not match a suffix of a longer key (e.g. `seed` inside `search-seed`).
+    match = re.search(rf"(?<![\w-]){re.escape(name)}: `([^`]*)`", text)
     return match.group(1) if match else None
 
 
@@ -234,7 +237,7 @@ def mean_summary_metrics(summary: Path) -> dict:
         float(r["elapsed_s"]) for r in rows if r.get("elapsed_s") not in (None, "")
     ]
     if elapsed_vals:
-        out["elapsed_s"] = sum(elapsed_vals)
+        out["elapsed_s"] = sum(elapsed_vals) / len(elapsed_vals)
     first = rows[0]
     for key in SPEC_VALUE_KEYS:
         if key in first and first[key] != "":
@@ -249,6 +252,41 @@ def mean_summary_metrics(summary: Path) -> dict:
     ):
         if key in first:
             out[key] = first[key]
+    return out
+
+
+def read_trial_kpi(folder: Path) -> dict:
+    path = folder / "kpi.csv"
+    if not path.is_file():
+        return {}
+    with path.open(encoding="utf-8", newline="") as handle:
+        rows = list(csv.DictReader(handle))
+    if not rows:
+        return {}
+    row = rows[0]
+    viz_only = str(row.get("n_repeats", "")).strip() == "0"
+    out: dict = {}
+    for key in (
+        "n_repeats",
+        "viz_seed",
+        "median_ari",
+        "min_ari",
+        "max_ari",
+        "median_nmi",
+        "min_nmi",
+        "max_nmi",
+        "median_purity",
+        "min_purity",
+        "max_purity",
+        "elapsed_s",
+        "elapsed_min",
+        "elapsed_max",
+    ):
+        if viz_only and key != "viz_seed":
+            continue
+        value = row.get(key)
+        if value not in (None, ""):
+            out[key] = value
     return out
 
 
@@ -267,6 +305,7 @@ def build_trial_entry(folder: Path, trial_no: str) -> dict:
         ],
     }
     entry.update(metrics)
+    entry.update(read_trial_kpi(folder))
     return entry
 
 
@@ -324,15 +363,22 @@ def apply_replay_trial(body: dict) -> dict:
     out = dict(body)
     out["search"] = "off"
     out["seed"] = str(meta.get("seed", out.get("seed", "0")))
+    # Scatter from the report view is one visualization run, not the KPI repeats.
+    # A fresh seed is drawn here so the logged command can reproduce that scatter.
+    out["n_repeats"] = "1"
+    out["viz_only"] = True
+    out["viz"] = True
+    out["no_viz"] = False
+    out["viz_seed"] = str(secrets.randbits(63))
     out["window"] = str(meta.get("window", out.get("window", "1000")))
     out["score_offset"] = str(meta.get("score_offset", out.get("score_offset", "0")))
     out["chunk_size"] = str(meta.get("chunk_size", out.get("chunk_size", "16")))
     out["batch_mode"] = meta.get("batch_mode") or out.get("batch_mode") or "parallel"
     out["ratio_agg"] = meta.get("ratio_agg") or out.get("ratio_agg") or "geometric-mean"
     out["reverse_warmup"] = meta.get("reverse_warmup") is True
-    out["no_weighted_sampling"] = not sampling
+    out["weighted_sampling"] = sampling
     out["weighted_observe"] = observe
-    out["no_importance_weighted"] = not sampling and not observe
+    out["sample_repair"] = meta.get("sample_repair") or "full"
     out["specs"] = {
         key: {
             "include": True,
@@ -371,12 +417,14 @@ def search_replay(folder: Path) -> dict | None:
     batch = _backtick(text, "batch-mode") or "parallel"
     return {
         "seed": num("seed", "0"),
+        "n_repeats": num("n-repeats", "1"),
         "window": num("window", "1000"),
         "score_offset": num("score-offset", "0"),
         "chunk_size": num("chunk-size", "16"),
         "batch_mode": batch if batch in ("parallel", "incremental") else "parallel",
         "weighted_sampling": flag("weighted_sampling", True),
         "weighted_observe": flag("weighted_observe", False),
+        "sample_repair": _backtick(text, "sample_repair") or "full",
         "ratio_agg": ratio,
         "reverse_warmup": flag("reverse_warmup", False),
     }
@@ -432,7 +480,7 @@ def eval_slot_occupied(folder: Path) -> bool:
     """Match Rust slots::eval_paths: summary/index or plot/scatter leftovers."""
     if not folder.is_dir():
         return False
-    for name in ("summary.csv", "summary.md", "index.html"):
+    for name in ("summary.csv", "summary.md", "index.html", "kpi.csv"):
         if (folder / name).is_file():
             return True
     for path in folder.iterdir():
@@ -454,13 +502,50 @@ def read_active_trial(folder: Path) -> str | None:
     return text or None
 
 
+def search_has_trial(report_id: str, trial: str) -> bool:
+    path = report_folder(report_id) / "search.csv"
+    if not path.is_file():
+        return False
+    want = str(trial).strip()
+    with path.open(encoding="utf-8", newline="") as handle:
+        for row in csv.DictReader(handle):
+            if str(row.get("trial", "")).strip() == want:
+                return True
+    return False
+
+
 def write_active_trial(report_id: str, trial: str) -> None:
     tid = parse_trial_id(trial)
     folder = report_folder(report_id)
     trial_folder = folder / "trials" / f"trial-{tid}"
-    if not (trial_folder / "summary.csv").is_file():
-        raise ValueError(f"Trial `{tid}` hat keinen summary.csv")
+    if not (trial_folder / "summary.csv").is_file() and not search_has_trial(report_id, tid):
+        raise ValueError(f"Trial `{tid}` hat weder summary.csv noch eine Zeile in search.csv")
     (folder / ".active-trial").write_text(f"{tid}\n", encoding="utf-8")
+
+
+UI_LOG_MAX = 200_000
+
+
+def ui_log_path(report_id: str) -> Path:
+    return report_folder(report_id) / ".ui-log"
+
+
+def read_ui_log(report_id: str) -> str:
+    path = ui_log_path(report_id)
+    if not path.is_file():
+        return ""
+    return path.read_text(encoding="utf-8", errors="replace")[-UI_LOG_MAX:]
+
+
+def append_ui_log(report_id: str, text: str) -> str:
+    if not isinstance(text, str) or not text:
+        raise ValueError("text fehlt")
+    chunk = text[-64_000:]
+    path = ui_log_path(report_id)
+    prev = path.read_text(encoding="utf-8", errors="replace") if path.is_file() else ""
+    merged = (prev + chunk)[-UI_LOG_MAX:]
+    path.write_text(merged, encoding="utf-8")
+    return merged
 
 
 def list_reports() -> list[dict]:
@@ -521,12 +606,8 @@ def list_reports() -> list[dict]:
                     active = parse_trial_id(active)
                 except ValueError:
                     active = None
-            if active is not None:
-                active_dir = folder / "trials" / f"trial-{active}"
-                if not (active_dir / "summary.csv").is_file():
-                    active = None
             item["active_trial"] = active
-            if active is not None:
+            if active is not None and (folder / "trials" / f"trial-{active}" / "summary.csv").is_file():
                 active_dir = folder / "trials" / f"trial-{active}"
                 item["summary"] = (active_dir / "summary.csv").relative_to(ROOT).as_posix()
                 index = active_dir / "index.html"
@@ -573,7 +654,9 @@ def parse_number(raw: object, name: str, *, integer: bool = False, bounds: tuple
         if abs(value - round(value)) > 1e-9 or not lo <= int(round(value)) <= hi:
             raise ValueError(f"{name} außerhalb {lo}…{hi}")
         return str(int(round(value)))
-    return format(value, ".12g")
+    # Keep the caller's decimal text (search.csv / UI). Re-formatting with
+    # `.12g` used to change random-search floats and break activate replay.
+    return text
 
 
 def check_float(name: str, text: str) -> None:
@@ -645,7 +728,7 @@ def validate_params(body: dict) -> dict:
     params["specs"] = parsed
     params["log_scale"] = [item["flag"] for item in parsed if item["log"]]
     for name, bounds in INT_FIELDS.items():
-        if name in ("n_trials", "search_seed"):
+        if name in ("n_trials", "search_seed", "n_repeats"):
             continue
         params[name] = parse_number(body.get(name), name, integer=True, bounds=bounds)
     batch = body.get("batch_mode")
@@ -656,6 +739,16 @@ def validate_params(body: dict) -> dict:
     if ratio not in ("geometric-mean", "max", "min", "mean", "median"):
         raise ValueError("ratio-agg ist ungültig")
     params["ratio_agg"] = ratio
+    params["n_repeats"] = parse_number(
+        body.get("n_repeats", "1"), "n-repeats", integer=True, bounds=INT_FIELDS["n_repeats"]
+    )
+    raw_viz_seed = body.get("viz_seed")
+    if raw_viz_seed not in (None, ""):
+        params["viz_seed"] = parse_number(
+            raw_viz_seed, "viz-seed", integer=True, bounds=INT_FIELDS["seed"]
+        )
+    else:
+        params["viz_seed"] = None
     params["out_dir"] = clean_out_dir(body.get("out_dir"))
     for name in BOOL_FIELDS:
         value = body.get(name, False)
@@ -697,6 +790,8 @@ def flag_args(params: dict) -> list[str]:
         [
             "--seed",
             params["seed"],
+            "--n-repeats",
+            params["n_repeats"],
             "--window",
             params["window"],
             "--score-offset",
@@ -709,13 +804,14 @@ def flag_args(params: dict) -> list[str]:
     )
     if params.get("ratio_agg", "geometric-mean") != "geometric-mean":
         args.extend(["--ratio-agg", params["ratio_agg"]])
-    if params["no_importance_weighted"]:
-        args.append("--no-importance-weighted")
-    else:
-        if params["no_weighted_sampling"]:
-            args.append("--no-weighted-sampling")
-        if params["weighted_observe"]:
-            args.append("--weighted-observe")
+    args.extend(["--weighted-sampling", "true" if params.get("weighted_sampling", True) else "false"])
+    args.extend(["--weighted-observe", "true" if params.get("weighted_observe") else "false"])
+    repair = params.get("sample_repair") or "full"
+    if repair != "full":
+        args.extend(["--sample-repair", repair])
+    initial = (params.get("initial_points") or "").strip()
+    if initial:
+        args.extend(["--initial-points", initial])
     if params["reverse_warmup"]:
         args.append("--reverse-warmup")
     if params["viz"]:
@@ -728,6 +824,10 @@ def flag_args(params: dict) -> list[str]:
         args.append("--archive")
     if params.get("activate"):
         args.append("--activate")
+    if params.get("viz_only"):
+        args.append("--viz-only")
+    if params.get("viz_seed") not in (None, ""):
+        args.extend(["--viz-seed", str(params["viz_seed"])])
     if params.get("trial_out") is not None:
         args.extend(["--trial-out", params["trial_out"]])
     return args
@@ -917,6 +1017,19 @@ class Handler(SimpleHTTPRequestHandler):
         if path == "/api/form":
             self.end_json(200, load_form_state())
             return
+        if path == "/api/ui-log":
+            query = parse_qs(urlparse(self.path).query)
+            report_id = (query.get("report_id") or [""])[0]
+            if not report_id.strip():
+                self.end_json(400, {"error": "report_id fehlt"})
+                return
+            try:
+                text = read_ui_log(report_id)
+            except ValueError as exc:
+                self.end_json(400, {"error": str(exc)})
+                return
+            self.end_json(200, {"report_id": report_id.strip(), "log": text})
+            return
         if path in ("/", "/viz"):
             self.send_response(302)
             self.send_header("Location", "/viz/")
@@ -1003,6 +1116,34 @@ class Handler(SimpleHTTPRequestHandler):
                 self.end_json(500, {"error": f"Speichern fehlgeschlagen: {exc}"})
                 return
             self.end_json(200, state)
+            return
+        if path == "/api/ui-log":
+            length = int(self.headers.get("Content-Length", "0") or "0")
+            if length > 80_000:
+                self.end_json(400, {"error": "Anfrage zu groß"})
+                return
+            try:
+                body = json.loads(self.rfile.read(length).decode("utf-8"))
+            except (UnicodeDecodeError, json.JSONDecodeError):
+                self.end_json(400, {"error": "JSON ungültig"})
+                return
+            if not isinstance(body, dict):
+                self.end_json(400, {"error": "JSON-Objekt erwartet"})
+                return
+            report_id = body.get("report_id")
+            text = body.get("text")
+            if not isinstance(report_id, str) or not report_id.strip():
+                self.end_json(400, {"error": "report_id fehlt"})
+                return
+            try:
+                merged = append_ui_log(report_id.strip(), text)
+            except ValueError as exc:
+                self.end_json(400, {"error": str(exc)})
+                return
+            except OSError as exc:
+                self.end_json(500, {"error": f"Speichern fehlgeschlagen: {exc}"})
+                return
+            self.end_json(200, {"report_id": report_id.strip(), "log": merged})
             return
         if path == "/api/active-trial":
             length = int(self.headers.get("Content-Length", "0") or "0")

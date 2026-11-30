@@ -7,27 +7,28 @@ mod slots;
 mod tpe_search;
 
 use anyhow::{bail, Context, Result};
-use clap::{Parser, ValueEnum};
+use clap::{ArgAction, Parser, ValueEnum};
+use rand::Rng;
 use rand::SeedableRng;
 use rand_chacha::ChaCha8Rng;
 use sdostream_clust::{
-    ComplementarityRatioAgg, ObserverScatterPoint, SdoStreamClust, SdoStreamClustConfig,
-    StreamBatchMode, UNASSIGNED_LABEL,
+    ComplementarityRatioAgg, InitialCounts, InitialModelSpec, InitialPoints, ObserverScatterPoint,
+    SampleRepair, SdoStreamClust, SdoStreamClustConfig, StreamBatchMode, UNASSIGNED_LABEL,
 };
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
-use arff::{load_arff, scale_features_unit_box};
+use arff::{apply_unit_box, feature_span, load_arff, load_initial_arff, scale_features_unit_box};
 use grid::{
-    expand_grid, mean_std, pick_metric, sample_random, FloatSpec, HParams, RankMetric, SearchMode,
-    SearchSpace, UsizeSpec,
+    expand_grid, mean_std, median_min_max, pick_metric, sample_random, FloatSpec, HParams,
+    RankMetric, SearchMode, SearchSpace, UsizeSpec,
 };
 use metrics::{scores_after, unique_pred_over_time, window_scores};
 use report::{
     plot_clusters_over_time, plot_label_hist, plot_scores_over_time, write_predictions,
-    write_search_reports, write_summaries, FileResult, PointEval, SearchDetailRow, SearchMeta,
-    SearchTrialRow,
+    write_search_reports, write_summaries, FileResult, PointEval, ScoreSpan, SearchDetailRow,
+    SearchMeta, SearchTrialRow, SummaryFile, TrialKpi,
 };
 use scatter::write_scatter_html;
 use slots::{
@@ -64,6 +65,32 @@ impl RatioAgg {
             Self::Mean => ComplementarityRatioAgg::Mean,
             Self::Median => ComplementarityRatioAgg::Median,
             Self::GeometricMean => ComplementarityRatioAgg::GeometricMean,
+        }
+    }
+}
+
+/// Mid-batch `w(p)` repair. Default `full` matches the library.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+enum SampleRepairArg {
+    Full,
+    Candidate,
+    Frozen,
+}
+
+impl SampleRepairArg {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Full => "full",
+            Self::Candidate => "candidate",
+            Self::Frozen => "frozen",
+        }
+    }
+
+    fn to_lib(self) -> SampleRepair {
+        match self {
+            Self::Full => SampleRepair::Full,
+            Self::Candidate => SampleRepair::Candidate,
+            Self::Frozen => SampleRepair::Frozen,
         }
     }
 }
@@ -129,6 +156,14 @@ struct Args {
     e: UsizeSpec,
     #[arg(long, default_value_t = 0)]
     seed: u64,
+    /// Repeated evaluations of the same parameters. Seeds are `seed`, `seed+1`, …
+    /// The trial KPI is the median of those runs.
+    #[arg(long, default_value_t = 1)]
+    n_repeats: usize,
+    /// Model seed for the extra scatter run. Drawn at random when omitted.
+    /// Not included in the KPI median.
+    #[arg(long)]
+    viz_seed: Option<u64>,
     #[arg(long, default_value = "0.2")]
     target_sampling_rate: FloatSpec,
     /// Density ratio `r` at which complementarity weight is neutral (`w = 1`).
@@ -177,27 +212,22 @@ struct Args {
     /// Einzellläufe (`eN`) always become active; search materializations need this flag.
     #[arg(long, default_value_t = false)]
     activate: bool,
-    /// Disable complementarity-weighted sampling (default: sampling on).
-    #[arg(
-        long = "no-weighted-sampling",
-        visible_alias = "no-ipw-sampling",
-        default_value_t = false
-    )]
-    no_weighted_sampling: bool,
-    /// Enable complementarity-weighted observe hits (default: observe off).
-    #[arg(
-        long = "weighted-observe",
-        visible_alias = "ipw-observe",
-        default_value_t = false
-    )]
+    /// One scatter run only. Skips KPI repeats; the run is not a KPI sample.
+    /// Used when a search trial is materialized from the report view.
+    #[arg(long, default_value_t = false)]
+    viz_only: bool,
+    /// Complementarity weight `w(p)` on sample keys.
+    #[arg(long, default_value_t = true, action = ArgAction::Set)]
+    weighted_sampling: bool,
+    /// Complementarity weight `w(o)` on observe hits.
+    #[arg(long, default_value_t = false, action = ArgAction::Set)]
     weighted_observe: bool,
-    /// Shorthand: disable both weighted sampling and observe (`w = 1`). Overrides the flags above.
-    #[arg(
-        long = "no-importance-weighted",
-        visible_alias = "no-ipw",
-        default_value_t = false
-    )]
-    no_importance_weighted: bool,
+    /// Mid-batch repair of `w(p)`: `full`, `candidate`, or `frozen`.
+    #[arg(long, value_enum, default_value = "full")]
+    sample_repair: SampleRepairArg,
+    /// ARFF whose first `k` rows become the initial observers. Counts stay random.
+    #[arg(long)]
+    initial_points: Option<PathBuf>,
     /// How neighbor ratios `d / cutoff_x` are reduced to complementarity `r`.
     #[arg(long, value_enum, default_value = "geometric-mean")]
     ratio_agg: RatioAgg,
@@ -209,13 +239,8 @@ struct Args {
 }
 
 impl Args {
-    /// Effective IPW switches after applying `--no-ipw`.
     fn ipw_flags(&self) -> (bool, bool) {
-        if self.no_importance_weighted {
-            (false, false)
-        } else {
-            (!self.no_weighted_sampling, self.weighted_observe)
-        }
+        (self.weighted_sampling, self.weighted_observe)
     }
 }
 
@@ -327,6 +352,38 @@ fn resolve_no_viz(args: &Args, n_files: usize) -> Result<bool> {
     Ok(n_files > 1)
 }
 
+fn initial_spec(
+    path: &Path,
+    k: usize,
+    n_features: usize,
+    col_min: &[f64],
+    col_max: &[f64],
+) -> Result<InitialModelSpec> {
+    let table = load_initial_arff(path)?;
+    if table.n_features != n_features {
+        bail!(
+            "{}: expected {n_features} features, got {}",
+            path.display(),
+            table.n_features
+        );
+    }
+    if table.n_rows < k {
+        bail!(
+            "{}: need at least {k} rows for the initial observers, got {}",
+            path.display(),
+            table.n_rows
+        );
+    }
+    let mut points = table.features[..k * n_features].to_vec();
+    apply_unit_box(&mut points, n_features, col_min, col_max);
+    let t0 = table.times.as_ref().map(|t| t[0]).unwrap_or(0.0);
+    Ok(InitialModelSpec {
+        points: InitialPoints::Given(points),
+        t0,
+        counts: InitialCounts::Random,
+    })
+}
+
 fn batch_mode(args: &Args) -> Result<Option<StreamBatchMode>> {
     match args.batch_mode.as_str() {
         "incremental" => Ok(None),
@@ -360,22 +417,24 @@ struct FileEval {
     warmup_n: usize,
 }
 
-fn eval_file(args: &Args, hp: &HParams, path: &Path) -> Result<PointEval> {
-    Ok(eval_file_with_preds(args, hp, path, false)?.eval)
+fn eval_file(args: &Args, hp: &HParams, path: &Path, seed: u64) -> Result<PointEval> {
+    Ok(eval_file_with_preds(args, hp, path, seed, false)?.eval)
 }
 
 fn eval_file_with_preds(
     args: &Args,
     hp: &HParams,
     path: &Path,
+    seed: u64,
     snapshot_observers: bool,
 ) -> Result<FileEval> {
     let mut table = load_arff(path)?;
+    let (col_min, col_max) = feature_span(&table);
     scale_features_unit_box(&mut table);
     let n_features = table.n_features;
     let n_rows = table.n_rows;
     let mut config = SdoStreamClustConfig::new(
-        hp.k, hp.x, hp.rho, args.seed, hp.t, n_features, hp.chi, hp.zeta,
+        hp.k, hp.x, hp.rho, seed, hp.t, n_features, hp.chi, hp.zeta,
     )
     .with_e(hp.e)
     .with_target_sampling_rate(hp.target_sampling_rate)
@@ -385,7 +444,17 @@ fn eval_file_with_preds(
     config = config
         .with_importance_weighted_sampling(weighted_sampling)
         .with_importance_weighted_observe(weighted_observe)
+        .with_sample_repair(args.sample_repair.to_lib())
         .with_complementarity_ratio_agg(args.ratio_agg.to_lib());
+    if let Some(init_path) = &args.initial_points {
+        config = config.with_initial(initial_spec(
+            init_path,
+            hp.k,
+            n_features,
+            &col_min,
+            &col_max,
+        )?);
+    }
     if let Some(mode) = batch_mode(args)? {
         config = config.with_batch_mode(mode);
     }
@@ -508,10 +577,22 @@ fn run_one(
     args: &Args,
     hp: &HParams,
     path: &Path,
+    seed: u64,
     write_root: &Path,
     no_viz: bool,
 ) -> Result<FileResult> {
-    let fe = eval_file_with_preds(args, hp, path, !no_viz)?;
+    let fe = eval_file_with_preds(args, hp, path, seed, !no_viz)?;
+    write_file_artifacts(args, fe, path, seed, write_root, no_viz)
+}
+
+fn write_file_artifacts(
+    args: &Args,
+    fe: FileEval,
+    path: &Path,
+    seed: u64,
+    write_root: &Path,
+    no_viz: bool,
+) -> Result<FileResult> {
     let eval = &fe.eval;
     let stem = path
         .file_stem()
@@ -536,9 +617,10 @@ fn run_one(
         } else {
             args.chunk_size.max(1)
         };
+        let title = format!("{} · seed {seed}", eval.rel_path);
         write_scatter_html(
             &scatter_path,
-            &eval.rel_path,
+            &title,
             &fe.viz_features,
             eval.n_features,
             &fe.viz_y_true,
@@ -562,17 +644,19 @@ fn run_one(
         )?;
     }
 
-    eprintln!(
-        "{}: n={} d={} ARI={} NMI={} purity={} unassigned={} ({:.2}s)",
-        eval.rel_path,
-        eval.n_rows,
-        eval.n_features,
-        fmt_f(eval.scores.ari),
-        fmt_f(eval.scores.nmi),
-        fmt_f(eval.scores.purity),
-        eval.n_unassigned,
-        eval.elapsed_s,
-    );
+    if !no_viz {
+        eprintln!(
+            "{}: n={} d={} ARI={} NMI={} purity={} unassigned={} ({:.2}s)",
+            eval.rel_path,
+            eval.n_rows,
+            eval.n_features,
+            fmt_f(eval.scores.ari),
+            fmt_f(eval.scores.nmi),
+            fmt_f(eval.scores.purity),
+            eval.n_unassigned,
+            eval.elapsed_s,
+        );
+    }
 
     Ok(FileResult {
         eval: fe.eval,
@@ -600,6 +684,93 @@ fn better_metric(a: f64, b: f64) -> std::cmp::Ordering {
     }
 }
 
+/// KPI seeds `base`, `base+1`, … (`n` values). Wrapping keeps the sequence defined.
+fn kpi_seeds(base: u64, n: usize) -> Vec<u64> {
+    (0..n).map(|i| base.wrapping_add(i as u64)).collect()
+}
+
+fn draw_viz_seed(explicit: Option<u64>) -> u64 {
+    if let Some(seed) = explicit {
+        return seed;
+    }
+    rand::rngs::OsRng.gen()
+}
+
+fn span_from(xs: &[f64]) -> ScoreSpan {
+    let (median, min, max) = median_min_max(xs);
+    ScoreSpan { median, min, max }
+}
+
+fn median_usize(vals: &[usize]) -> usize {
+    let xs: Vec<f64> = vals.iter().map(|v| *v as f64).collect();
+    let (median, _, _) = median_min_max(&xs);
+    if median.is_finite() {
+        median.round() as usize
+    } else {
+        vals.first().copied().unwrap_or(0)
+    }
+}
+
+fn score_values(evals: &[&PointEval], pick: impl Fn(&PointEval) -> f64) -> Vec<f64> {
+    evals.iter().map(|ev| pick(ev)).collect()
+}
+
+/// Per-file median across seeds, then that row's score spans.
+fn aggregate_file(per_seed: &[Vec<PointEval>], file_index: usize) -> (PointEval, ScoreSpan, ScoreSpan, ScoreSpan) {
+    let evals: Vec<&PointEval> = per_seed.iter().map(|files| &files[file_index]).collect();
+    let mut base = evals[0].clone();
+    let ari = span_from(&score_values(&evals, |e| e.scores.ari));
+    let nmi = span_from(&score_values(&evals, |e| e.scores.nmi));
+    let purity = span_from(&score_values(&evals, |e| e.scores.purity));
+    base.scores.ari = ari.median;
+    base.scores.nmi = nmi.median;
+    base.scores.purity = purity.median;
+    base.n_unassigned = median_usize(&evals.iter().map(|e| e.n_unassigned).collect::<Vec<_>>());
+    base.scores.n_pred_clusters =
+        median_usize(&evals.iter().map(|e| e.scores.n_pred_clusters).collect::<Vec<_>>());
+    let n = evals.len() as f64;
+    base.elapsed_s = evals.iter().map(|e| e.elapsed_s).sum::<f64>() / n;
+    let windows: Vec<&crate::metrics::ClusterScores> =
+        evals.iter().filter_map(|e| e.window.as_ref()).collect();
+    if !windows.is_empty() {
+        let mut window = *windows[0];
+        window.ari = span_from(&windows.iter().map(|w| w.ari).collect::<Vec<_>>()).median;
+        window.nmi = span_from(&windows.iter().map(|w| w.nmi).collect::<Vec<_>>()).median;
+        window.purity = span_from(&windows.iter().map(|w| w.purity).collect::<Vec<_>>()).median;
+        base.window = Some(window);
+    }
+    (base, ari, nmi, purity)
+}
+
+/// Median / min / max across seeds of each seed's mean-across-files score.
+/// Elapsed time is the mean of those per-seed mean file times (scatter excluded).
+fn trial_spans(per_seed: &[Vec<PointEval>]) -> (ScoreSpan, ScoreSpan, ScoreSpan, f64, f64, f64) {
+    let mut ari = Vec::with_capacity(per_seed.len());
+    let mut nmi = Vec::with_capacity(per_seed.len());
+    let mut purity = Vec::with_capacity(per_seed.len());
+    let mut elapsed = Vec::with_capacity(per_seed.len());
+    for files in per_seed {
+        let (mean_ari, _) = mean_std(&files.iter().map(|e| e.scores.ari).collect::<Vec<_>>());
+        let (mean_nmi, _) = mean_std(&files.iter().map(|e| e.scores.nmi).collect::<Vec<_>>());
+        let (mean_purity, _) = mean_std(&files.iter().map(|e| e.scores.purity).collect::<Vec<_>>());
+        let (mean_elapsed, _) = mean_std(&files.iter().map(|e| e.elapsed_s).collect::<Vec<_>>());
+        ari.push(mean_ari);
+        nmi.push(mean_nmi);
+        purity.push(mean_purity);
+        elapsed.push(mean_elapsed);
+    }
+    let (elapsed_s, _) = mean_std(&elapsed);
+    let elapsed_span = span_from(&elapsed);
+    (
+        span_from(&ari),
+        span_from(&nmi),
+        span_from(&purity),
+        elapsed_s,
+        elapsed_span.min,
+        elapsed_span.max,
+    )
+}
+
 fn eval_trial_across_files(
     args: &Args,
     files: &[PathBuf],
@@ -608,59 +779,100 @@ fn eval_trial_across_files(
     hp: &HParams,
     details: &mut Vec<SearchDetailRow>,
 ) -> Option<SearchTrialRow> {
-    let mut evals = Vec::new();
-    for path in files {
-        eprintln!(
-            "trial {trial_no}/{n_hp} {} {}",
-            hp,
-            rel_display(&args.data_dir, path)
-        );
-        match eval_file(args, hp, path) {
-            Ok(ev) => {
-                eprintln!(
-                    "  ARI={} NMI={} purity={} ({:.2}s)",
-                    fmt_f(ev.scores.ari),
-                    fmt_f(ev.scores.nmi),
-                    fmt_f(ev.scores.purity),
-                    ev.elapsed_s,
-                );
-                details.push(SearchDetailRow {
-                    trial: trial_no,
-                    hparams: *hp,
-                    eval: ev.clone(),
-                });
-                evals.push(ev);
-            }
-            Err(e) => {
-                eprintln!("  skip {}: {e:#}", rel_display(&args.data_dir, path));
+    let mut per_seed: Vec<Vec<PointEval>> = Vec::new();
+    for seed in kpi_seeds(args.seed, args.n_repeats) {
+        let mut evals = Vec::new();
+        for path in files {
+            eprintln!(
+                "trial {trial_no}/{n_hp} seed {seed} {} {}",
+                hp,
+                rel_display(&args.data_dir, path)
+            );
+            match eval_file(args, hp, path, seed) {
+                Ok(ev) => {
+                    eprintln!(
+                        "  ARI={} NMI={} purity={} ({:.2}s)",
+                        fmt_f(ev.scores.ari),
+                        fmt_f(ev.scores.nmi),
+                        fmt_f(ev.scores.purity),
+                        ev.elapsed_s,
+                    );
+                    details.push(SearchDetailRow {
+                        trial: trial_no,
+                        seed,
+                        hparams: *hp,
+                        eval: ev.clone(),
+                    });
+                    evals.push(ev);
+                }
+                Err(e) => {
+                    eprintln!("  skip {}: {e:#}", rel_display(&args.data_dir, path));
+                }
             }
         }
+        if evals.is_empty() {
+            eprintln!("skip seed {seed}: no successful dataset runs");
+            continue;
+        }
+        per_seed.push(evals);
     }
-    if evals.is_empty() {
+    if per_seed.is_empty() {
         eprintln!("skip trial {trial_no}: no successful dataset runs");
         return None;
     }
-    let ari: Vec<f64> = evals.iter().map(|e| e.scores.ari).collect();
-    let nmi: Vec<f64> = evals.iter().map(|e| e.scores.nmi).collect();
-    let purity: Vec<f64> = evals.iter().map(|e| e.scores.purity).collect();
-    let (mean_ari, std_ari) = mean_std(&ari);
-    let (mean_nmi, std_nmi) = mean_std(&nmi);
-    let (mean_purity, std_purity) = mean_std(&purity);
-    let mean_n_unassigned =
-        evals.iter().map(|e| e.n_unassigned as f64).sum::<f64>() / evals.len() as f64;
-    let elapsed_s = evals.iter().map(|e| e.elapsed_s).sum::<f64>();
+    let (ari, nmi, purity, elapsed_s, elapsed_min, elapsed_max) = trial_spans(&per_seed);
+    let mut file_order: Vec<String> = Vec::new();
+    for files_one_seed in &per_seed {
+        for ev in files_one_seed {
+            if !file_order.iter().any(|path| path == &ev.rel_path) {
+                file_order.push(ev.rel_path.clone());
+            }
+        }
+    }
+    let mut file_ari = Vec::new();
+    let mut file_nmi = Vec::new();
+    let mut file_purity = Vec::new();
+    let mut file_unassigned = Vec::new();
+    for path in &file_order {
+        let evals: Vec<&PointEval> = per_seed
+            .iter()
+            .flat_map(|files_one_seed| files_one_seed.iter())
+            .filter(|ev| ev.rel_path == *path)
+            .collect();
+        file_ari.push(span_from(&score_values(&evals, |e| e.scores.ari)).median);
+        file_nmi.push(span_from(&score_values(&evals, |e| e.scores.nmi)).median);
+        file_purity.push(span_from(&score_values(&evals, |e| e.scores.purity)).median);
+        file_unassigned.push(
+            median_usize(&evals.iter().map(|e| e.n_unassigned).collect::<Vec<_>>()) as f64
+        );
+    }
+    let (mean_ari, std_ari) = mean_std(&file_ari);
+    let (mean_nmi, std_nmi) = mean_std(&file_nmi);
+    let (mean_purity, std_purity) = mean_std(&file_purity);
+    let mean_n_unassigned = file_unassigned.iter().sum::<f64>() / file_unassigned.len() as f64;
     Some(SearchTrialRow {
         trial: trial_no,
         hparams: *hp,
-        n_files: evals.len(),
+        n_files: file_order.len(),
         mean_ari,
         std_ari,
         mean_nmi,
         std_nmi,
         mean_purity,
         std_purity,
+        median_ari: ari.median,
+        min_ari: ari.min,
+        max_ari: ari.max,
+        median_nmi: nmi.median,
+        min_nmi: nmi.min,
+        max_nmi: nmi.max,
+        median_purity: purity.median,
+        min_purity: purity.min,
+        max_purity: purity.max,
         mean_n_unassigned,
         elapsed_s,
+        elapsed_min,
+        elapsed_max,
     })
 }
 
@@ -705,6 +917,9 @@ fn run_search(args: &Args, files: &[PathBuf], report_root: &Path) -> Result<()> 
     if args.no_viz {
         eprintln!("note: --no-viz is unused with --search (no scatter player)");
     }
+    if args.viz_seed.is_some() {
+        eprintln!("note: --viz-seed is unused with --search (no scatter player)");
+    }
 
     let mut trial_rows = Vec::new();
     let mut details = Vec::new();
@@ -746,8 +961,12 @@ fn run_search(args: &Args, files: &[PathBuf], report_root: &Path) -> Result<()> 
                     &mut details,
                 ) {
                     Some(row) => {
-                        let score =
-                            pick_metric(args.metric, row.mean_ari, row.mean_nmi, row.mean_purity);
+                        let score = pick_metric(
+                            args.metric,
+                            row.median_ari,
+                            row.median_nmi,
+                            row.median_purity,
+                        );
                         trial_rows.push(row);
                         Ok(Some(score))
                     }
@@ -762,8 +981,8 @@ fn run_search(args: &Args, files: &[PathBuf], report_root: &Path) -> Result<()> 
     }
 
     trial_rows.sort_by(|a, b| {
-        let va = pick_metric(args.metric, a.mean_ari, a.mean_nmi, a.mean_purity);
-        let vb = pick_metric(args.metric, b.mean_ari, b.mean_nmi, b.mean_purity);
+        let va = pick_metric(args.metric, a.median_ari, a.median_nmi, a.median_purity);
+        let vb = pick_metric(args.metric, b.median_ari, b.median_nmi, b.median_purity);
         better_metric(va, vb)
     });
 
@@ -781,10 +1000,13 @@ fn run_search(args: &Args, files: &[PathBuf], report_root: &Path) -> Result<()> 
             window: args.window,
             score_offset: args.score_offset,
             seed: args.seed,
+            n_repeats: args.n_repeats,
             batch_mode: args.batch_mode.clone(),
             chunk_size: args.chunk_size,
             weighted_sampling,
             weighted_observe,
+            sample_repair: args.sample_repair.as_str().to_string(),
+            initial_points: args.initial_points.as_ref().map(|p| p.display().to_string()),
             ratio_agg: args.ratio_agg.as_str().to_string(),
             reverse_warmup: args.reverse_warmup,
             data_dir: args.data_dir.display().to_string(),
@@ -806,15 +1028,15 @@ fn run_search(args: &Args, files: &[PathBuf], report_root: &Path) -> Result<()> 
 
     let best = &trial_rows[0];
     eprintln!(
-        "best trial {}: {} mean_{}={}",
+        "best trial {}: {} median_{}={}",
         best.trial,
         hp_brief(&best.hparams),
         args.metric.as_str(),
         fmt_f(pick_metric(
             args.metric,
-            best.mean_ari,
-            best.mean_nmi,
-            best.mean_purity
+            best.median_ari,
+            best.median_nmi,
+            best.median_purity
         )),
     );
     eprintln!(
@@ -842,6 +1064,9 @@ fn hp_brief(h: &HParams) -> String {
 
 fn main() -> Result<()> {
     let args = Args::parse();
+    if args.n_repeats == 0 {
+        bail!("--n-repeats must be > 0");
+    }
     if args.archive && args.overwrite {
         bail!("--archive and --overwrite cannot be combined");
     }
@@ -877,14 +1102,181 @@ fn main() -> Result<()> {
         bail!("comma lists and ranges require --search grid, --search random, or --search tpe");
     }
     let hp = space.as_fixed()?;
-    let mut results = Vec::with_capacity(files.len());
-    for path in &files {
-        results.push(run_one(&args, &hp, path, &write_root, no_viz)?);
+    if args.viz_only {
+        if no_viz {
+            bail!("--viz-only requires a scatter player");
+        }
+        let viz_seed = draw_viz_seed(args.viz_seed);
+        eprintln!("visualization seed {viz_seed} (excluded from the KPI)");
+        let blank = ScoreSpan {
+            median: f64::NAN,
+            min: f64::NAN,
+            max: f64::NAN,
+        };
+        let mut summaries = Vec::with_capacity(files.len());
+        let mut times = Vec::with_capacity(files.len());
+        for path in &files {
+            let result = run_one(&args, &hp, path, viz_seed, &write_root, false)?;
+            let point = |v: f64| ScoreSpan {
+                median: v,
+                min: v,
+                max: v,
+            };
+            times.push(result.eval.elapsed_s);
+            summaries.push(SummaryFile {
+                ari: point(result.eval.scores.ari),
+                nmi: point(result.eval.scores.nmi),
+                purity: point(result.eval.scores.purity),
+                result,
+            });
+        }
+        let elapsed_s = if times.is_empty() {
+            f64::NAN
+        } else {
+            times.iter().sum::<f64>() / times.len() as f64
+        };
+        let (ari, nmi, purity) = (blank, blank, blank);
+        let (weighted_sampling, weighted_observe) = args.ipw_flags();
+        write_summaries(
+            &write_root,
+            &summaries,
+            &TrialKpi {
+                n_repeats: 0,
+                viz_seed: Some(viz_seed),
+                ari,
+                nmi,
+                purity,
+                elapsed_s,
+                elapsed_min: elapsed_s,
+                elapsed_max: elapsed_s,
+            },
+            args.window,
+            args.score_offset,
+            &hp,
+            &args.batch_mode,
+            args.chunk_size,
+            weighted_sampling,
+            weighted_observe,
+            args.sample_repair.as_str(),
+            args.ratio_agg.as_str(),
+            args.reverse_warmup,
+        )?;
+        let become_active = trial.is_einzel() || args.activate;
+        if become_active {
+            write_active_trial(&report_root, &trial)?;
+        }
+        eprintln!(
+            "wrote {} (scatter only, not a KPI sample){}",
+            write_root.display(),
+            if become_active {
+                format!("; active={}", trial.as_str())
+            } else {
+                String::new()
+            }
+        );
+        return Ok(());
     }
+    let seeds = kpi_seeds(args.seed, args.n_repeats);
+    let mut per_seed: Vec<Vec<PointEval>> = Vec::with_capacity(seeds.len());
+    let mut first_preds: Vec<FileEval> = Vec::new();
+    for (rep, seed) in seeds.iter().copied().enumerate() {
+        let mut evals = Vec::with_capacity(files.len());
+        for path in &files {
+            eprintln!(
+                "repeat {}/{} seed {seed} {} {}",
+                rep + 1,
+                seeds.len(),
+                hp,
+                rel_display(&args.data_dir, path)
+            );
+            if no_viz && rep == 0 {
+                let fe = eval_file_with_preds(&args, &hp, path, seed, false)?;
+                eprintln!(
+                    "  ARI={} NMI={} purity={} ({:.2}s)",
+                    fmt_f(fe.eval.scores.ari),
+                    fmt_f(fe.eval.scores.nmi),
+                    fmt_f(fe.eval.scores.purity),
+                    fe.eval.elapsed_s,
+                );
+                evals.push(fe.eval.clone());
+                first_preds.push(fe);
+            } else {
+                let ev = eval_file(&args, &hp, path, seed)?;
+                eprintln!(
+                    "  ARI={} NMI={} purity={} ({:.2}s)",
+                    fmt_f(ev.scores.ari),
+                    fmt_f(ev.scores.nmi),
+                    fmt_f(ev.scores.purity),
+                    ev.elapsed_s,
+                );
+                evals.push(ev);
+            }
+        }
+        per_seed.push(evals);
+    }
+
+    let viz_seed = if no_viz {
+        if args.viz_seed.is_some() {
+            eprintln!("note: --viz-seed is unused without a scatter player");
+        }
+        None
+    } else {
+        let seed = draw_viz_seed(args.viz_seed);
+        eprintln!("visualization seed {seed} (excluded from the KPI)");
+        Some(seed)
+    };
+
+    let mut results = Vec::with_capacity(files.len());
+    if let Some(seed) = viz_seed {
+        for path in &files {
+            results.push(run_one(&args, &hp, path, seed, &write_root, false)?);
+        }
+    } else {
+        for (path, fe) in files.iter().zip(first_preds) {
+            results.push(write_file_artifacts(&args, fe, path, args.seed, &write_root, true)?);
+        }
+    }
+
+    let (ari, nmi, purity, elapsed_s, elapsed_min, elapsed_max) = trial_spans(&per_seed);
+    let mut summaries = Vec::with_capacity(results.len());
+    for (i, mut result) in results.into_iter().enumerate() {
+        let (eval, file_ari, file_nmi, file_purity) = aggregate_file(&per_seed, i);
+        result.eval = eval;
+        summaries.push(SummaryFile {
+            result,
+            ari: file_ari,
+            nmi: file_nmi,
+            purity: file_purity,
+        });
+    }
+    eprintln!(
+        "KPI median ARI={} ({}–{}) NMI={} ({}–{}) purity={} ({}–{}) over {} repeats ({:.2}s)",
+        fmt_f(ari.median),
+        fmt_f(ari.min),
+        fmt_f(ari.max),
+        fmt_f(nmi.median),
+        fmt_f(nmi.min),
+        fmt_f(nmi.max),
+        fmt_f(purity.median),
+        fmt_f(purity.min),
+        fmt_f(purity.max),
+        args.n_repeats,
+        elapsed_s,
+    );
     let (weighted_sampling, weighted_observe) = args.ipw_flags();
     write_summaries(
         &write_root,
-        &results,
+        &summaries,
+        &TrialKpi {
+            n_repeats: args.n_repeats,
+            viz_seed,
+            ari,
+            nmi,
+            purity,
+            elapsed_s,
+            elapsed_min,
+            elapsed_max,
+        },
         args.window,
         args.score_offset,
         &hp,
@@ -892,6 +1284,7 @@ fn main() -> Result<()> {
         args.chunk_size,
         weighted_sampling,
         weighted_observe,
+        args.sample_repair.as_str(),
         args.ratio_agg.as_str(),
         args.reverse_warmup,
     )?;
@@ -900,7 +1293,7 @@ fn main() -> Result<()> {
         write_active_trial(&report_root, &trial)?;
     }
     eprintln!(
-        "wrote {} (summary.csv, summary.md, index.html){}",
+        "wrote {} (summary.csv, kpi.csv, summary.md, index.html){}",
         write_root.display(),
         if become_active {
             format!("; active={}", trial.as_str())

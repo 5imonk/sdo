@@ -95,6 +95,27 @@ main {
   max-width: 1200px;
 }
 
+main:has(.viz-page) {
+  max-width: none;
+}
+
+.viz-frame {
+  width: 100%;
+  height: calc(100vh - 18rem);
+  min-height: 520px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--bg);
+}
+
+.viz-params {
+  margin: 0.45rem 0.15rem 0;
+  color: var(--muted);
+  font-size: 0.72rem;
+  font-family: var(--mono);
+  line-height: 1.55;
+}
+
 .view-header {
   display: flex;
   flex-wrap: wrap;
@@ -113,6 +134,170 @@ main {
   color: var(--muted);
   font-size: 0.85rem;
   font-family: var(--mono);
+}
+
+.header-actions {
+  display: flex;
+  gap: 0.4rem;
+  margin-left: auto;
+}
+
+button.icon-btn {
+  padding: 0.28rem 0.55rem;
+  line-height: 1;
+  font-size: 0.95rem;
+}
+
+.dataset-columns {
+  display: flex;
+  gap: 1.25rem;
+  align-items: flex-start;
+  overflow-x: auto;
+}
+
+.dataset-col {
+  flex: 1 0 180px;
+}
+
+.dataset-col h4 {
+  margin: 0 0 0.35rem;
+  font-size: 0.72rem;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: var(--muted);
+}
+
+.dataset-col .col-all,
+.check-col label {
+  display: flex;
+  gap: 0.4rem;
+  align-items: baseline;
+  font-family: var(--mono);
+  font-size: 0.82rem;
+  margin: 0.15rem 0;
+}
+
+.check-col .n,
+.dataset-col .n {
+  color: var(--muted);
+  font-size: 0.75rem;
+}
+
+.radio-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.35rem 0.75rem;
+  min-height: 1.8rem;
+  align-items: center;
+}
+
+.radio-row .radio {
+  display: flex;
+  gap: 0.3rem;
+  align-items: center;
+  text-transform: none;
+  letter-spacing: 0;
+  font-size: 0.85rem;
+  color: var(--text);
+}
+
+.seed-field {
+  display: flex;
+  gap: 0.35rem;
+}
+
+.seed-field input {
+  flex: 1;
+  min-width: 0;
+}
+
+button.dice {
+  padding: 0.3rem 0.45rem;
+  background: var(--bg);
+  color: var(--text);
+}
+
+.controls .panel-title,
+.controls h3 {
+  flex: 1 0 100%;
+  margin: 0;
+  font-size: 0.95rem;
+}
+
+.controls.nested {
+  margin: 0.75rem 0 0;
+  background: transparent;
+  border: none;
+  padding: 0;
+}
+
+label.warmup {
+  align-self: end;
+  margin-bottom: 0.35rem;
+}
+
+.pager {
+  display: flex;
+  gap: 0.6rem;
+  align-items: center;
+  margin: 0.5rem 0 1rem;
+  color: var(--muted);
+  font-size: 0.85rem;
+}
+
+.panel-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 1rem;
+}
+
+.panel-head h3 {
+  margin: 0;
+}
+
+.panel-head .meta {
+  color: var(--muted);
+  font-size: 0.75rem;
+  font-family: var(--mono);
+}
+
+.panel.stack {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 0.75rem;
+}
+
+.panel.stack .control {
+  max-width: 46rem;
+}
+
+.log-dock {
+  margin-bottom: 0;
+}
+
+.log-dock .log-status {
+  margin-bottom: 0.35rem;
+}
+
+.log-status {
+  font-size: 0.85rem;
+}
+
+.log-status.warn {
+  color: #e0a0a0;
+}
+
+.log-details summary {
+  cursor: pointer;
+  color: var(--muted);
+  font-size: 0.8rem;
+}
+
+.log-dock .terminal {
+  max-height: 180px;
+  margin: 0.35rem 0 0;
 }
 
 .controls {
@@ -139,6 +324,13 @@ main {
   color: var(--muted);
   text-transform: uppercase;
   letter-spacing: 0.06em;
+}
+
+.field-hint {
+  flex: 1 0 100%;
+  margin: 0;
+  color: var(--muted);
+  font-size: 0.75rem;
 }
 
 .report-select {
@@ -263,21 +455,26 @@ button:disabled {
 .spec-list {
   display: flex;
   flex-direction: column;
-  gap: 0.55rem;
+  gap: 0.85rem;
 }
 
 .spec-row {
   display: flex;
-  flex-wrap: wrap;
-  gap: 0.45rem 0.7rem;
-  align-items: end;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 0.35rem;
 }
 
 .spec-row .name {
-  min-width: 4.6rem;
   font-family: var(--mono);
   font-size: 0.85rem;
-  padding-bottom: 0.4rem;
+}
+
+.spec-controls {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.4rem 0.65rem;
+  align-items: center;
 }
 
 .spec-row select,
@@ -299,23 +496,24 @@ button:disabled {
   display: flex;
   gap: 0.35rem;
   align-items: center;
-  padding-bottom: 0.35rem;
   color: var(--muted);
   font-size: 0.85rem;
 }
 
-details.advanced {
-  background: var(--panel);
-  border: 1px solid var(--border);
-  border-radius: 10px;
-  padding: 0.75rem 1rem;
-  margin-bottom: 1rem;
-}
-
-details.advanced summary {
+details.panel > summary {
   cursor: pointer;
   font-weight: 600;
+  font-size: 0.95rem;
   margin-bottom: 0.65rem;
+}
+
+details.panel:not([open]) > summary {
+  margin-bottom: 0;
+}
+
+.radio-row input:disabled + *,
+.radio-row label:has(input:disabled) {
+  opacity: 0.45;
 }
 
 .stats {
@@ -341,6 +539,17 @@ details.advanced summary {
   font-size: 1.25rem;
   font-family: var(--mono);
   margin-top: 0.15rem;
+  overflow-wrap: anywhere;
+}
+
+.stat .spread,
+.num .spread {
+  display: block;
+  margin-top: 0.12rem;
+  color: var(--muted);
+  font-size: 0.72rem;
+  font-weight: 400;
+  line-height: 1.2;
 }
 
 .chart-wrap {
@@ -350,17 +559,67 @@ details.advanced summary {
   padding: 1rem;
   margin-bottom: 1rem;
   position: relative;
-  min-height: 320px;
 }
 
-.chart-wrap h3 {
+.chart-wrap .plot {
+  position: relative;
+  height: 280px;
+}
+
+.chart-wrap > h3 {
   margin: 0 0 0.75rem;
   font-size: 0.95rem;
   font-weight: 600;
 }
 
+.chart-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  margin-bottom: 0.75rem;
+}
+
+.chart-head h3 {
+  margin: 0;
+  font-size: 0.95rem;
+  font-weight: 600;
+}
+
+.chart-toggle-row {
+  display: flex;
+  align-items: center;
+  gap: 1.1rem;
+}
+
+.chart-toggle-group {
+  display: flex;
+  gap: 0.35rem;
+}
+
+.chart-toggle-group + .chart-toggle-group {
+  padding-left: 1.1rem;
+  border-left: 1px solid var(--border);
+}
+
+.chart-toggle {
+  background: transparent;
+  color: var(--muted);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 0.2rem 0.55rem;
+  font: inherit;
+  font-size: 0.8rem;
+  cursor: pointer;
+}
+
+.chart-toggle.active {
+  color: var(--text);
+  border-color: var(--text);
+}
+
 .chart-wrap canvas {
-  max-height: 360px;
+  display: block;
 }
 
 .msg {
@@ -533,6 +792,7 @@ button.linkish:hover {
   border: 1px solid var(--border);
   border-radius: 10px;
   padding: 0.5rem;
+  margin-bottom: 1rem;
 }
 
 .status-ok {
@@ -596,4 +856,5 @@ button.linkish:hover {
     position: static;
     height: auto;
   }
+
 }
