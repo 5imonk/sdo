@@ -676,12 +676,15 @@ export async function mount(root) {
     const body = await res.json();
     setBusy(body.running);
     if (!body.running && !body.commands.length) {
-      logDock.setStatus("Kein Lauf aktiv.", "info");
+      if (!state.statusHold) logDock.setStatus("Kein Lauf aktiv.", "info");
     } else if (body.running) {
+      state.statusHold = false;
       logDock.setStatus(`Läuft: Ziel ${body.target_index + 1} von ${body.n_targets}.`, "info");
     } else if (body.stopped) {
+      state.statusHold = false;
       logDock.setStatus("Lauf abgebrochen.", "warn");
     } else if (body.exit_code === 0) {
+      state.statusHold = false;
       logDock.setStatus("Lauf fertig (Exit 0). Siehe Berichte.", "info");
     } else {
       logDock.setStatus(`Lauf beendet (Exit ${body.exit_code}).`, "warn");
@@ -696,6 +699,7 @@ export async function mount(root) {
   startBtn.addEventListener("click", async () => {
     const targets = [...state.selected];
     if (targets.length === 0) {
+      state.statusHold = true;
       logDock.setStatus("Mindestens einen Datensatz wählen.", "warn");
       return;
     }
@@ -743,9 +747,11 @@ export async function mount(root) {
     });
     const body = await res.json().catch(() => ({}));
     if (!res.ok) {
+      state.statusHold = true;
       logDock.setStatus(body.error || `Start fehlgeschlagen (HTTP ${res.status}).`, "warn");
       return;
     }
+    state.statusHold = false;
     if (body.commands) preview.textContent = body.commands.join("\n");
     await refreshStatus();
   });

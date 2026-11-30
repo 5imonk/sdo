@@ -643,6 +643,8 @@ def parse_number(raw: object, name: str, *, integer: bool = False, bounds: tuple
     if not isinstance(raw, str) or not raw.strip():
         raise ValueError(f"{name} fehlt")
     text = raw.strip()
+    if "," in text and "." not in text:
+        text = text.replace(",", ".")
     try:
         value = float(text)
     except ValueError as exc:
