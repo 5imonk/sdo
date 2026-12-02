@@ -296,7 +296,7 @@ Optional: `learn_with_profile` bei Feature `profile`.
 4. **Predict** — Actives aus live-`nearest` filtern wenn ≥ `m` (`m = ⌈x/2⌉`), sonst seeded `knn_active`
 5. **Batch age** — `age ← f^(T_end−age_at)·age + Σ_t f^(T_end−t)` für alle Observer
 
-Detail Observe/Fit/Age (Pseudocode, I/O): [crates/sdostream/docs/OBSERVE.md](crates/sdostream/docs/OBSERVE.md). Sampling: [crates/sdostream/docs/SAMPLE.md](crates/sdostream/docs/SAMPLE.md).
+Gesamtfluss: [crates/sdostream/docs/PIPELINE.md](crates/sdostream/docs/PIPELINE.md). Observe/Fit/Age: [crates/sdostream/docs/OBSERVE.md](crates/sdostream/docs/OBSERVE.md). Predict: [crates/sdostream/docs/PREDICT.md](crates/sdostream/docs/PREDICT.md). Sampling: [crates/sdostream/docs/SAMPLE.md](crates/sdostream/docs/SAMPLE.md).
 
 ### Incremental vs. Parallel
 
@@ -353,7 +353,7 @@ flowchart TB
 - Kante: `d < final(a) ∧ d < final(b)`
 - Cluster: DFS-Komponenten mit Größe ≥ `e` (Default 3)
 
-Pipeline: `process_core` → **cluster fit** (Active sync, Graph-Cutoffs, DFS, Labels) → predict (Score + Label) → age.
+Pipeline: `process_core` → **cluster fit** (Active sync, Graph-Cutoffs, DFS, Labels) → predict (Score + Label) → age. Detail: [crates/sdostream-clust/docs/PIPELINE.md](crates/sdostream-clust/docs/PIPELINE.md), [PREDICT.md](crates/sdostream-clust/docs/PREDICT.md), [CLUSTER.md](crates/sdostream-clust/docs/CLUSTER.md).
 
 ### Modulmap `sdostream-clust`
 

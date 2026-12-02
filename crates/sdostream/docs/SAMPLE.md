@@ -1,7 +1,7 @@
 # Sampling in SDOstream
 
 Detailbeschreibung von Sample/Replace inkl. Complementarity-IPW und Batch-Modes.
-Observe/Fit/Age nach dem Sample: [OBSERVE.md](OBSERVE.md).
+Gesamtfluss: [PIPELINE.md](PIPELINE.md). Observe: [OBSERVE.md](OBSERVE.md). Predict: [PREDICT.md](PREDICT.md).
 Kurzüberblick auch in [ARCHITECTURE.md](../../../ARCHITECTURE.md) (§ Complementarity IPW, Pipeline-Phasen, Incremental vs. Parallel).
 
 **Code:** `sampler.rs`, `complementarity.rs`, `pipeline.rs` (`sample` / `process_core` / `process`), `config.rs`, `learn.rs`, `stream.rs`.
@@ -10,33 +10,11 @@ Kurzüberblick auch in [ARCHITECTURE.md](../../../ARCHITECTURE.md) (§ Complemen
 
 ---
 
-## Gesamtfluss (ein Chunk / Mini-Batch)
+## Einordnung
 
-```text
-INPUT:
-  points[0..n-1]          # Feature-Vektoren
-  timestamps[0..n-1]      # Zeiten
-  last_batch_end_time     # Session: Ende des vorherigen Batches
-  model, config, rng
+Reihenfolge des Chunks: [PIPELINE.md](PIPELINE.md). Sample liegt nach der Live-Query und vor Observe.
 
-OUTPUT (pro Zeile):
-  StepOutcome { score, sampled }   # sampled = true wenn Replace gelungen
-
-PIPELINE process(points, timestamps):
-  0. model.fit(last_batch_end_time)          # Active-Cutoff warmen (Snapshot)
-  1. nearest ← live QUERY(model, points)     # Rayon wenn n > 1
-  2. (flags, replaces, nearest) ← SAMPLE(...)  # Repair-Modus steuert w(p) und nearest
-  3. wenn Repair ≠ Full: REQUERY(nearest)    # ein paralleler Layer-C-Pass
-  4. OBSERVE(nearest)                        # live Hits; optional w(o)
-  5. scores ← PREDICT(nearest)               # fit; Actives aus nearest / knn_active
-  6. AGE(timestamps)                         # sequentiell
-  7. session.last_batch_end_time ← t_chunk_end
-```
-
-- **Incremental** = dieselbe Pipeline mit `n = 1` (`process_point` → `process`).
-- **Parallel `{ chunk_size }`** = dieselbe Pipeline auf Chunks; Query/Predict parallel lesend, Sample sequentiell.
-
-`process_core` stoppt nach Observe (ohne Predict/Age); `process` hängt Predict + Age an. `SampleRepair::Full` (Default) pflegt Observe-`nearest` im Sample. `Candidate` und `Frozen` lassen die Start-Query stehen und lassen `process_core` einmal `requery` aufrufen.
+`SampleRepair::Full` (Default) pflegt Observe-`nearest` im Sample. `Candidate` und `Frozen` lassen die Start-Query stehen; `process_core` ruft danach einmal `requery` auf.
 
 ---
 
@@ -177,7 +155,7 @@ Candidate prüft die Nähe nur am Sieger und gegen die **Start**-Liste, nicht ge
 
 Das Observe-Requery für Candidate/Frozen ist [`requery`](../src/pipeline.rs): pro Zeile `try_patch_nearest` über alle `ReplaceEvent`s, parallel bei `n > 1`. „removed ∈ nearest“ wäre per Index-Scan kostenlos erkennbar; „inserted wäre nearest“ braucht dieselbe Distanz und lässt sich nicht aus dem M-Tree lesen, weil Batch-Punkte nicht im Baum stehen. Der Candidate-Check ersetzt diesen Pass nicht.
 
-Distanzen nur über `distance_point_to_observer` / Tree-kNN (mtree-ε). Predict filtert Actives aus der Observe-Liste (Fallback `knn_active` wenn &lt; `m` Actives).
+Distanzen nur über `distance_point_to_observer` / Tree-kNN (mtree-ε). Predict filtert Actives aus der Observe-Liste (Fallback `knn_active` wenn &lt; `m` Actives); Details: [PREDICT.md](PREDICT.md).
 
 Zufallszahlen:
 

@@ -1,40 +1,18 @@
 # Observe / Fit in SDOstream
 
-Detailbeschreibung von Batch-Query → Observe (Fit-Hits) → Predict (kurz) → Age.
-Sampling/Replace: nur Verweis — Details in [SAMPLE.md](SAMPLE.md).
+Detailbeschreibung von Query für Observe, Fit-Hits und Age.
+Gesamtfluss: [PIPELINE.md](PIPELINE.md). Predict: [PREDICT.md](PREDICT.md). Sampling: [SAMPLE.md](SAMPLE.md).
 Kurzüberblick auch in [ARCHITECTURE.md](../../../ARCHITECTURE.md) (§ Pipeline-Phasen, Incremental vs. Parallel).
 
-**Code:** `pipeline.rs` (`query` / `observe` / `predict` / `process_core` / `process`), `model.rs` (`observe_with` / `fit` / `age`), `observer.rs` (`batch_age`, `StreamMeta`), `search.rs` (`score`), `complementarity.rs` (`w(o)`).
+**Code:** `pipeline.rs` (`query` / `observe` / `process_core` / `process`), `model.rs` (`observe_with` / `fit` / `age`), `observer.rs` (`batch_age`, `StreamMeta`), `complementarity.rs` (`w(o)`).
 
 `sdostream-clust` **ändert diesen Pfad nicht**: es ruft `sdostream::process_core` (inkl. Observe) und hängt Clustering/Labeling danach an.
 
 ---
 
-## Gesamtfluss (ein Chunk / Mini-Batch)
+## Einordnung
 
-```text
-INPUT:
-  points[0..n-1]          # Feature-Vektoren
-  timestamps[0..n-1]      # Zeiten
-  last_batch_end_time     # Session: Ende des vorherigen Batches
-  model, config, rng
-
-OUTPUT (pro Zeile, volle process-Pipeline):
-  StepOutcome { score, sampled }
-
-PIPELINE process(points, timestamps):
-  0. model.fit(last_batch_end_time)     # ActiveCutoff warmen (Snapshot)
-  1. nearest ← live QUERY(points, x)    # knn; Rayon wenn n > 1; ε via Tree
-  2. SAMPLE → (flags, replaces, nearest)  # siehe SAMPLE.md
-  3. OBSERVE(nearest)                   # Hits sammeln (counts); Active noch nicht neu
-  4. scores ← PREDICT(nearest)          # fit(t_end)=Active neu; dann Score
-  5. AGE(timestamps)                    # theoretisches age aller Observer
-  6. session.last_batch_end_time ← t_chunk_end
-```
-
-- **`process_core`**: Schritte 0–3 (endet nach Observe); liefert `ProcessCore { nearest, sampled_flags, sampled, replaces }`.
-- **`process`**: `process_core` + Predict + Age.
-- **Incremental** = `n = 1`; **Parallel** = Chunk; Observe/Age immer sequentiell, Query/Predict Rayon bei `n > 1`.
+Reihenfolge des Chunks: [PIPELINE.md](PIPELINE.md). `process_core` endet nach Observe und liefert `ProcessCore { nearest, sampled_flags, sampled, replaces }`. `process` hängt Predict und Age an. Observe und Age laufen immer sequentiell.
 
 ---
 
@@ -58,13 +36,13 @@ für alle Batch-Zeilen:          # Observe-Phase
     obs_count += hit            # nur Zähler / obs_at / RankCache-Beiträge
     ActiveCutoff ← invalid      # KEIN Neu-Sortieren wer active ist
 
-einmal nach dem Chunk:          # Predict (bzw. nächster fit)
+einmal nach dem Chunk:          # Predict (siehe PREDICT.md)
     fit(t_end)                  # ActiveCutoff neu + Active-Graph-Membership
 ```
 
 - Während Observe wird **nicht** nach jedem Hit die Active/Idle-Ordnung neu berechnet (das wäre teuer: Sort/Cutoff pro Observation).
 - `invalidate_threshold_cache` markiert die Schwelle nur als kalt; `RankCache.on_fit_observer` updated lediglich skalare Beiträge (Summe), kein Full-Ranking der Observer.
-- **Wer active ist**, steht erst fest, wenn nach allen Hits des Batches einmal `fit(t_end)` läuft — ein Cutoff für den ganzen Chunk.
+- **Wer active ist**, steht erst fest, wenn nach allen Hits des Batches einmal `fit(t_end)` läuft — ein Cutoff für den ganzen Chunk. Details: [PREDICT.md](PREDICT.md).
 - Age analog: erst am Batch-Ende für alle Observer, nicht pro Hit.
 
 ---
@@ -85,7 +63,7 @@ for each point p_i:              # parallel wenn n > 1
 
 ## Phase 3: Observe / Fit-Hits
 
-Nur **akkumulieren**: Zähler anheben. Active-Menge bleibt die vom Chunk-Start (bzw. Cache kalt), bis Phase 4 einmal `fit` aufruft.
+Nur **akkumulieren**: Zähler anheben. Active-Menge bleibt die vom Chunk-Start (bzw. Cache kalt), bis Predict einmal `fit` aufruft.
 
 ### Pipeline-Wrapper (`pipeline::observe`)
 
@@ -149,25 +127,6 @@ OBSERVE_WITH(nearest, point, now, fit_only, weight_of):
 
 ---
 
-## Phase 4: Predict (kurz)
-
-Nur in `process` / `fit_predict`, nicht in `process_core`. Hier passiert der **eine** Active-Recompute nach dem gesamten Observe-Batch:
-
-```text
-PREDICT(nearest, flags, t_end):
-  if fit_only: return (0, sampled) pro Zeile
-  model.fit(t_end)                                # jetzt: ActiveCutoff + Active-Graph
-                                                  # aus allen gesammelten obs_count
-  for each row (Rayon wenn n > 1):
-      score ← score(nearest[i], model, point[i])
-        # Actives aus live-nearest filtern wenn ≥ m = ⌈x/2⌉
-        # sonst seeded knn_active(m); geometrisch äquivalent wenn genug Actives in live-x
-```
-
-Score = Distanz des `m`-ten aktiven Nachbarn (Outlier-Score).
-
----
-
 ## Phase 5: Batch Age
 
 ```text
@@ -190,9 +149,8 @@ Betrifft **alle** Observer (active und idle), nicht nur die Getroffenen. Unabhä
 | Query | 1 Punkt, sieht alle vorherigen Replaces | Snapshot am Chunk-Start (Rayon) |
 | Observe | 1 Zeile | sequentiell über Chunk-Zeilen |
 | Age | nach jedem Punkt | einmal pro Chunk mit allen Chunk-Zeiten |
-| Predict | 1 Zeile nach `fit` | `fit` dann Rayon-Score |
 
-Observe selbst ist nie parallelisiert (mutiert `obs_count` / RankCache).
+Observe selbst ist nie parallelisiert (mutiert `obs_count` / RankCache). Predict: [PREDICT.md](PREDICT.md).
 
 ---
 
@@ -204,10 +162,9 @@ Observe selbst ist nie parallelisiert (mutiert `obs_count` / RankCache).
 | Query | `query` / `query_point(..., fit_only=true)` | model, points | live `nearest[i]` Länge `x` |
 | Sample | siehe SAMPLE | … | `(flags, replaces, nearest)` |
 | Observe | `pipeline::observe` → `observe_with` | nearest, points, ts, fit_only | `obs_count` / `obs_at` / RankCache-Beiträge; ActiveCutoff invalid |
-| Predict | `predict` → `fit` + `score` | nearest, flags, t_end | ActiveCutoff neu; `(score, sampled)[]` |
 | Age | `model.age` | timestamps | `age` / `age_at` aller Observer |
 | Core | `process_core` | … | `ProcessCore` (nach Observe) |
-| Full | `process` | … | Outcomes + Age |
+| Full | `process` | … | Outcomes + Age; Predict siehe PREDICT |
 
 ---
 
@@ -227,10 +184,10 @@ Observe selbst ist nie parallelisiert (mutiert `obs_count` / RankCache).
 
 | Pfad | Relevanz |
 | --- | --- |
-| `src/pipeline.rs` | `query`, `observe`, `predict`, `process_core`, `process` |
+| `src/pipeline.rs` | `query`, `observe`, `process_core`, `process` |
 | `src/model.rs` | `observe_with`, `fit`, `age`, Density/`ensure_*` |
 | `src/observer.rs` | `StreamMeta`, `batch_age`, faded counts |
-| `src/search.rs` | `score`, Active-Filter / `knn_active`-Fallback |
 | `src/complementarity.rs` | `w(o)` / `observer_complementarity_weights` |
 | `docs/SAMPLE.md` | Sample/Replace vor Observe |
+| `docs/PREDICT.md` | Score nach Observe |
 | `../sdostream-clust/src/pipeline.rs` | `process_core` + Cluster danach |
