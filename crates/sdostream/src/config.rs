@@ -23,6 +23,24 @@ impl Default for StreamBatchMode {
     }
 }
 
+/// How mid-batch sampling repairs complementarity weights `w(p)` after a replace.
+///
+/// Observe neighbor lists stay correct in every mode. [`SampleRepair::Full`] patches them
+/// eagerly inside `sample`. [`SampleRepair::Candidate`] and [`SampleRepair::Frozen`] leave
+/// that to one post-sample `requery`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum SampleRepair {
+    /// After every replace: patch every row's `nearest`, lazily refresh dirty `w(p)`
+    /// (neighbor-list change or density-affected neighbor), redraw budget `l`.
+    #[default]
+    Full,
+    /// Refresh `w` only for the current winner, and only when an observer inserted earlier
+    /// in this chunk would enter that row's **start** nearest. No budget redraw.
+    Candidate,
+    /// Keep the initial `w` and `l` for the whole chunk.
+    Frozen,
+}
+
 /// Streaming SDO hyperparameters: shared [`SdoConfig`] plus memory length `T`.
 #[derive(Debug, Clone)]
 pub struct SdoStreamConfig {
@@ -38,6 +56,9 @@ pub struct SdoStreamConfig {
     /// Complementarity-weighted sampling (`w(p)`): parallel IPW via `sample_mask` + density weights.
     /// Applies to both `fit` and `fit_predict` when enabled.
     pub importance_weighted_sampling: bool,
+    /// Mid-batch repair of `w(p)` when sampling IPW is on. Ignored when IPW is off
+    /// except that [`SampleRepair::Full`] still maintains live `nearest` inside `sample`.
+    pub sample_repair: SampleRepair,
     /// Complementarity-weighted observe hits (`w(o)`). Off → `+1`.
     pub importance_weighted_observe: bool,
     /// Density ratio `r` at which complementarity weight is neutral (`w = 1`).
@@ -57,6 +78,7 @@ impl SdoStreamConfig {
             initial: InitialModelSpec::default(),
             target_sampling_rate: 2.0,
             importance_weighted_sampling: true,
+            sample_repair: SampleRepair::Full,
             importance_weighted_observe: false,
             neutral_ratio: 1.0,
             max_weight: 2.0,
@@ -95,6 +117,11 @@ impl SdoStreamConfig {
 
     pub fn with_importance_weighted_sampling(mut self, enabled: bool) -> Self {
         self.importance_weighted_sampling = enabled;
+        self
+    }
+
+    pub fn with_sample_repair(mut self, repair: SampleRepair) -> Self {
+        self.sample_repair = repair;
         self
     }
 

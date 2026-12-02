@@ -84,6 +84,7 @@ let scores_only = stream.score(&data, n_rows)?;
 | `target_sampling_rate` | Target samples per time unit (default `2.0`) |
 | `rho` | Fraction of idle observers |
 | `importance_weighted_sampling` | Complementarity IPW for sample keys (default **true**) |
+| `sample_repair` | Mid-batch `w(p)` repair: `Full` (default), `Candidate`, or `Frozen` |
 | `importance_weighted_observe` | Weight observe increments by `w(o)` (default **false**) |
 | `neutral_ratio` / `max_weight` | IPW curve (`1.0` / `2.0`) |
 | `complementarity_ratio_agg` | Aggregate for `r = agg(d/cutoff_x)` (default geometric mean) |

@@ -25,7 +25,7 @@ pub use sdo::ObserverIndex;
 #[cfg(feature = "profile")]
 pub use sdo::{ProfileReport, ProfileSection, SectionStats};
 pub use sdostream::{
-    ComplementarityRatioAgg, InitialCounts, InitialModelSpec, InitialPoints, SdoStreamConfig,
-    StreamBatchMode,
+    ComplementarityRatioAgg, InitialCounts, InitialModelSpec, InitialPoints, SampleRepair,
+    SdoStreamConfig, StreamBatchMode,
 };
 pub use stream::SdoStreamClust;

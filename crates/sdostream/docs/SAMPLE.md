@@ -25,17 +25,18 @@ OUTPUT (pro Zeile):
 PIPELINE process(points, timestamps):
   0. model.fit(last_batch_end_time)          # Active-Cutoff warmen (Snapshot)
   1. nearest ← live QUERY(model, points)     # Rayon wenn n > 1
-  2. (flags, replaces, nearest) ← SAMPLE(...)  # nearest_w inkrementell; lazy w(p)
-  3. OBSERVE(nearest)                        # live Hits; optional w(o)
-  4. scores ← PREDICT(nearest)               # fit; Actives aus nearest / knn_active
-  5. AGE(timestamps)                         # sequentiell
-  6. session.last_batch_end_time ← t_chunk_end
+  2. (flags, replaces, nearest) ← SAMPLE(...)  # Repair-Modus steuert w(p) und nearest
+  3. wenn Repair ≠ Full: REQUERY(nearest)    # ein paralleler Layer-C-Pass
+  4. OBSERVE(nearest)                        # live Hits; optional w(o)
+  5. scores ← PREDICT(nearest)               # fit; Actives aus nearest / knn_active
+  6. AGE(timestamps)                         # sequentiell
+  7. session.last_batch_end_time ← t_chunk_end
 ```
 
 - **Incremental** = dieselbe Pipeline mit `n = 1` (`process_point` → `process`).
 - **Parallel `{ chunk_size }`** = dieselbe Pipeline auf Chunks; Query/Predict parallel lesend, Sample sequentiell.
 
-`process_core` stoppt nach Observe (ohne Predict/Age); `process` hängt Predict + Age an. Kein separates Post-Sample-Requery — Sample liefert die Observe-`nearest`.
+`process_core` stoppt nach Observe (ohne Predict/Age); `process` hängt Predict + Age an. `SampleRepair::Full` (Default) pflegt Observe-`nearest` im Sample. `Candidate` und `Frozen` lassen die Start-Query stehen und lassen `process_core` einmal `requery` aufrufen.
 
 ---
 
@@ -66,7 +67,7 @@ Bei GeometricMean zählen nur strikt positive endliche Ratios.
 | Wann | `importance_weighted_sampling == true` (Default) |
 | Input | Working-Copy von `nearest` (live-Patches) + lazy Density (`ensure_model_density`) |
 | Wirkung | Budget `E[l] ≈ rate · Δt · mean(w)`; Ranking-Keys `s_i / w_i` |
-| Mid-batch | nach jedem Replace: dirty Zeilen lazy neu (RkNN-affected ∩ nearest, oder neuer Obs näher) |
+| Mid-batch | `sample_repair`: Full (dirty `w` + `l`), Candidate (nur Sieger, nur bei nahem Insert), Frozen (nie) |
 
 Intuition: großes `d / cutoff` (dünne Region) → großes `w` → eher Sample. Nach Insert in der Nähe sinkt `w` benachbarter Batch-Punkte → weniger Doppel-Samples.
 
@@ -115,67 +116,79 @@ key[i] ← s[i]               # ungewichtet
 
 ## Sequentielles Sample/Replace (`pipeline::sample`)
 
+`SampleRepair` (Default `Full`):
+
+| Modus | `w` nach einem Replace | `l` | `nearest` für Observe |
+| --- | --- | --- | --- |
+| `Full` | alle dirty Zeilen (Listenänderung oder `nearest ∩ affected`) | jedes Mal neu, meist `l' = l` | eager im Loop |
+| `Candidate` | nur der aktuelle Sieger, und nur wenn ein früherer Insert in dessen **Start**-`nearest` käme; dann neu ranken | Startwert | ein `requery` nach dem Sample |
+| `Frozen` | bleibt der Startwert | Startwert | ein `requery` nach dem Sample |
+
+Ohne Sampling-IPW ist `w = 1`. `Full` patcht `nearest` trotzdem eager. `Candidate` und `Frozen` überlassen das dem Requery.
+
 ```text
 SAMPLE(model, nearest, points, timestamps, last_batch_end):
 
-  nearest_w ← clone(nearest)             # live Working-Copy → Rückgabe für Observe
+  nearest_w ← clone(nearest)             # Full: Working-Copy; sonst Start-Query
 
   if IPW:
-      refresh_density()                  # einmal warm starten
+      refresh_density()
       w[i] ← complementarity(nearest_w[i], ensure_density)
   else:
       w[i] ← 1
 
-  s[i] ~ U(0,1)                          # einmal merken, nie neu würfeln
+  s[i] ~ U(0,1)
   budget_template ← rng.clone()
   l ← Binomial(n, p(mean(w))) mit budget_template.clone()
 
-  worst_q ← observers_worst_first(..., limit=k)
-  sampled_count ← 0
-  replaces ← []
-
   while (l − sampled_count) > 0:
-      # dirty ⇒ nur w neu (nearest_w wurde eagerly gepatcht)
-      for i dirty und nicht gesampelt:
-          w[i] ← complementarity(nearest_w[i], ensure_density)
-          dirty[i] ← false
+      if repair = Full und IPW:
+          for i dirty und nicht gesampelt:
+              w[i] ← complementarity(nearest_w[i], ensure_density)
+              dirty[i] ← false
+          i* ← argmin s[i]/w[i]
+      if repair = Candidate und IPW:
+          wiederholen bis stabil:
+              i* ← argmin s[i]/w[i]
+              wenn ein inserted mit d ≤ k-te der Start-nearest[i*] (oder Liste < x):
+                  w[i*] ← complementarity(patch(Start-nearest[i*], replaces))
+              sonst: break
+      if repair = Frozen:
+          i* ← argmin s[i]/w[i]          # w unverändert
 
-      i* ← argmin_{ungesampelt} s[i]/w[i]
-      ev ← replace(worst_q.pop, point[i*], t[i*])   # oder break wenn Queue leer
-      freeze w[i*]; sampled_flags[i*] ← true
-      sampled_count ← sampled_count + 1
+      ev ← replace(...)
+      sampled_flags[i*] ← true
 
-      # RkNN-affected schon in model.replace markiert (Density = None)
-      for i ungesampelt:
-          # A) removed ∈ nearest_w → Layer-C patch; Full-Requery nur wenn Patch failt
-          # B) inserted näher als k-ter → lokaler Insert (kein Full-Requery)
-          # C) nur Neighbor in affected → nearest_w unverändert
-          nearest_changed ← apply_event_to_nearest_w(nearest_w[i], ev)
-          density_dirty ← nearest_w[i] ∩ affected ≠ ∅
-          if nearest_changed or density_dirty:
-              dirty[i] ← true   # w neu; nicht automatisch requery
+      if repair = Full:
+          for i:
+              nearest_changed ← apply_event_to_nearest_w(nearest_w[i], ev)
+              density_dirty ← nearest_w[i] ∩ affected ≠ ∅
+              if nearest_changed or density_dirty: dirty[i] ← true
+          l ← Binomial(n, p(mean(w))) mit budget_template.clone()
 
       replaces.push(ev)
-
-      # Budget immer neu mit demselben Seed; meist l' = l
-      l ← Binomial(n, p(mean(w))) mit budget_template.clone()
-      # gesampelte w bleiben frozen in mean(w)
 
   return (sampled_flags, replaces, nearest_w)
 ```
 
-Distanzen nur über `distance_point_to_observer` / Tree-kNN (mtree-ε). Predict filtert Actives aus dieser Liste (Fallback `knn_active` wenn &lt; `m` Actives).
+Full-Patches: removed ∈ Liste → Layer C, Full-Requery nur wenn der Patch failt; inserted näher als k-ter → lokaler Insert; nur Density-`affected` → Liste bleibt, `w` wird lazy neu.
+
+Candidate prüft die Nähe nur am Sieger und gegen die **Start**-Liste, nicht gegen eine schon gepatchte Working-Copy. Dafür reicht eine Distanz pro bisherigem Insert. Density-Änderungen ohne neuen Neighbor zählen nicht.
+
+Das Observe-Requery für Candidate/Frozen ist [`requery`](../src/pipeline.rs): pro Zeile `try_patch_nearest` über alle `ReplaceEvent`s, parallel bei `n > 1`. „removed ∈ nearest“ wäre per Index-Scan kostenlos erkennbar; „inserted wäre nearest“ braucht dieselbe Distanz und lässt sich nicht aus dem M-Tree lesen, weil Batch-Punkte nicht im Baum stehen. Der Candidate-Check ersetzt diesen Pass nicht.
+
+Distanzen nur über `distance_point_to_observer` / Tree-kNN (mtree-ε). Predict filtert Actives aus der Observe-Liste (Fallback `knn_active` wenn &lt; `m` Actives).
 
 Zufallszahlen:
 
 | Was | Wann | Danach |
 | --- | --- | --- |
-| `s[i]` | einmal am Chunk-Start | nur merken; Key = `s[i]/w[i]` mit aktualisiertem `w` |
-| Budget `l` | Start **und nach jedem Sample** | RNG-Snapshot; Ergebnis ändert sich nur selten (`l' = l`) |
+| `s[i]` | einmal am Chunk-Start | nur merken; Key = `s[i]/w[i]` |
+| Budget `l` | Start; bei `Full` auch nach jedem Sample | RNG-Snapshot; `Candidate`/`Frozen` behalten das Start-`l` |
 
 Replace liefert `ReplaceEvent { removed, inserted, affected }`. Density der Affected bleibt lazy bis `ensure_model_density`. Neue Observer kommen nicht zurück in `worst_q` (≤ `k` Replaces / Chunk).
 
-Mid-batch-`nearest_w` für `w(p)`: **live**, inkrementell (A/B/C oben). Dieselbe Liste geht an Observe; Predict filtert Actives (siehe [OBSERVE.md](OBSERVE.md)).
+Bei `Full` ist Mid-batch-`nearest` live und geht direkt an Observe. Bei `Candidate`/`Frozen` kommt Observe-`nearest` aus einem Requery nach dem Sample (siehe [OBSERVE.md](OBSERVE.md)).
 
 ---
 
@@ -192,7 +205,7 @@ Config: `StreamBatchMode::{ Incremental | Parallel { chunk_size } }` (Default: I
 | --- | --- | --- |
 | Δt | pro Punkt: `t_i − last_batch_end` | pro Chunk: `t_last − last_batch_end` |
 | Query sieht | alle vorherigen Replaces sofort | **Snapshot** am Chunk-Start |
-| Sample | sequentiell (n=1 trivial) | sequentiell im Chunk; lazy `w` zwischen Replaces |
+| Sample | sequentiell (n=1 trivial) | sequentiell im Chunk; `w`-Repair laut `sample_repair` |
 | Semantik | exakt online | Query approximiert auf Snapshot |
 
 ### Was parallel / was sequentiell?
@@ -213,7 +226,7 @@ Config: `StreamBatchMode::{ Incremental | Parallel { chunk_size } }` (Default: I
 | --- | --- | --- | --- |
 | Query | `query` / `query_point` | model, points, `fit_only` | `nearest[i]` = `x` Nachbarn |
 | Sample | `sample` | model, config, nearest, points, ts, last_batch_end, rng | `(flags, ReplaceEvent[], nearest_w)` |
-| (Helper) | `requery` / Layer-C | — | nur noch intern/Tests; kein Pipeline-Schritt nach Sample |
+| Requery | `requery` | nearest, replaces | nur `Candidate`/`Frozen`: ein Pass vor Observe |
 | Observe | `observe` | model, config, nearest, … | `obs_count`-Updates |
 | Predict | `predict` | model, nearest, flags, chunk_end | `Vec<(score, sampled)>` |
 | Core | `process_core` | … | `ProcessCore { nearest, sampled_flags, sampled, replaces }` |
@@ -227,7 +240,8 @@ Config: `StreamBatchMode::{ Incremental | Parallel { chunk_size } }` (Default: I
 | Parameter | Default | Rolle |
 | --- | --- | --- |
 | `target_sampling_rate` | `2.0` | Samples pro Zeiteinheit; `E[l] ≈ rate · Δt · mean(w)` |
-| `importance_weighted_sampling` | `true` | `w(p)` + lazy mid-batch Refresh |
+| `importance_weighted_sampling` | `true` | `w(p)` |
+| `sample_repair` | `Full` | `Full` / `Candidate` / `Frozen` |
 | `importance_weighted_observe` | `false` | `w(o)` → Hits |
 | `neutral_ratio` | `1.0` | `r` mit `w = 1` |
 | `max_weight` | `2.0` | Asymptote der tanh-Kurve (`> 1`) |

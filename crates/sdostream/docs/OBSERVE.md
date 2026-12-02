@@ -79,7 +79,7 @@ for each point p_i:              # parallel wenn n > 1
 
 - Immer **live** `knn` (nicht `knn_active`) — Observe und Sampling-IPW brauchen live-`x`-NN.
 - Distanzen sind **ε-aware** (mtree Identity-ε über Tree / `distance_point_to_observer`).
-- Danach Sample: liefert dieselbe Liste als gepflegte `nearest_w` zurück (kein Post-Sample-Requery). Details: [SAMPLE.md](SAMPLE.md).
+- Danach Sample. `SampleRepair::Full` liefert die gepflegte `nearest`-Liste. `Candidate` und `Frozen` lassen sie stehen; `process_core` macht ein Requery vor Observe. Details: [SAMPLE.md](SAMPLE.md).
 
 ---
 
@@ -116,7 +116,7 @@ OBSERVE_WITH(nearest, point, now, fit_only, weight_of):
           fit(now)                                # nur dieser Fallback-Pfad
           to_observe ← knn_active(point, x, seed_from_nearest)
   else:
-      to_observe ← nearest                        # live Liste aus Sample
+      to_observe ← nearest                        # Full: live aus Sample; sonst ein Requery davor
 
   for (obs, _) in to_observe.take(x):
       if !has_observer(obs): continue
@@ -134,7 +134,7 @@ OBSERVE_WITH(nearest, point, now, fit_only, weight_of):
 | | |
 | --- | --- |
 | Hits | bis zu `x` Einträge aus `to_observe` (Reihenfolge = Distanzordnung) |
-| Liste | live aus Sample wenn `len ≥ x`; sonst Requery (live bei `fit_only`, sonst active) |
+| Liste | `Full`: live aus Sample. `Candidate`/`Frozen`: ein `requery` nach Sample. Fallback wenn `len < x` |
 | `fit_only` | Score-Pfad aus; Observe-IPW aus (`w(o)` nur wenn `!fit_only`) |
 | Side-effects | `obs_count`, `obs_at`, RankCache-Beiträge; ActiveCutoff **nur invalid**, nicht neu berechnet |
 

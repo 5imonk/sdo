@@ -103,6 +103,11 @@ impl SdoStreamClustConfig {
         self
     }
 
+    pub fn with_sample_repair(mut self, repair: sdostream::SampleRepair) -> Self {
+        self.stream = self.stream.with_sample_repair(repair);
+        self
+    }
+
     pub fn with_neutral_ratio(mut self, neutral_ratio: f64) -> Self {
         self.stream = self.stream.with_neutral_ratio(neutral_ratio);
         self

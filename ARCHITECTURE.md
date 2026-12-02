@@ -186,7 +186,7 @@ flowchart TB
 | Typ | Rolle |
 | --- | ----- |
 | `SdoStream` | Controller: Config, Modell, RNG, Session |
-| `SdoStreamConfig` | `base: SdoConfig` + Memory `t`, Batch-Mode, Init, Sampling, IPW-Flags |
+| `SdoStreamConfig` | `base: SdoConfig` + Memory `t`, Batch-Mode, Init, Sampling, IPW-Flags, `SampleRepair` |
 | `SdoStreamModel` | Core + `stream_meta` + `fading` + `RankCache` + optional `CutoffCache` |
 | `StreamMeta` | Pro Observer: `obs_at`, `age`, `age_at` |
 | `RankCache` | Faded Count-Summe und `worst_index` |
@@ -235,7 +235,13 @@ w = max_weight · tanh(γ · r)
 
 Defaults: Sampling-IPW an, Observe-IPW aus; `neutral_ratio = 1`, `max_weight = 2`, Agg = geometric mean. Sampling-Keys: `s_i / w_i` (`s_i` einmal merken).
 
-Sample-Phase ist **sequentiell**: nach jedem Replace RkNN-affected Observer nur invalidieren; `nearest_w` inkrementell (Remove→Patch/Requery-only-on-fail, näherer Insert→lokal, sonst unverändert; Distanzen ε-aware); dirty Zeilen lazy nur `w(p)` via `ensure_model_density`. Budget `l` mit demselben RNG-Snapshot neu ziehen (meist `l' = l`). `sample` gibt `nearest_w` zurück — **kein** separates Post-Sample-Requery; Observe nutzt diese Liste, Predict filtert Actives.
+Sample-Phase ist **sequentiell**. `SampleRepair` (Default `Full`) steuert den Mid-Batch-Aufwand bei Sampling-IPW:
+
+- **Full:** nach jedem Replace `nearest` für alle Zeilen inkrementell (Remove→Patch/Requery-only-on-fail, näherer Insert→lokal, sonst unverändert; Distanzen ε-aware); dirty Zeilen (Listenänderung oder Density-`affected`) lazy nur `w(p)` via `ensure_model_density`; Budget `l` mit demselben RNG-Snapshot neu (meist `l' = l`). Observe nutzt diese Liste, kein zweites Requery.
+- **Candidate:** `w` nur für den aktuellen Sieger, und nur wenn ein in diesem Chunk neu eingesetzter Observer in dessen Start-`nearest` käme (`d ≤ k-te`, kürzere Liste immer). Danach neu ranken (`s/w`). Kein `l`-Update, kein Density-only-Dirty.
+- **Frozen:** `w` und `l` bleiben die Startwerte.
+
+Candidate und Frozen patchen `nearest` nicht im Sample-Loop. `process_core` macht danach **ein** paralleles `requery` (Layer C, Full nur wenn die Liste kürzer als `x` bleibt), dann Observe. Predict filtert Actives. Batch-Punkte liegen nicht im M-Tree, deshalb ist „neuer Observer wäre Neighbor“ ohne eine Distanz pro Zeile nicht markierbar.
 
 Detail (Pseudocode, Incremental vs Parallel, I/O): [crates/sdostream/docs/SAMPLE.md](crates/sdostream/docs/SAMPLE.md).
 

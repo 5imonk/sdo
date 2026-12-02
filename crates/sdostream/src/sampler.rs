@@ -2,8 +2,8 @@
 //!
 //! The pipeline draws `l ~ Binomial(n, p)` and ranks rows by keys `s_i` (unweighted) or
 //! `s_i / w_i` (IPW). With complementarity IPW, [`crate::pipeline::sample`] runs a **sequential**
-//! loop: per-row `s_i` are drawn once and kept; after each replace, dirty `w(p)` are refreshed
-//! lazily and `l` is recomputed with the same budget RNG snapshot (usually `l' = l`).
+//! loop and [`crate::config::SampleRepair`] decides whether `w(p)` is refreshed (`Full`,
+//! `Candidate`, or `Frozen`). `Full` also redraws `l` (usually `l' = l`).
 //!
 //! - Unweighted: `p = (target_rate * batch_time) / n`, keys `s_i ~ U(0,1)`.
 //! - Weighted (IPW): `p = (target_rate * batch_time * mean(w)) / n`, keys `s_i / w_i`
