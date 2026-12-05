@@ -148,6 +148,11 @@ button.icon-btn {
   font-size: 0.95rem;
 }
 
+button.icon-btn.danger-icon {
+  color: var(--danger);
+  background: transparent;
+}
+
 .dataset-columns {
   display: flex;
   gap: 1.25rem;
@@ -346,7 +351,7 @@ details.panel.stack > :not(summary) {
   max-width: 36rem;
 }
 
-.report-select select {
+.control.report-select select {
   width: 100%;
 }
 
@@ -626,17 +631,38 @@ details.panel:not([open]) > summary {
 }
 
 .stats {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(140px, 1fr));
+  display: flex;
+  flex-wrap: wrap;
   gap: 0.75rem;
   margin-bottom: 1rem;
+  align-items: stretch;
 }
 
-.stat {
+.stat-group {
+  flex: var(--kpis, 1) 1 0;
+  min-width: min(100%, calc(var(--kpis, 1) * 6.5rem));
   background: var(--panel);
   border: 1px solid var(--border);
   border-radius: 10px;
-  padding: 0.75rem 0.9rem;
+  padding: 0.65rem 0.85rem 0.75rem;
+}
+
+.stat-group .group-label {
+  color: var(--muted);
+  font-size: 0.72rem;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  margin-bottom: 0.35rem;
+}
+
+.group-stats {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.65rem 1.1rem;
+}
+
+.stat {
+  min-width: 4.5rem;
 }
 
 .stat .label {
@@ -652,13 +678,34 @@ details.panel:not([open]) > summary {
 }
 
 .stat .spread,
-.num .spread {
+.num .spread,
+.chart-head h3 .spread {
   display: block;
   margin-top: 0.12rem;
   color: var(--muted);
   font-size: 0.72rem;
   font-weight: 400;
   line-height: 1.2;
+}
+
+.chart-row {
+  display: flex;
+  gap: 0.75rem;
+  align-items: stretch;
+  margin-bottom: 1rem;
+}
+
+.chart-row .chart-wrap {
+  margin-bottom: 0;
+  min-width: 0;
+}
+
+.chart-row .chart-wrap.cluster {
+  flex: 3 1 0;
+}
+
+.chart-row .chart-wrap.outlier {
+  flex: 2 1 0;
 }
 
 .chart-wrap {
@@ -797,6 +844,12 @@ table.data td.run {
   text-align: left;
   white-space: nowrap;
   padding-left: 1rem;
+}
+
+table.data td.run .row-actions {
+  flex-wrap: nowrap;
+  margin-bottom: 0;
+  gap: 0.3rem;
 }
 
 table.data th.star,

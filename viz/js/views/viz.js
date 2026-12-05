@@ -57,15 +57,29 @@ export async function mount(root) {
 
   const stats = el("div", { className: "stats" });
   const statNodes = {};
-  for (const [key, label] of [
-    ["ari", "ARI"],
-    ["nmi", "NMI"],
-    ["purity", "Purity"],
-  ]) {
-    const value = el("div", { className: "value", text: "–" });
-    statNodes[key] = value;
-    stats.appendChild(el("div", { className: "stat" }, [el("div", { className: "label", text: label }), value]));
+  function statGroup(title, items) {
+    const values = el("div", { className: "group-stats" });
+    for (const [key, label] of items) {
+      const value = el("div", { className: "value", text: "–" });
+      statNodes[key] = value;
+      values.appendChild(el("div", { className: "stat" }, [el("div", { className: "label", text: label }), value]));
+    }
+    return el("div", { className: "stat-group" }, [
+      el("div", { className: "group-label", text: title }),
+      values,
+    ]);
   }
+  stats.append(
+    statGroup("Cluster / Label", [
+      ["ari", "ARI"],
+      ["nmi", "NMI"],
+      ["purity", "Purity"],
+    ]),
+    statGroup("Outlier", [
+      ["roc", "ROC AUC"],
+      ["ap", "AP"],
+    ])
+  );
   root.appendChild(stats);
 
   const frame = el("iframe", { className: "viz-frame", title: "Scatter" });
@@ -91,6 +105,8 @@ export async function mount(root) {
     statNodes.ari.textContent = fmt(trial?.mean_ari);
     statNodes.nmi.textContent = fmt(trial?.mean_nmi);
     statNodes.purity.textContent = fmt(trial?.mean_purity);
+    statNodes.roc.textContent = fmt(trial?.mean_outlier_roc_auc ?? trial?.median_outlier_roc_auc);
+    statNodes.ap.textContent = fmt(trial?.mean_outlier_ap ?? trial?.median_outlier_ap);
     params.textContent = paramLine(trial, item.report.replay, "   ");
     const scatter = trial?.scatters?.[0];
     frame.src = scatter ? `/${scatter}` : "about:blank";
@@ -120,6 +136,6 @@ export async function mount(root) {
 
 function fmt(value) {
   const n = Number(value);
-  return Number.isFinite(n) ? n.toFixed(4) : "–";
+  return Number.isFinite(n) ? n.toFixed(3) : "–";
 }
 

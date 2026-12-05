@@ -5,9 +5,10 @@ import { loadCsv } from "../csv.js";
 import { mountLogDock, unmountLogDock } from "../logdock.js";
 
 let chart = null;
+let outlierChart = null;
 let searchChart = null;
 let searchView = "box";
-let searchMetric = "ari";
+let searchMetrics = ["ari"];
 let activeView = "box";
 let activePlot = null;
 let searchPlot = null;
@@ -15,6 +16,16 @@ let pollTimer = null;
 let logDock = null;
 
 const PAGE_SIZE = 40;
+
+const METRICS = [
+  ["ari", "ARI", "#5b9fd4"],
+  ["nmi", "NMI", "#5cad7a"],
+  ["purity", "Purity", "#d4a05b"],
+  ["outlier_roc_auc", "ROC", "#c47ad4"],
+  ["outlier_ap", "AP", "#d46a6a"],
+];
+
+const OUTLIER_METRICS = ["outlier_roc_auc", "outlier_ap"];
 
 export function unmount() {
   if (pollTimer != null) {
@@ -43,8 +54,10 @@ const HP_KEYS = [
 export async function mount(root) {
   unmount();
   destroyChart(chart);
+  destroyChart(outlierChart);
   destroyChart(searchChart);
   chart = null;
+  outlierChart = null;
   searchChart = null;
 
   root.appendChild(
@@ -84,33 +97,61 @@ export async function mount(root) {
 
   const stats = el("div", { className: "stats" });
   const statNodes = {};
-  for (const [key, label] of [
-    ["ari", "ARI"],
-    ["nmi", "NMI"],
-    ["purity", "Purity"],
-    ["elapsed", "Laufzeit"],
-    ["trial", "Trial"],
-  ]) {
-    const value = el("div", { className: "value", text: "–" });
-    statNodes[key] = value;
-    stats.appendChild(el("div", { className: "stat" }, [el("div", { className: "label", text: label }), value]));
+  function statGroup(title, items) {
+    const values = el("div", { className: "group-stats" });
+    for (const [key, label] of items) {
+      const value = el("div", { className: "value", text: "–" });
+      statNodes[key] = value;
+      values.appendChild(el("div", { className: "stat" }, [el("div", { className: "label", text: label }), value]));
+    }
+    const group = el("div", { className: "stat-group" }, [
+      el("div", { className: "group-label", text: title }),
+      values,
+    ]);
+    group.style.setProperty("--kpis", String(items.length));
+    return group;
   }
+  stats.append(
+    statGroup("Cluster / Label", [
+      ["ari", "ARI"],
+      ["nmi", "NMI"],
+      ["purity", "Purity"],
+    ]),
+    statGroup("Lauf", [
+      ["elapsed", "Zeit"],
+      ["trial", "Trial"],
+    ]),
+    statGroup("Outlier", [
+      ["roc", "ROC AUC"],
+      ["ap", "AP"],
+    ])
+  );
   root.appendChild(stats);
 
   const canvas = el("canvas");
+  const outlierCanvas = el("canvas");
+  const activeTitle = el("h3", { text: "Cluster" });
   const activeBarBtn = el("button", { type: "button", className: "chart-toggle", text: "Balken" });
   const activeBoxBtn = el("button", { type: "button", className: "chart-toggle", text: "Boxplot" });
-  const chartWrap = el("div", { className: "chart-wrap" }, [
-    el("div", { className: "chart-head" }, [
-      el("h3", { text: "Aktiver Lauf — ARI / NMI / Purity" }),
-      el("div", { className: "chart-toggle-row" }, [activeBarBtn, activeBoxBtn]),
+  const outlierBarBtn = el("button", { type: "button", className: "chart-toggle", text: "Balken" });
+  const outlierBoxBtn = el("button", { type: "button", className: "chart-toggle", text: "Boxplot" });
+  const chartRow = el("div", { className: "chart-row" }, [
+    el("div", { className: "chart-wrap cluster" }, [
+      el("div", { className: "chart-head" }, [
+        activeTitle,
+        el("div", { className: "chart-toggle-row" }, [activeBarBtn, activeBoxBtn]),
+      ]),
+      el("div", { className: "plot" }, [canvas]),
     ]),
-    el("div", { className: "plot" }, [canvas]),
+    el("div", { className: "chart-wrap outlier" }, [
+      el("div", { className: "chart-head" }, [
+        el("h3", { text: "Outlier" }),
+        el("div", { className: "chart-toggle-row" }, [outlierBarBtn, outlierBoxBtn]),
+      ]),
+      el("div", { className: "plot" }, [outlierCanvas]),
+    ]),
   ]);
-  root.appendChild(chartWrap);
-  const fileTable = el("div", { className: "table-wrap" });
-  fileTable.hidden = true;
-  root.appendChild(fileTable);
+  root.appendChild(chartRow);
 
   const einzelHost = el("div", { className: "table-wrap" });
   root.appendChild(einzelHost);
@@ -118,14 +159,15 @@ export async function mount(root) {
   const searchCanvas = el("canvas");
   const searchBarBtn = el("button", { type: "button", className: "chart-toggle", text: "Balken" });
   const searchBoxBtn = el("button", { type: "button", className: "chart-toggle", text: "Boxplot" });
-  const searchMetricBtns = ["ari", "nmi", "purity"].map((key) => {
-    const btn = el("button", { type: "button", className: "chart-toggle", text: key.toUpperCase() });
+  const searchMetricBtns = METRICS.map(([key, label]) => {
+    const btn = el("button", { type: "button", className: "chart-toggle", text: label });
     btn.dataset.metric = key;
     return btn;
   });
+  const searchTitle = el("h3", { text: "Suche" });
   const searchWrap = el("div", { className: "chart-wrap" }, [
     el("div", { className: "chart-head" }, [
-      el("h3", { text: "Suche" }),
+      searchTitle,
       el("div", { className: "chart-toggle-row" }, [
         el("div", { className: "chart-toggle-group" }, searchMetricBtns),
         el("div", { className: "chart-toggle-group" }, [searchBarBtn, searchBoxBtn]),
@@ -148,25 +190,34 @@ export async function mount(root) {
 
   function paintActive() {
     destroyChart(chart);
+    destroyChart(outlierChart);
     chart = null;
-    activeBarBtn.classList.toggle("active", activeView === "bar");
-    activeBoxBtn.classList.toggle("active", activeView === "box");
+    outlierChart = null;
+    for (const btn of [activeBarBtn, outlierBarBtn]) btn.classList.toggle("active", activeView === "bar");
+    for (const btn of [activeBoxBtn, outlierBoxBtn]) btn.classList.toggle("active", activeView === "box");
     if (!activePlot) return;
-    const ctx = canvas.getContext("2d");
-    if (activeView === "box") {
-      chart = boxChart(ctx, { labels: activePlot.labels, datasets: activePlot.boxes, yTitle: "Score" });
-    } else {
-      chart = barChart(ctx, { labels: activePlot.labels, datasets: activePlot.bars, yTitle: "Score" });
-    }
+    const draw = (target, keys) => {
+      const bars = activePlot.bars.filter((ds) => keys.includes(ds.key));
+      const boxes = activePlot.boxes.filter((ds) => keys.includes(ds.key));
+      const ctx = target.getContext("2d");
+      if (activeView === "box") return boxChart(ctx, { labels: activePlot.labels, datasets: boxes, yTitle: "Score" });
+      return barChart(ctx, { labels: activePlot.labels, datasets: bars, yTitle: "Score" });
+    };
+    chart = draw(canvas, ["ari", "nmi", "purity"]);
+    outlierChart = draw(outlierCanvas, ["outlier_roc_auc", "outlier_ap"]);
   }
-  activeBarBtn.addEventListener("click", () => {
-    activeView = "bar";
-    paintActive();
-  });
-  activeBoxBtn.addEventListener("click", () => {
-    activeView = "box";
-    paintActive();
-  });
+  for (const btn of [activeBarBtn, outlierBarBtn]) {
+    btn.addEventListener("click", () => {
+      activeView = "bar";
+      paintActive();
+    });
+  }
+  for (const btn of [activeBoxBtn, outlierBoxBtn]) {
+    btn.addEventListener("click", () => {
+      activeView = "box";
+      paintActive();
+    });
+  }
 
   function elapsedForDisplay(_rowOrReport, elapsed) {
     if (elapsed == null || elapsed === "") return null;
@@ -179,15 +230,18 @@ export async function mount(root) {
     searchChart = null;
     searchBarBtn.classList.toggle("active", searchView === "bar");
     searchBoxBtn.classList.toggle("active", searchView === "box");
-    for (const btn of searchMetricBtns) btn.classList.toggle("active", btn.dataset.metric === searchMetric);
+    for (const btn of searchMetricBtns) {
+      btn.classList.toggle("active", searchMetrics.includes(btn.dataset.metric));
+    }
     if (!searchPlot) return;
+    const view = searchSlice(searchPlot, searchMetrics);
+    const limited = searchMetrics.length > 1 && searchPlot.labels.length > 40;
+    searchTitle.textContent = limited ? "Suche — 40 beste" : "Suche";
     const ctx = searchCanvas.getContext("2d");
-    const bars = searchPlot.bars.filter((ds) => ds.key === searchMetric);
-    const boxes = searchPlot.boxes.filter((ds) => ds.key === searchMetric);
     if (searchView === "box") {
-      searchChart = boxChart(ctx, { labels: searchPlot.labels, datasets: boxes, yTitle: "Score" });
+      searchChart = boxChart(ctx, { labels: view.labels, datasets: view.boxes, yTitle: "Score" });
     } else {
-      searchChart = barChart(ctx, { labels: searchPlot.labels, datasets: bars, yTitle: "Score" });
+      searchChart = barChart(ctx, { labels: view.labels, datasets: view.bars, yTitle: "Score" });
     }
   }
   searchBarBtn.addEventListener("click", () => {
@@ -200,29 +254,36 @@ export async function mount(root) {
   });
   for (const btn of searchMetricBtns) {
     btn.addEventListener("click", () => {
-      searchMetric = btn.dataset.metric;
+      const key = btn.dataset.metric;
+      if (searchMetrics.includes(key)) {
+        if (searchMetrics.length > 1) searchMetrics = searchMetrics.filter((item) => item !== key);
+      } else if (searchMetrics.length < 2) {
+        searchMetrics = [...searchMetrics, key];
+      } else {
+        searchMetrics = [searchMetrics[0], key];
+      }
       paintSearch();
     });
   }
 
-  function setKpis({ ari, nmi, purity, elapsed, elapsedMin, elapsedMax, trial, spans, vizSeed }) {
+  function setActiveTitle(trial) {
+    statNodes.trial.textContent = trial == null || trial === "" ? "–" : String(trial);
+  }
+
+  function setKpis({ ari, nmi, purity, roc, ap, elapsed, elapsedMin, elapsedMax, trial, spans, vizSeed }) {
     const span = spans || {};
     fillScore(statNodes.ari, ari, span.ari?.min, span.ari?.max);
     fillScore(statNodes.nmi, nmi, span.nmi?.min, span.nmi?.max);
     fillScore(statNodes.purity, purity, span.purity?.min, span.purity?.max);
+    fillScore(statNodes.roc, roc, span.roc?.min, span.roc?.max);
+    fillScore(statNodes.ap, ap, span.ap?.min, span.ap?.max);
     const showElapsed = elapsed != null && Number.isFinite(Number(elapsed));
     if (showElapsed) {
       statNodes.elapsed.replaceChildren(elapsedNode(elapsed, elapsedMin, elapsedMax));
-      statNodes.elapsed.parentElement.title = "";
     } else {
-      statNodes.elapsed.textContent = "";
-      statNodes.elapsed.parentElement.title = "";
+      statNodes.elapsed.textContent = "–";
     }
-    const trialText = trial == null || trial === "" ? "–" : String(trial);
-    statNodes.trial.replaceChildren(document.createTextNode(trialText));
-    if (vizSeed != null && vizSeed !== "") {
-      statNodes.trial.appendChild(el("span", { className: "spread", text: `viz ${vizSeed}` }));
-    }
+    setActiveTitle(trial, vizSeed);
   }
 
   function clearKpis() {
@@ -250,14 +311,14 @@ export async function mount(root) {
     const einzelRows = (report.trials || []).filter((row) => row.kind === "einzel");
     const hasSearch = Boolean(report.search);
     stats.hidden = !(hasActive || einzelRows.length || hasSearch);
-    chartWrap.hidden = !hasActive;
-    fileTable.hidden = true;
-    fileTable.replaceChildren();
+    chartRow.hidden = !hasActive;
     searchWrap.hidden = !hasSearch;
     searchTable.hidden = !hasSearch;
     destroyChart(chart);
+    destroyChart(outlierChart);
     destroyChart(searchChart);
     chart = null;
+    outlierChart = null;
     searchChart = null;
     searchPlot = null;
     activePlot = null;
@@ -265,23 +326,27 @@ export async function mount(root) {
 
     if (hasActive) {
       const { rows } = await loadCsv(`/${report.summary}`);
-      renderSummaryFileScores(fileTable, rows);
       const labels = rows.map((row) => stem(String(row.file || "")));
-      activePlot = scorePlot(
-        labels,
-        ["ari", "nmi", "purity"].map((name) => rows.map((row) => Number(row[name]))),
-        ["ari", "nmi", "purity"].map(() => rows.map(() => null))
-      );
+      const emptyStats = {};
+      const samples = {};
+      for (const [name] of METRICS) {
+        samples[name] = rows.map((row) => Number(row[name]));
+        emptyStats[name] = rows.map(() => null);
+      }
+      activePlot = scorePlot(labels, samples, emptyStats);
       paintActive();
       const fileCount = rows.length;
       fillReportLinks(linkHost, report, fileCount);
       const kpi = await loadTrialKpi(report.summary);
       const vizOnly = kpi && Number(kpi.n_repeats) === 0;
+      const outlierNow = outlierHeadline(rows);
       if (kpi && !vizOnly) {
         setKpis({
           ari: kpi.median_ari,
           nmi: kpi.median_nmi,
           purity: kpi.median_purity,
+          roc: outlierNow.roc,
+          ap: outlierNow.ap,
           spans: {
             ari: { min: kpi.min_ari, max: kpi.max_ari },
             nmi: { min: kpi.min_nmi, max: kpi.max_nmi },
@@ -303,6 +368,8 @@ export async function mount(root) {
           ari: mean("ari"),
           nmi: mean("nmi"),
           purity: mean("purity"),
+          roc: outlierNow.roc,
+          ap: outlierNow.ap,
           elapsed: elapsedVals.length
             ? elapsedVals.reduce((a, b) => a + b, 0) / elapsedVals.length
             : null,
@@ -325,47 +392,56 @@ export async function mount(root) {
       };
       const detailRows = await loadSearchDetail(report.search);
       const boxes = boxStatsFromDetails(detailRows);
+      const metricPoint = (row, name) => {
+        const stat = boxes.get(String(row.trial))?.[name];
+        if (OUTLIER_METRICS.includes(name)) return stat ? stat.median : null;
+        return stat ? scoreOf(row, `median_${name}`, `mean_${name}`) : scoreOf(row, `median_${name}`, `mean_${name}`);
+      };
       searchPlot = {
         labels,
-        bars: [
-          { key: "ari", label: "Median ARI", data: rows.map((row) => scoreOf(row, "median_ari", "mean_ari")), color: "#5b9fd4" },
-          { key: "nmi", label: "Median NMI", data: rows.map((row) => scoreOf(row, "median_nmi", "mean_nmi")), color: "#5cad7a" },
-          { key: "purity", label: "Median Purity", data: rows.map((row) => scoreOf(row, "median_purity", "mean_purity")), color: "#d4a05b" },
-        ],
-        boxes: ["ari", "nmi", "purity"].map((name, index) => ({
+        bars: METRICS.map(([name, label, color]) => ({
           key: name,
-          label: name.toUpperCase(),
-          color: ["#5b9fd4", "#5cad7a", "#d4a05b"][index],
+          label,
+          color,
+          data: rows.map((row) => metricPoint(row, name)),
+        })),
+        boxes: METRICS.map(([name, label, color]) => ({
+          key: name,
+          label,
+          color,
           data: rows.map((row) => {
             const stat = boxes.get(String(row.trial))?.[name];
-            return stat ? stat.max : scoreOf(row, `median_${name}`, `mean_${name}`);
+            if (stat) return stat.max;
+            if (OUTLIER_METRICS.includes(name)) return null;
+            return scoreOf(row, `median_${name}`, `mean_${name}`);
           }),
           box: rows.map((row) => boxes.get(String(row.trial))?.[name] || null),
         })),
       };
       paintSearch();
       const fileBuckets = bucketsForTrial(detailRows, report.active_trial);
-      if (!hasActive) renderFileScores(fileTable, fileBuckets);
       if (fileBuckets.size) {
         if (!hasActive) {
           const files = [...fileBuckets.keys()];
-          activePlot = scorePlot(
-            files.map((file) => stem(file)),
-            ["ari", "nmi", "purity"].map((name) => files.map((file) => medianOf(fileBuckets.get(file)[name]))),
-            ["ari", "nmi", "purity"].map((name) => files.map((file) => fiveNumber(fileBuckets.get(file)[name])))
-          );
-          chartWrap.hidden = false;
+          const samples = {};
+          const stats = {};
+          for (const [name] of METRICS) {
+            samples[name] = files.map((file) => medianOf(fileBuckets.get(file)[name]));
+            stats[name] = files.map((file) => fiveNumber(fileBuckets.get(file)[name]));
+          }
+          activePlot = scorePlot(files.map((file) => stem(file)), samples, stats);
+          chartRow.hidden = false;
           paintActive();
           fillReportLinks(linkHost, report, files.length);
         } else if (activePlot) {
           const byStem = new Map([...fileBuckets.entries()].map(([file, bucket]) => [stem(file), bucket]));
-          activePlot = scorePlot(
-            activePlot.labels,
-            activePlot.bars.map((ds) => ds.data),
-            ["ari", "nmi", "purity"].map((name) =>
-              activePlot.labels.map((label) => fiveNumber(byStem.get(label)?.[name] || []))
-            )
-          );
+          const stats = {};
+          for (const [name] of METRICS) {
+            stats[name] = activePlot.labels.map((label) => fiveNumber(byStem.get(label)?.[name] || []));
+          }
+          const samples = {};
+          for (const series of activePlot.bars) samples[series.key] = series.data;
+          activePlot = scorePlot(activePlot.labels, samples, stats);
           paintActive();
         }
       }
@@ -409,9 +485,18 @@ export async function mount(root) {
       const elapsedByTrial = await loadSearchElapsedSpans(report.search);
       for (const row of merged) {
         const span = elapsedByTrial.get(String(row.trial));
-        if (!span) continue;
-        row.elapsed_min = span.min;
-        row.elapsed_max = span.max;
+        if (span) {
+          row.elapsed_min = span.min;
+          row.elapsed_max = span.max;
+        }
+        const trialBoxes = boxes.get(String(row.trial));
+        for (const name of OUTLIER_METRICS) {
+          const stat = trialBoxes?.[name];
+          if (!stat) continue;
+          row[`median_${name}`] = stat.median;
+          row[`min_${name}`] = stat.min;
+          row[`max_${name}`] = stat.max;
+        }
       }
       searchTable.replaceChildren(pagedTrials(merged, report, { kind: "search" }));
       if (report.active_trial) {
@@ -420,6 +505,8 @@ export async function mount(root) {
           const ari = metricValue(active, "ari");
           const nmi = metricValue(active, "nmi");
           const purity = metricValue(active, "purity");
+          const roc = metricValue(active, "outlier_roc_auc");
+          const ap = metricValue(active, "outlier_ap");
           const folderKpi = active.summary ? await loadTrialKpi(active.summary) : null;
           if (!report.summary && active.n_files != null && active.n_files !== "") {
             fillReportLinks(linkHost, report, Number(active.n_files));
@@ -428,7 +515,9 @@ export async function mount(root) {
             ari: ari.value,
             nmi: nmi.value,
             purity: purity.value,
-            spans: { ari, nmi, purity },
+            roc: roc.value,
+            ap: ap.value,
+            spans: { ari, nmi, purity, roc, ap },
             elapsed: elapsedForDisplay(active, active.elapsed_s),
             elapsedMin: active.elapsed_min,
             elapsedMax: active.elapsed_max,
@@ -474,9 +563,9 @@ export async function mount(root) {
     }
     const btn = el("button", {
       type: "button",
-      className: "linkish danger",
+      className: "icon-btn danger-icon",
       title: "Trial-Ordner löschen",
-      text: "Löschen",
+      text: "✕",
     });
     btn.addEventListener("click", async () => {
       if (vizBusy) return;
@@ -528,7 +617,24 @@ export async function mount(root) {
         });
       });
     }
-    host.append(btn, deleteCell(report, row));
+    host.append(btn);
+    if (existing) {
+      const rerun = el("button", {
+        type: "button",
+        className: "icon-btn",
+        title: "Visualisierung mit neuem Seed wiederholen",
+        text: "↻",
+      });
+      rerun.addEventListener("click", () => {
+        if (vizBusy) return;
+        rerun.disabled = true;
+        visualize(report, row, { activate: false, overwrite: true }).finally(() => {
+          rerun.disabled = false;
+        });
+      });
+      host.append(rerun);
+    }
+    host.append(deleteCell(report, row));
     return host;
   }
 
@@ -569,6 +675,8 @@ export async function mount(root) {
       ["ARI", "num"],
       ["NMI", "num"],
       ["purity", "num"],
+      ["ROC", "num"],
+      ["AP", "num"],
       ["Zeit", "num"],
       ["Viz", "run"],
     ];
@@ -582,6 +690,8 @@ export async function mount(root) {
       const ari = metricValue(row, "ari");
       const nmi = metricValue(row, "nmi");
       const purity = metricValue(row, "purity");
+      const roc = metricValue(row, "outlier_roc_auc");
+      const ap = metricValue(row, "outlier_ap");
       const detail = detailRow(row, report, colSpan);
       const toggle = el("button", {
         type: "button",
@@ -595,14 +705,16 @@ export async function mount(root) {
         el("td", { className: "num", text: String(row.trial) }),
         el("td", { className: "num", text: String(row.k ?? "") }),
         el("td", { className: "num", text: String(row.x ?? "") }),
-        el("td", { className: "num", text: fmt(row.t) }),
-        el("td", { className: "num", text: fmt(row.chi) }),
-        el("td", { className: "num", text: fmt(row.zeta) }),
-        el("td", { className: "num", text: fmt(row.rho) }),
-        el("td", { className: "num", text: fmt(row.target_sampling_rate) }),
+        el("td", { className: "num", text: fmtParam(row.t, 1) }),
+        el("td", { className: "num", text: fmtParam(row.chi, 3) }),
+        el("td", { className: "num", text: fmtParam(row.zeta, 3) }),
+        el("td", { className: "num", text: fmtParam(row.rho, 3) }),
+        el("td", { className: "num", text: fmtParam(row.target_sampling_rate, 3) }),
         el("td", { className: "num" }, [scoreNode(ari.value, ari.min, ari.max)]),
         el("td", { className: "num" }, [scoreNode(nmi.value, nmi.min, nmi.max)]),
         el("td", { className: "num" }, [scoreNode(purity.value, purity.min, purity.max)]),
+        el("td", { className: "num" }, [scoreNode(roc.value, roc.min, roc.max)]),
+        el("td", { className: "num" }, [scoreNode(ap.value, ap.min, ap.max)]),
         el("td", { className: "num" }, [
           elapsedNode(elapsedForDisplay(row, row.elapsed_s), row.elapsed_min, row.elapsed_max),
         ]),
@@ -922,7 +1034,7 @@ function replayBody(report, row, targetId, opts) {
     reverse_warmup: meta.reverse_warmup === true,
     no_viz: false,
     viz: true,
-    overwrite: false,
+    overwrite: opts.overwrite === true,
     archive: false,
     activate: opts.activate === true,
     trial_out: opts.trial_out,
@@ -1023,27 +1135,53 @@ function elapsedNode(value, min, max) {
   return wrap;
 }
 
-const METRIC_COLORS = { ari: "#5b9fd4", nmi: "#5cad7a", purity: "#d4a05b" };
+function searchSlice(plot, keys) {
+  let indexes = plot.labels.map((_, index) => index);
+  if (keys.length > 1) {
+    const primary = plot.bars.find((ds) => ds.key === keys[0]);
+    indexes.sort((a, b) => {
+      const left = Number(primary?.data[a]);
+      const right = Number(primary?.data[b]);
+      return (Number.isFinite(right) ? right : -Infinity) - (Number.isFinite(left) ? left : -Infinity);
+    });
+    indexes = indexes.slice(0, 40);
+  }
+  const pick = (values) => indexes.map((index) => values[index]);
+  const series = (list) =>
+    keys.map((key) => {
+      const ds = list.find((item) => item.key === key);
+      return { ...ds, data: pick(ds.data), box: ds.box ? pick(ds.box) : undefined };
+    });
+  return { labels: pick(plot.labels), bars: series(plot.bars), boxes: series(plot.boxes) };
+}
 
 function scorePlot(labels, samples, stats) {
-  const names = ["ari", "nmi", "purity"];
   return {
     labels,
-    bars: names.map((name, index) => ({
-      label: name.toUpperCase(),
-      color: METRIC_COLORS[name],
-      data: samples[index],
+    bars: METRICS.map(([name, label, color]) => ({
+      key: name,
+      label,
+      color,
+      data: samples[name] || [],
     })),
-    boxes: names.map((name, index) => ({
-      label: name.toUpperCase(),
-      color: METRIC_COLORS[name],
+    boxes: METRICS.map(([name, label, color]) => ({
+      key: name,
+      label,
+      color,
       data: labels.map((_, point) => {
-        const stat = stats[index][point];
-        const sample = samples[index][point];
+        const stat = stats[name]?.[point];
+        const sample = samples[name]?.[point];
         return stat ? stat.max : sample;
       }),
-      box: stats[index],
+      box: stats[name] || [],
     })),
+  };
+}
+
+function outlierHeadline(rows) {
+  return {
+    roc: medianOf(rows.map((row) => Number(row.outlier_roc_auc)).filter((n) => Number.isFinite(n))),
+    ap: medianOf(rows.map((row) => Number(row.outlier_ap)).filter((n) => Number.isFinite(n))),
   };
 }
 
@@ -1063,54 +1201,6 @@ function bucketsForTrial(rows, trial) {
     }
   }
   return byFile;
-}
-
-function renderSummaryFileScores(host, rows) {
-  const buckets = new Map();
-  for (const row of rows) {
-    const file = String(row.file || "");
-    buckets.set(file, {
-      outlier_roc_auc: finiteList(row.outlier_roc_auc),
-      outlier_ap: finiteList(row.outlier_ap),
-    });
-  }
-  renderFileScores(host, buckets);
-}
-
-function finiteList(value) {
-  const n = Number(value);
-  return Number.isFinite(n) ? [n] : [];
-}
-
-function renderFileScores(host, fileBuckets) {
-  if (!fileBuckets.size) {
-    host.hidden = true;
-    host.replaceChildren();
-    return;
-  }
-  host.hidden = false;
-  const table = el("table", { className: "data" });
-  const head = el("tr");
-  for (const [label, cls] of [
-    ["Datei", ""],
-    ["ROC AUC", "num"],
-    ["AP", "num"],
-  ]) {
-    head.appendChild(el("th", { className: cls, text: label }));
-  }
-  table.appendChild(el("thead", {}, [head]));
-  const body = el("tbody");
-  for (const [file, bucket] of fileBuckets) {
-    body.appendChild(
-      el("tr", {}, [
-        el("td", { text: stem(file) }),
-        el("td", { className: "num" }, [scoreNode(medianOf(bucket.outlier_roc_auc), null, null)]),
-        el("td", { className: "num" }, [scoreNode(medianOf(bucket.outlier_ap), null, null)]),
-      ])
-    );
-  }
-  table.appendChild(body);
-  host.replaceChildren(table);
 }
 
 function medianOf(values) {
@@ -1139,6 +1229,14 @@ function quantile(sorted, p) {
   return sorted[lo] * (hi - idx) + sorted[hi] * (idx - lo);
 }
 
+function atLeastMedian(values) {
+  const box = fiveNumber(values);
+  if (box) return box;
+  if (values.length !== 1) return null;
+  const value = values[0];
+  return { min: value, q1: value, median: value, q3: value, max: value };
+}
+
 function fiveNumber(values) {
   if (values.length < 2) return null;
   const xs = values.slice().sort((a, b) => a - b);
@@ -1159,18 +1257,18 @@ function boxStatsFromDetails(rows) {
     const seed = String(row.seed);
     if (!byTrial.has(trial)) byTrial.set(trial, new Map());
     const seeds = byTrial.get(trial);
-    if (!seeds.has(seed)) seeds.set(seed, { ari: [], nmi: [], purity: [] });
+    if (!seeds.has(seed)) seeds.set(seed, { ari: [], nmi: [], purity: [], outlier_roc_auc: [], outlier_ap: [] });
     const bucket = seeds.get(seed);
-    for (const key of ["ari", "nmi", "purity"]) {
+    for (const key of ["ari", "nmi", "purity", "outlier_roc_auc", "outlier_ap"]) {
       const n = Number(row[key]);
       if (Number.isFinite(n)) bucket[key].push(n);
     }
   }
   const out = new Map();
   for (const [trial, seeds] of byTrial) {
-    const means = { ari: [], nmi: [], purity: [] };
+    const means = { ari: [], nmi: [], purity: [], outlier_roc_auc: [], outlier_ap: [] };
     for (const bucket of seeds.values()) {
-      for (const key of ["ari", "nmi", "purity"]) {
+      for (const key of ["ari", "nmi", "purity", "outlier_roc_auc", "outlier_ap"]) {
         if (!bucket[key].length) continue;
         means[key].push(bucket[key].reduce((sum, value) => sum + value, 0) / bucket[key].length);
       }
@@ -1179,6 +1277,8 @@ function boxStatsFromDetails(rows) {
       ari: fiveNumber(means.ari),
       nmi: fiveNumber(means.nmi),
       purity: fiveNumber(means.purity),
+      outlier_roc_auc: atLeastMedian(means.outlier_roc_auc),
+      outlier_ap: atLeastMedian(means.outlier_ap),
     });
   }
   return out;
@@ -1221,8 +1321,8 @@ function scoreNode(value, min, max) {
   wrap.appendChild(document.createTextNode(fmt(value)));
   const lo = Number(min);
   const hi = Number(max);
-  if (Number.isFinite(lo) && Number.isFinite(hi) && lo.toFixed(4) !== hi.toFixed(4)) {
-    wrap.appendChild(el("span", { className: "spread", text: `${lo.toFixed(4)}–${hi.toFixed(4)}` }));
+  if (Number.isFinite(lo) && Number.isFinite(hi) && lo.toFixed(2) !== hi.toFixed(2)) {
+    wrap.appendChild(el("span", { className: "spread", text: `${lo.toFixed(2)}–${hi.toFixed(2)}` }));
   }
   return wrap;
 }
@@ -1244,7 +1344,12 @@ async function loadTrialKpi(summaryPath) {
 
 function fmt(value) {
   const n = Number(value);
-  return Number.isFinite(n) ? n.toFixed(4) : String(value ?? "");
+  return Number.isFinite(n) ? n.toFixed(3) : String(value ?? "");
+}
+
+function fmtParam(value, digits) {
+  const n = Number(value);
+  return Number.isFinite(n) ? n.toFixed(digits) : String(value ?? "");
 }
 
 function fmtElapsed(value) {

@@ -241,6 +241,27 @@ def mean_summary_metrics(summary: Path) -> dict:
     out["mean_ari"] = sum(float(r.get("ari") or 0) for r in rows) / len(rows)
     out["mean_nmi"] = sum(float(r.get("nmi") or 0) for r in rows) / len(rows)
     out["mean_purity"] = sum(float(r.get("purity") or 0) for r in rows) / len(rows)
+    for src, mean_key, median_key in (
+        ("outlier_roc_auc", "mean_outlier_roc_auc", "median_outlier_roc_auc"),
+        ("outlier_ap", "mean_outlier_ap", "median_outlier_ap"),
+    ):
+        vals = []
+        for row in rows:
+            raw = row.get(src)
+            if raw in (None, ""):
+                continue
+            try:
+                vals.append(float(raw))
+            except ValueError:
+                continue
+        if not vals:
+            continue
+        out[mean_key] = sum(vals) / len(vals)
+        ordered = sorted(vals)
+        mid = len(ordered) // 2
+        out[median_key] = (
+            ordered[mid] if len(ordered) % 2 else (ordered[mid - 1] + ordered[mid]) / 2
+        )
     elapsed_vals = [
         float(r["elapsed_s"]) for r in rows if r.get("elapsed_s") not in (None, "")
     ]
@@ -480,6 +501,17 @@ def search_replay(folder: Path) -> dict | None:
         "weight_labels_by_fit": flag("weight_labels_by_fit", True),
         "outlier_ref_prob": _backtick(text, "outlier_ref_prob") or "0.5",
         "reverse_warmup": flag("reverse_warmup", False),
+        "mode": _backtick(text, "Mode"),
+        "metric": _backtick(text, "metric"),
+        "n_trials": _backtick(text, "trials"),
+        "search_seed": _backtick(text, "search-seed"),
+        "log_scale": _backtick(text, "log-scale"),
+        "sample": _backtick(text, "sample"),
+        "tpe_startup": _backtick(text, "tpe-startup"),
+        "tpe_gamma": _backtick(text, "tpe-gamma"),
+        "tpe_init": _backtick(text, "tpe-init"),
+        "tpe_random": _backtick(text, "tpe-random"),
+        "de_population": _backtick(text, "de-population"),
     }
 
 
@@ -847,7 +879,7 @@ def validate_params(body: dict) -> dict:
     params["specs"] = parsed
     params["log_scale"] = [item["flag"] for item in parsed if item["log"]]
     for name, bounds in INT_FIELDS.items():
-        if name in ("n_trials", "search_seed", "n_repeats"):
+        if name in ("n_trials", "search_seed", "n_repeats", "tpe_startup", "de_population"):
             continue
         params[name] = parse_number(body.get(name), name, integer=True, bounds=bounds)
     batch = body.get("batch_mode")

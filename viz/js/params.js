@@ -121,6 +121,17 @@ export const PARAM_DISPLAY = [
   ["window", "window"],
   ["score_offset", "score_offset"],
   ["viz_seed", "viz_seed"],
+  ["mode", "mode"],
+  ["metric", "metric"],
+  ["n_trials", "trials"],
+  ["search_seed", "search_seed"],
+  ["log_scale", "log_scale"],
+  ["sample", "sample"],
+  ["tpe_startup", "tpe_startup"],
+  ["tpe_gamma", "tpe_gamma"],
+  ["tpe_init", "tpe_init"],
+  ["tpe_random", "tpe_random"],
+  ["de_population", "de_population"],
 ];
 
 /** Trial values override the shared replay metadata of the report. */
