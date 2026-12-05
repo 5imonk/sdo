@@ -850,19 +850,27 @@ fn aggregate_file(per_seed: &[Vec<PointEval>], file_index: usize) -> (PointEval,
 
 /// Median / min / max across seeds of each seed's mean-across-files score.
 /// Elapsed time is the mean of those per-seed mean file times (scatter excluded).
-fn trial_spans(per_seed: &[Vec<PointEval>]) -> (ScoreSpan, ScoreSpan, ScoreSpan, f64, f64, f64) {
+fn trial_spans(
+    per_seed: &[Vec<PointEval>],
+) -> (ScoreSpan, ScoreSpan, ScoreSpan, ScoreSpan, ScoreSpan, f64, f64, f64) {
     let mut ari = Vec::with_capacity(per_seed.len());
     let mut nmi = Vec::with_capacity(per_seed.len());
     let mut purity = Vec::with_capacity(per_seed.len());
+    let mut roc = Vec::with_capacity(per_seed.len());
+    let mut ap = Vec::with_capacity(per_seed.len());
     let mut elapsed = Vec::with_capacity(per_seed.len());
     for files in per_seed {
         let (mean_ari, _) = mean_std(&files.iter().map(|e| e.scores.ari).collect::<Vec<_>>());
         let (mean_nmi, _) = mean_std(&files.iter().map(|e| e.scores.nmi).collect::<Vec<_>>());
         let (mean_purity, _) = mean_std(&files.iter().map(|e| e.scores.purity).collect::<Vec<_>>());
+        let (mean_roc, _) = mean_std(&files.iter().map(|e| e.outlier_roc_auc).collect::<Vec<_>>());
+        let (mean_ap, _) = mean_std(&files.iter().map(|e| e.outlier_ap).collect::<Vec<_>>());
         let (mean_elapsed, _) = mean_std(&files.iter().map(|e| e.elapsed_s).collect::<Vec<_>>());
         ari.push(mean_ari);
         nmi.push(mean_nmi);
         purity.push(mean_purity);
+        roc.push(mean_roc);
+        ap.push(mean_ap);
         elapsed.push(mean_elapsed);
     }
     let (elapsed_s, _) = mean_std(&elapsed);
@@ -871,6 +879,8 @@ fn trial_spans(per_seed: &[Vec<PointEval>]) -> (ScoreSpan, ScoreSpan, ScoreSpan,
         span_from(&ari),
         span_from(&nmi),
         span_from(&purity),
+        span_from(&roc),
+        span_from(&ap),
         elapsed_s,
         elapsed_span.min,
         elapsed_span.max,
@@ -926,7 +936,7 @@ fn eval_trial_across_files(
         eprintln!("skip trial {trial_no}: no successful dataset runs");
         return None;
     }
-    let (ari, nmi, purity, elapsed_s, elapsed_min, elapsed_max) = trial_spans(&per_seed);
+    let (ari, nmi, purity, roc, ap, elapsed_s, elapsed_min, elapsed_max) = trial_spans(&per_seed);
     let mut file_order: Vec<String> = Vec::new();
     for files_one_seed in &per_seed {
         for ev in files_one_seed {
@@ -975,6 +985,8 @@ fn eval_trial_across_files(
         median_purity: purity.median,
         min_purity: purity.min,
         max_purity: purity.max,
+        median_outlier_roc_auc: roc.median,
+        median_outlier_ap: ap.median,
         mean_n_unassigned,
         elapsed_s,
         elapsed_min,
@@ -1092,6 +1104,8 @@ fn run_search(args: &Args, files: &[PathBuf], report_root: &Path) -> Result<()> 
                             row.median_ari,
                             row.median_nmi,
                             row.median_purity,
+                            row.median_outlier_roc_auc,
+                            row.median_outlier_ap,
                         );
                         trial_rows.push(row);
                         Ok(Some(score))
@@ -1124,6 +1138,8 @@ fn run_search(args: &Args, files: &[PathBuf], report_root: &Path) -> Result<()> 
                                 row.median_ari,
                                 row.median_nmi,
                                 row.median_purity,
+                                row.median_outlier_roc_auc,
+                                row.median_outlier_ap,
                             );
                             trial_rows.push(row);
                             Ok(Some(score))
@@ -1140,8 +1156,22 @@ fn run_search(args: &Args, files: &[PathBuf], report_root: &Path) -> Result<()> 
     }
 
     trial_rows.sort_by(|a, b| {
-        let va = pick_metric(args.metric, a.median_ari, a.median_nmi, a.median_purity);
-        let vb = pick_metric(args.metric, b.median_ari, b.median_nmi, b.median_purity);
+        let va = pick_metric(
+            args.metric,
+            a.median_ari,
+            a.median_nmi,
+            a.median_purity,
+            a.median_outlier_roc_auc,
+            a.median_outlier_ap,
+        );
+        let vb = pick_metric(
+            args.metric,
+            b.median_ari,
+            b.median_nmi,
+            b.median_purity,
+            b.median_outlier_roc_auc,
+            b.median_outlier_ap,
+        );
         better_metric(va, vb)
     });
 
@@ -1207,7 +1237,9 @@ fn run_search(args: &Args, files: &[PathBuf], report_root: &Path) -> Result<()> 
             args.metric,
             best.median_ari,
             best.median_nmi,
-            best.median_purity
+            best.median_purity,
+            best.median_outlier_roc_auc,
+            best.median_outlier_ap,
         )),
     );
     eprintln!(
@@ -1422,7 +1454,7 @@ fn main() -> Result<()> {
         }
     }
 
-    let (ari, nmi, purity, elapsed_s, elapsed_min, elapsed_max) = trial_spans(&per_seed);
+    let (ari, nmi, purity, _, _, elapsed_s, elapsed_min, elapsed_max) = trial_spans(&per_seed);
     let mut summaries = Vec::with_capacity(results.len());
     for (i, mut result) in results.into_iter().enumerate() {
         let (eval, file_ari, file_nmi, file_purity) = aggregate_file(&per_seed, i);

@@ -186,7 +186,7 @@ export const HELP = {
   "weight-labels-by-fit": "Gewichtet die Label-Stimme eines Observers mit 1 minus seinem relativen Score. Im Modus absolute bleibt das aus.",
   "reverse-warmup": "Lernt den Strom einmal rückwärts, dann vorwärts auf dem warmen Modell. Die Kennzahlen kommen vom Vorwärtslauf.",
   "batch-mode": "incremental verarbeitet einen Punkt, parallel einen Chunk der Größe chunk-size.",
-  metric: "ARI, NMI oder Purity, nach der die Suche sortiert. Bei Wiederholungen der Median.",
+  metric: "ARI, NMI, Purity, ROC oder AP, nach der die Suche sortiert. Bei Wiederholungen der Median über die Dateien eines Seeds.",
   search: "Ziehung: random, tpe oder de. Ob gesucht wird, steht unter Lauf.",
   "run-kind": "Einzellauf nutzt die festen Werte. Suche öffnet die Bereiche der markierten Parameter.",
   sample: "uniform zieht unabhängig, sobol legt die Punkte gleichmäßiger in den Suchraum.",

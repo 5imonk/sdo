@@ -247,6 +247,8 @@ export async function mount(root) {
       ["ari", "ari"],
       ["nmi", "nmi"],
       ["purity", "purity"],
+      ["outlier-roc-auc", "ROC"],
+      ["outlier-ap", "AP"],
     ],
     state.params.metric,
     () => {
@@ -629,8 +631,8 @@ export async function mount(root) {
   const runKind = radioValue(
     "run-kind",
     [
-      ["single", "Einzellauf"],
-      ["search", "Suche"],
+      ["single", "trial"],
+      ["search", "search"],
     ],
     state.params.search === "off" ? "single" : "search",
     () => {
@@ -1288,7 +1290,15 @@ function sanitizeParams(raw) {
     base.outlier_score = raw.outlier_score;
   }
   if (raw.batch_mode === "parallel" || raw.batch_mode === "incremental") base.batch_mode = raw.batch_mode;
-  if (raw.metric === "ari" || raw.metric === "nmi" || raw.metric === "purity") base.metric = raw.metric;
+  if (
+    raw.metric === "ari" ||
+    raw.metric === "nmi" ||
+    raw.metric === "purity" ||
+    raw.metric === "outlier-roc-auc" ||
+    raw.metric === "outlier-ap"
+  ) {
+    base.metric = raw.metric;
+  }
   if (raw.specs && typeof raw.specs === "object") {
     for (const field of [...CORE, ...ADVANCED]) {
       const spec = raw.specs[field.key];

@@ -100,6 +100,8 @@ pub enum RankMetric {
     Ari,
     Nmi,
     Purity,
+    OutlierRocAuc,
+    OutlierAp,
 }
 
 impl FromStr for RankMetric {
@@ -110,7 +112,11 @@ impl FromStr for RankMetric {
             "ari" => Ok(Self::Ari),
             "nmi" => Ok(Self::Nmi),
             "purity" => Ok(Self::Purity),
-            other => Err(format!("metric must be ari, nmi, or purity, got {other}")),
+            "outlier-roc-auc" => Ok(Self::OutlierRocAuc),
+            "outlier-ap" => Ok(Self::OutlierAp),
+            other => Err(format!(
+                "metric must be ari, nmi, purity, outlier-roc-auc, or outlier-ap, got {other}"
+            )),
         }
     }
 }
@@ -121,6 +127,8 @@ impl RankMetric {
             Self::Ari => "ari",
             Self::Nmi => "nmi",
             Self::Purity => "purity",
+            Self::OutlierRocAuc => "outlier-roc-auc",
+            Self::OutlierAp => "outlier-ap",
         }
     }
 }
@@ -841,11 +849,20 @@ pub fn median_min_max(xs: &[f64]) -> (f64, f64, f64) {
     (median, min, max)
 }
 
-pub fn pick_metric(metric: RankMetric, ari: f64, nmi: f64, purity: f64) -> f64 {
+pub fn pick_metric(
+    metric: RankMetric,
+    ari: f64,
+    nmi: f64,
+    purity: f64,
+    outlier_roc_auc: f64,
+    outlier_ap: f64,
+) -> f64 {
     match metric {
         RankMetric::Ari => ari,
         RankMetric::Nmi => nmi,
         RankMetric::Purity => purity,
+        RankMetric::OutlierRocAuc => outlier_roc_auc,
+        RankMetric::OutlierAp => outlier_ap,
     }
 }
 

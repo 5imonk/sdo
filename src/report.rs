@@ -82,6 +82,9 @@ pub struct SearchTrialRow {
     pub median_purity: f64,
     pub min_purity: f64,
     pub max_purity: f64,
+    /// Median across seeds of each seed's mean-across-files outlier score.
+    pub median_outlier_roc_auc: f64,
+    pub median_outlier_ap: f64,
     pub mean_n_unassigned: f64,
     /// Mean of the per-seed mean file times.
     pub elapsed_s: f64,
