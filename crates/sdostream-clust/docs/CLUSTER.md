@@ -23,20 +23,29 @@ FIT(now, timestamps):
 
 ## Graph (`cutoff.rs`)
 
-Nur **aktive** Observer. Graph-Cutoffs kommen aus dem Stream-`CutoffCache` (Active-Graph, Rang `χ`).
+Nur **aktive** Observer. Graph-Cutoffs kommen aus dem Stream-`CutoffCache` (Active-Graph, Rang `χ`). Die Kandidatenlisten sind länger: `reach`.
 
 ```text
+buffer = 0                          wenn ζ = 1
+       = ChiBuffer::Count(n)        sonst, Default n = 1
+       = ceil(p · χ)                bei ChiBuffer::Fraction(p), p in (0, 1] (mindestens 1)
+reach  = min(χ + buffer, n_active − 1)
+
 final(o) = ζ · graph_cutoff(o)
          + (1 − ζ) · median({ graph_cutoff(n) | n ∈ χ nächste active Nachbarn von o })
 
-Kante a↔b  ⇔  d(a,b) < final(a)  ∧  d(a,b) < final(b)
+Kandidat a↔b  ⇔  a steht in der reach-Liste von b  oder umgekehrt
+Kante a↔b     ⇔  Kandidat ∧ d(a,b) < final(a) ∧ d(a,b) < final(b)
 ```
 
-DFS über diese Kanten. Eine Komponente zählt als Cluster, wenn ihre Größe ≥ `e` ist. Kleinere Komponenten fallen weg.
+`n_active = k − ⌊ρ·k⌋`. Liegt ein Paar über beiden reach-Cutoffs, gibt es keine Kante, auch wenn beide `final` die Distanz noch decken würden. Die DFS liest nur diese Listen.
+
+Iterative DFS über die Kanten. Eine Komponente zählt als Cluster, wenn ihre Größe ≥ `e` ist. Kleinere Komponenten fallen weg.
 
 | Parameter | Bedeutung |
 | --- | --- |
 | `chi` | Anteil in `(0, 1]` → `max(3, ⌊chi·k⌋)`, oder absolute Ganzzahl `≥ 3` |
+| `chi_buffer` | `Count(n)` (Default `1`) oder `Fraction(p)` von χ. Bei `ζ = 1` effektiv `0` |
 | `zeta` | Mix in `[0, 1]` |
 | `e` | Mindestgröße, Konstruktor setzt `3` |
 

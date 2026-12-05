@@ -11,7 +11,7 @@ Rust implementation of **SDO** (Sparse Data Observers) for outlier detection and
 - **Parallel** training and scoring (`rayon`)
 - **Filtered active k-NN** at scoring time: search until `m = ⌈x/2⌉` **active** neighbors; score is the `m`-th active distance; optional M-Tree seed hint
 - **Idle observers** via fraction `ρ`: `k_idle = ⌊ρ·k⌋`, active set by observation count
-- **Materialised kNN graphs** (mtree ≥ 2.1): All-Live graph (`k_max = x`) always; Active-RkNN graph when clustering enables `χ`
+- **Materialised kNN graphs** (mtree ≥ 2.1): All-Live graph (`k_max = x`) always; Active-RkNN graph when clustering enables `χ` (`k_max = reach`)
 - **Selective cutoffs / batch patch**: after replace, density/graph cutoffs refresh via reverse-kNN affected sets; chunk `nearest` lists are patched before falling back to full re-query
 - **SDOstream** — streaming outlier detection ([dSalmon](https://github.com/CN-TU/dSalmon) `SDOstream.h`), optional complementarity IPW
 - **SDOstream-clust** — streaming clustering on observers (`crates/sdostream-clust`)
@@ -38,7 +38,7 @@ sdo/
 
 **`sdostream` (streaming):** `SdoStreamModel { core: SdoModel, stream_meta, fading, rank_cache, cutoff? }` — starts with a **full** model of `k` observers (`InitialModelSpec`). Quality for replace is faded `obs_count/age`. Batch `learn`: **query → sample/replace → patch/re-query → observe → predict → batch age**. Optional scalar `CutoffCache` for density (IPW) and graph ranks (`χ` from clustering). Defaults: IPW sampling **on**, IPW observe **off**.
 
-**`sdostream-clust`:** `SdoStreamClustModel` wraps the stream model with `ClusterGraph` + label state. On construction it enables the stream `CutoffCache` with `χ` and the Active-RkNN graph. Graph cutoff = χ-th **active** neighbor distance (Active graph, fallback filtered kNN). Edges use `ζ · graph_cutoff(o) + (1 − ζ) · median(χ neighbor graph cutoffs)`. DFS components of size ≥ `e` (default `3`) become semantic labels.
+**`sdostream-clust`:** `SdoStreamClustModel` wraps the stream model with `ClusterGraph` + label state. On construction it enables the stream `CutoffCache` with `χ` and the Active-RkNN graph (`k_max = reach`). Graph cutoff = χ-th **active** neighbor distance. Candidate edges are pairs that appear in at least one `reach`-list (`reach = min(χ + buffer, n_active − 1)`, buffer `0` when `ζ = 1`). An edge also needs `d < final` on both sides, with `final = ζ · graph_cutoff + (1 − ζ) · median(χ neighbor graph cutoffs)`. Iterative DFS components of size ≥ `e` (default `3`) become semantic labels.
 
 | Crate | Modules |
 |-------|---------|

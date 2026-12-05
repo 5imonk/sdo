@@ -35,24 +35,27 @@ pub struct CutoffConfig {
     pub x: usize,
     /// Graph rank `χ` among active observers. `None` → no graph cutoff.
     pub chi: Option<usize>,
+    /// Active-graph list length for cluster candidates (`χ + buffer`, already clamped).
+    ///
+    /// `None` → the list is `max(χ, active_x)`. Graph cutoff still reads rank `χ`.
+    pub reach: Option<usize>,
     /// Active-density rank for the relative outlier score. `None` → off.
     ///
-    /// When both this and `chi` are set, one active kNN of length `max(x, χ)` fills both.
+    /// When set together with `chi` / `reach`, one active kNN of length
+    /// `max(χ, reach, active_x)` fills both ranks.
     pub active_x: Option<usize>,
 }
 
 impl CutoffConfig {
     /// Active-graph / active-kNN length covering χ and the relative-score rank.
     pub fn active_knn_k(&self) -> Option<usize> {
-        match (
-            self.chi.filter(|c| *c > 0),
-            self.active_x.filter(|a| *a > 0),
-        ) {
-            (None, None) => None,
-            (Some(c), None) => Some(c),
-            (None, Some(a)) => Some(a),
-            (Some(c), Some(a)) => Some(c.max(a)),
+        let mut k = 0usize;
+        for part in [self.chi, self.reach, self.active_x] {
+            if let Some(v) = part.filter(|v| *v > 0) {
+                k = k.max(v);
+            }
         }
+        (k > 0).then_some(k)
     }
 }
 
@@ -207,7 +210,7 @@ impl CutoffCache {
         self.cached_active_x(obs)
     }
 
-    /// Fill graph and active-x cutoffs from one active neighborhood of length `max(χ, x)`.
+    /// Fill graph and active-x cutoffs from one active neighborhood of length `active_knn_k`.
     fn ensure_active_ranks(&mut self, model: &SdoStreamModel, obs: ObserverIndex) -> Option<()> {
         if self.config.active_knn_k().is_none() {
             return None;
@@ -407,6 +410,7 @@ mod tests {
         let mut cache = CutoffCache::new(CutoffConfig {
             x: 2,
             chi: Some(3),
+            reach: None,
             active_x: None,
         });
         let at0 = model

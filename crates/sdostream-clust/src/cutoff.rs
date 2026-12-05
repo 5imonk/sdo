@@ -1,11 +1,13 @@
-//! Cluster graph: DFS components over active observers using ζ-blended graph cutoffs.
+//! Cluster graph: iterative DFS over active observers using ζ-blended graph cutoffs.
 //!
 //! ```text
 //! final(o) = ζ · graph_cutoff(o)
 //!          + (1 − ζ) · median({ graph_cutoff(n) | n ∈ χ nearest active neighbors of o })
-//! edge a↔b ⇔ d < final(a) ∧ d < final(b)
+//! candidate a↔b ⇔ a is in b's reach-list  ∨  b is in a's reach-list
+//! edge      a↔b ⇔ candidate ∧ d < final(a) ∧ d < final(b)
 //! ```
 //!
+//! `reach = min(χ + buffer, n_active − 1)`, and the buffer is 0 when `ζ = 1`.
 //! Graph cutoffs come from the stream [`CutoffCache`] / M-Tree; there is no lagged global.
 
 use std::collections::{HashMap, HashSet};
@@ -20,17 +22,20 @@ pub(crate) struct ClusterGraph {
     zeta: f64,
     e: usize,
     chi: usize,
+    /// Active-list length scanned for edge candidates (`χ` when `ζ = 1`).
+    reach: usize,
     /// `active_epoch` last used for a successful refresh (`None` = never).
     seen_epoch: Option<u64>,
 }
 
 impl ClusterGraph {
-    pub(crate) fn new(zeta: f64, e: usize, chi: usize) -> Self {
+    pub(crate) fn new(zeta: f64, e: usize, chi: usize, reach: usize) -> Self {
         Self {
             clusters: Vec::new(),
             zeta,
             e,
             chi,
+            reach,
             seen_epoch: None,
         }
     }
@@ -83,6 +88,7 @@ impl ClusterGraph {
                 model,
                 &actives_set,
                 &finals,
+                self.reach,
                 obs,
                 &mut component,
                 &mut processed,
@@ -185,33 +191,36 @@ fn dfs_component(
     model: &SdoStreamModel,
     actives: &HashSet<ObserverIndex>,
     finals: &HashMap<ObserverIndex, f64>,
+    reach: usize,
     obs: ObserverIndex,
     component: &mut Vec<ObserverIndex>,
     processed: &mut HashSet<ObserverIndex>,
 ) {
+    let mut stack = vec![obs];
     processed.insert(obs);
-    component.push(obs);
-    let Some(&final_obs) = finals.get(&obs) else {
-        return;
-    };
-    if !(final_obs.is_finite() && final_obs > 0.0) {
-        return;
-    }
-
-    // Live neighbors in the ball, filtered to actives with d < final(obs).
-    let candidates = model
-        .neighbors_annulus_from_observer(obs, None, final_obs)
-        .unwrap_or_default();
-
-    for (neighbor, dist) in candidates {
-        if !actives.contains(&neighbor) || processed.contains(&neighbor) {
-            continue;
-        }
-        let Some(&final_n) = finals.get(&neighbor) else {
+    while let Some(current) = stack.pop() {
+        component.push(current);
+        let Some(&final_obs) = finals.get(&current) else {
             continue;
         };
-        if has_edge(dist, final_obs, final_n) {
-            dfs_component(model, actives, finals, neighbor, component, processed);
+        if !(final_obs.is_finite() && final_obs > 0.0) {
+            continue;
+        }
+        let candidates = model
+            .active_graph_neighbors(current, reach)
+            .or_else(|| model.knn_active_from_observer(current, reach, false))
+            .unwrap_or_default();
+        for (neighbor, dist) in candidates {
+            if !actives.contains(&neighbor) || processed.contains(&neighbor) {
+                continue;
+            }
+            let Some(&final_n) = finals.get(&neighbor) else {
+                continue;
+            };
+            if has_edge(dist, final_obs, final_n) {
+                processed.insert(neighbor);
+                stack.push(neighbor);
+            }
         }
     }
 }
@@ -235,7 +244,12 @@ mod tests {
         let mut rng = ChaCha8Rng::seed_from_u64(0);
         let mut stream = SdoStreamModel::from_initial(&config.stream, &mut rng).unwrap();
         stream.set_cutoff_config(config.cutoff_config());
-        let graph = ClusterGraph::new(config.zeta, 1, config.effective_chi());
+        let graph = ClusterGraph::new(
+            config.zeta,
+            1,
+            config.effective_chi(),
+            config.effective_reach(),
+        );
         (stream, graph)
     }
 
@@ -258,7 +272,12 @@ mod tests {
         let mut rng = ChaCha8Rng::seed_from_u64(0);
         let mut stream = SdoStreamModel::from_initial(&config.stream, &mut rng).unwrap();
         stream.set_cutoff_config(config.cutoff_config());
-        let mut graph = ClusterGraph::new(config.zeta, 1, config.effective_chi());
+        let mut graph = ClusterGraph::new(
+            config.zeta,
+            1,
+            config.effective_chi(),
+            config.effective_reach(),
+        );
         graph.refresh_clusters(&mut stream, 0.0);
         let at0 = stream
             .observer_indices()

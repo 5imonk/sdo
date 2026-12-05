@@ -99,7 +99,7 @@ let scores = score_samples(&mut model, &data, n_rows, n_cols)?;
 **Materialisierte Graphen (mtree Side-State):**
 
 - All-Live-Graph bei Konstruktion: `k_max = x`
-- Active-Graph: `enable_active_knn_graph(chi)` (Clust); Membership via `sync_active_knn_graph` / `sync_active_knn_graph_members`
+- Active-Graph: `enable_active_knn_graph(reach)` (Clust); Membership via `sync_active_knn_graph` / `sync_active_knn_graph_members`. `reach = min(χ + buffer, n_active − 1)`, Buffer `0` bei `ζ = 1`. Graph-Cutoff liest weiter Rang `χ`.
 - `live_graph_neighbors` / `live_graph_rank_distance` — Density-O(1)
 - `active_graph_neighbors` / `active_graph_rank_distance` — Graph-χ-O(1)
 
@@ -342,16 +342,18 @@ flowchart TB
 | Typ | Rolle |
 | --- | ----- |
 | `SdoStreamClust` | Fassade; Outcomes inkl. Cluster-Label |
-| `SdoStreamClustConfig` | `stream` + `chi`, `zeta`, `e` |
+| `SdoStreamClustConfig` | `stream` + `chi`, `chi_buffer`, `zeta`, `e` |
 | `SdoStreamClustModel` | Stream + `ClusterGraph` + Labels; setzt `cutoff_config` + Active-Graph |
 | `ClusterGraph` | DFS über ζ-Final-Cutoffs; Größe ≥ `e` |
 
 ### χ / ζ / e
 
 - `chi` in `(0,1]` → `max(3, ⌊chi·k⌋)`; oder absolute Ganzzahl `≥ 3`
+- `ChiBuffer::Count(n)` (Default `1`) oder `Fraction(p)` → `ceil(p·χ)` (mindestens 1). Bei `ζ = 1` ist der Buffer `0`
+- `reach = min(χ + buffer, n_active − 1)` mit `n_active = k − ⌊ρ·k⌋`. Active-Graph `k_max = max(reach, χ, active_x)`
 - `final(o) = ζ · graph_cutoff(o) + (1 − ζ) · median(graph_cutoff der χ Active-Nachbarn)` — Nachbarn bevorzugt aus `active_graph_neighbors`
-- Kante: `d < final(a) ∧ d < final(b)`
-- Cluster: DFS-Komponenten mit Größe ≥ `e` (Default 3)
+- Kandidat, wenn einer den anderen in seiner `reach`-Liste führt. Kante zusätzlich `d < final(a) ∧ d < final(b)`
+- Cluster: iterative DFS über diese Listen, Komponenten mit Größe ≥ `e` (Default 3)
 
 Pipeline: `process_core` → **cluster fit** (Active sync, Graph-Cutoffs, DFS, Labels) → predict (Score + Label) → age. Detail: [crates/sdostream-clust/docs/PIPELINE.md](crates/sdostream-clust/docs/PIPELINE.md), [PREDICT.md](crates/sdostream-clust/docs/PREDICT.md), [CLUSTER.md](crates/sdostream-clust/docs/CLUSTER.md).
 
@@ -371,9 +373,9 @@ Pipeline: `process_core` → **cluster fit** (Active sync, Graph-Cutoffs, DFS, L
 | Begriff | Bedeutung |
 | ------- | --------- |
 | **ActiveCutoff** (`sdo`) | Schwelle Active vs. Idle (Count-Ranking) |
-| **CutoffCache** (`sdostream`) | Density (x-ter liver Nachbar), Graph (χ-ter aktiver Nachbar), Active-x (x-ter aktiver Nachbar, relativer Outlier-Score). χ und Active-x aus einer Active-kNN der Länge `max(x, χ)` |
+| **CutoffCache** (`sdostream`) | Density (x-ter liver Nachbar), Graph (χ-ter aktiver Nachbar), Active-x (x-ter aktiver Nachbar, relativer Outlier-Score). χ, `reach` und Active-x aus einer Active-kNN der Länge `max(χ, reach, active_x)` |
 | **Live-Graph** | Materialisierte kNN-Listen aller Tree-Observer (`k_max = x`) |
-| **Active-Graph** | Dasselbe nur über SDO-aktive Membership (`k_max = max(χ, active_x)`) |
+| **Active-Graph** | Dasselbe nur über SDO-aktive Membership (`k_max = max(reach, χ, active_x)`). `reach` ist die Cluster-Kandidatenlänge |
 | **OutlierScores** | `absolute` (Distanz-Aggregat, Default Median) und `relative` (eigene Complementarity-Parameter, Default GeometricMean). Modus `Both` / `Absolute` / `Relative` |
 | **RkNN** | Reverse-kNN: wer hat den Query-Punkt / Observer in seiner Forward-kNN? |
 

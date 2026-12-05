@@ -138,6 +138,7 @@ impl SdoStreamConfig {
         CutoffConfig {
             x: self.x(),
             chi: None,
+            reach: None,
             active_x: self.uses_relative_outlier().then(|| self.x()),
         }
     }
