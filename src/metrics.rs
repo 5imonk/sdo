@@ -8,6 +8,8 @@ pub struct ClusterScores {
     pub ari: f64,
     pub nmi: f64,
     pub purity: f64,
+    /// Temporal Silhouette of the predicted labels. `NaN` until filled.
+    pub ts: f64,
     pub n_pred_clusters: usize,
     pub n_true_clusters: usize,
 }
@@ -29,6 +31,7 @@ pub fn scores(y_true: &[i64], y_pred: &[i64]) -> ClusterScores {
             ari: f64::NAN,
             nmi: f64::NAN,
             purity: f64::NAN,
+            ts: f64::NAN,
             n_pred_clusters,
             n_true_clusters,
         };
@@ -40,6 +43,7 @@ pub fn scores(y_true: &[i64], y_pred: &[i64]) -> ClusterScores {
         ari: adjusted_rand_index(&true_labs, &pred_labs),
         nmi: normalized_mutual_info(&true_labs, &pred_labs),
         purity: purity(&true_labs, &pred_labs),
+        ts: f64::NAN,
         n_pred_clusters,
         n_true_clusters,
     }
@@ -233,6 +237,290 @@ pub fn window_scores(y_true: &[i64], y_pred: &[i64], window: usize) -> Option<Cl
     Some(scores(&y_true[start..], &y_pred[start..]))
 }
 
+/// Parameters of the Temporal Silhouette (Iglesias Vázquez et al., 2023).
+#[derive(Debug, Clone, Copy)]
+pub struct TsParams {
+    /// Centered moving-average width of the temporal centroid.
+    pub window: usize,
+    /// Other-cluster neighbors used for the temporal inter-distance.
+    pub neighbors: usize,
+    /// Weight of the inter-arrival penalty.
+    pub sigma: f64,
+}
+
+/// Internal Temporal Silhouette of predicted labels. Unassigned points are dropped.
+/// `features` is row-major and aligned with `times` and `labels`.
+/// `NaN` when no assigned point remains.
+pub fn temporal_silhouette(
+    features: &[f64],
+    n_features: usize,
+    times: &[f64],
+    labels: &[i64],
+    unassigned: i64,
+    params: TsParams,
+) -> f64 {
+    let n = labels.len();
+    if n == 0 || n_features == 0 || times.len() != n || features.len() != n * n_features {
+        return f64::NAN;
+    }
+    let keep: Vec<usize> = (0..n).filter(|&i| labels[i] != unassigned).collect();
+    if keep.is_empty() {
+        return f64::NAN;
+    }
+    let mut order: Vec<usize> = keep.clone();
+    order.sort_by(|&a, &b| {
+        times[a]
+            .partial_cmp(&times[b])
+            .unwrap_or(std::cmp::Ordering::Equal)
+            .then(a.cmp(&b))
+    });
+
+    let mut cluster_ids: Vec<i64> = Vec::new();
+    let mut clusters: Vec<Vec<usize>> = Vec::new();
+    for &idx in &order {
+        let label = labels[idx];
+        if let Some(slot) = cluster_ids.iter().position(|&id| id == label) {
+            clusters[slot].push(idx);
+        } else {
+            cluster_ids.push(label);
+            clusters.push(vec![idx]);
+        }
+    }
+
+    let mut weighted = 0.0;
+    let mut total = 0.0;
+    for members in &clusters {
+        let card = members.len() as f64;
+        let ts_a = cluster_ts(features, n_features, times, labels, members, &order, params);
+        weighted += sgn(ts_a) * ts_a * ts_a * card;
+        total += card;
+    }
+    if total == 0.0 {
+        return f64::NAN;
+    }
+    let ts2 = weighted / total;
+    sgn(ts2) * ts2.abs().sqrt()
+}
+
+fn cluster_ts(
+    features: &[f64],
+    n_features: usize,
+    times: &[f64],
+    labels: &[i64],
+    members: &[usize],
+    order: &[usize],
+    params: TsParams,
+) -> f64 {
+    if members.len() < 2 {
+        return 0.0;
+    }
+    let centroids = moving_centroids(features, n_features, members, params.window.max(1));
+    let gamma = inter_arrival_penalty(times, members);
+    let delta = centroid_jump_penalty(n_features, &centroids);
+    let factor = (1.0 - delta) / (1.0 + params.sigma * gamma);
+    let mut sum = 0.0;
+    for (local, &idx) in members.iter().enumerate() {
+        let alpha = dist(features, n_features, idx, &centroids[local * n_features..]);
+        let ratio = match nearest_other_mean(
+            features,
+            n_features,
+            times,
+            labels,
+            idx,
+            labels[idx],
+            order,
+            params.neighbors.max(1),
+        ) {
+            Some(beta) => {
+                let denom = alpha.max(beta);
+                if denom > 0.0 {
+                    (beta - alpha) / denom
+                } else {
+                    0.0
+                }
+            }
+            None => 0.0,
+        };
+        sum += (1.0 + ratio) * factor - 1.0;
+    }
+    sum / members.len() as f64
+}
+
+fn moving_centroids(
+    features: &[f64],
+    n_features: usize,
+    members: &[usize],
+    window: usize,
+) -> Vec<f64> {
+    let n = members.len();
+    let mut out = vec![0.0; n * n_features];
+    let left = (window - 1) / 2;
+    let right = window / 2;
+    for i in 0..n {
+        let start = i.saturating_sub(left);
+        let end = (i + right + 1).min(n);
+        let count = (end - start) as f64;
+        for j in start..end {
+            let src = members[j] * n_features;
+            let dst = i * n_features;
+            for d in 0..n_features {
+                out[dst + d] += features[src + d];
+            }
+        }
+        let dst = i * n_features;
+        for d in 0..n_features {
+            out[dst + d] /= count;
+        }
+    }
+    out
+}
+
+fn inter_arrival_penalty(times: &[f64], members: &[usize]) -> f64 {
+    if members.len() < 2 {
+        return 0.0;
+    }
+    let gaps: Vec<f64> = members.windows(2).map(|w| times[w[1]] - times[w[0]]).collect();
+    outlier_fraction(&gaps, true) / members.len() as f64
+}
+
+fn centroid_jump_penalty(n_features: usize, centroids: &[f64]) -> f64 {
+    let n = centroids.len() / n_features;
+    if n < 2 {
+        return 0.0;
+    }
+    let mut jumps = Vec::with_capacity(n - 1);
+    for i in 1..n {
+        jumps.push(dist_slices(
+            &centroids[(i - 1) * n_features..i * n_features],
+            &centroids[i * n_features..(i + 1) * n_features],
+        ));
+    }
+    let denom = jumps.len() as f64;
+    if denom == 0.0 {
+        0.0
+    } else {
+        outlier_fraction(&jumps, false) / denom
+    }
+}
+
+/// Count of points farther than `3` scaled MADs from the median, over `xs.len()`.
+/// Integer gaps use a scale floor of 1, matching the reference implementation.
+fn outlier_fraction(xs: &[f64], integer_scale: bool) -> f64 {
+    if xs.is_empty() {
+        return 0.0;
+    }
+    let med = median(xs);
+    let abs_dev: Vec<f64> = xs.iter().map(|v| (v - med).abs()).collect();
+    let mad = median(&abs_dev) * 1.482602218505602;
+    let scale = if integer_scale {
+        if mad < 1.0 { 1.0 } else { mad }
+    } else if mad == 0.0 {
+        1.0
+    } else {
+        mad
+    };
+    xs.iter().filter(|v| (*v - med).abs() / scale > 3.0).count() as f64
+}
+
+fn median(xs: &[f64]) -> f64 {
+    let mut finite: Vec<f64> = xs.iter().copied().filter(|v| v.is_finite()).collect();
+    if finite.is_empty() {
+        return 0.0;
+    }
+    finite.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+    let n = finite.len();
+    if n % 2 == 1 {
+        finite[n / 2]
+    } else {
+        (finite[n / 2 - 1] + finite[n / 2]) / 2.0
+    }
+}
+
+fn nearest_other_mean(
+    features: &[f64],
+    n_features: usize,
+    times: &[f64],
+    labels: &[i64],
+    idx: usize,
+    own: i64,
+    order: &[usize],
+    neighbors: usize,
+) -> Option<f64> {
+    let pos = order.iter().position(|&i| i == idx)?;
+    let mut left = pos;
+    let mut right = pos + 1;
+    let mut picked = Vec::with_capacity(neighbors);
+    while picked.len() < neighbors && (left > 0 || right < order.len()) {
+        let take_left = if left == 0 {
+            false
+        } else if right >= order.len() {
+            true
+        } else {
+            let dl = (times[order[left - 1]] - times[idx]).abs();
+            let dr = (times[order[right]] - times[idx]).abs();
+            dl <= dr
+        };
+        let candidate = if take_left {
+            left -= 1;
+            order[left]
+        } else {
+            let at = order[right];
+            right += 1;
+            at
+        };
+        if labels[candidate] != own {
+            picked.push(candidate);
+        }
+    }
+    if picked.is_empty() {
+        return None;
+    }
+    let mut best = f64::INFINITY;
+    let mut seen = HashMap::<i64, (f64, usize)>::new();
+    for other in picked {
+        let label = labels[other];
+        let slot = seen.entry(label).or_insert((0.0, 0));
+        slot.0 += dist_points(features, n_features, idx, other);
+        slot.1 += 1;
+    }
+    for (sum, count) in seen.values() {
+        best = best.min(sum / *count as f64);
+    }
+    best.is_finite().then_some(best)
+}
+
+fn dist(features: &[f64], n_features: usize, idx: usize, centroid: &[f64]) -> f64 {
+    dist_slices(&features[idx * n_features..(idx + 1) * n_features], centroid)
+}
+
+fn dist_points(features: &[f64], n_features: usize, a: usize, b: usize) -> f64 {
+    dist_slices(
+        &features[a * n_features..(a + 1) * n_features],
+        &features[b * n_features..(b + 1) * n_features],
+    )
+}
+
+fn dist_slices(a: &[f64], b: &[f64]) -> f64 {
+    a.iter()
+        .zip(b)
+        .map(|(x, y)| {
+            let d = x - y;
+            d * d
+        })
+        .sum::<f64>()
+        .sqrt()
+}
+
+fn sgn(x: f64) -> f64 {
+    if x > 0.0 {
+        1.0
+    } else if x < 0.0 {
+        -1.0
+    } else {
+        0.0
+    }
+}
+
 /// Unique predicted labels in `[0, i]` sampled along the stream.
 pub fn unique_pred_over_time(y_pred: &[i64], max_points: usize) -> Vec<(usize, usize)> {
     if y_pred.is_empty() {
@@ -293,5 +581,32 @@ mod tests {
 
         let offset = outlier_detection_after(&y_true, &perfect, 2);
         assert!((offset.roc_auc - 1.0).abs() < 1e-12);
+    }
+
+    #[test]
+    fn temporal_silhouette_prefers_separated_blocks() {
+        let params = TsParams {
+            window: 4,
+            neighbors: 4,
+            sigma: 1.0,
+        };
+        let mut features = Vec::new();
+        let mut times = Vec::new();
+        for i in 0..20 {
+            let x = if i < 10 { 0.0 } else { 10.0 };
+            features.push(x);
+            times.push(i as f64);
+        }
+        let separated: Vec<i64> = (0..20).map(|i| if i < 10 { 0 } else { 1 }).collect();
+        let mixed: Vec<i64> = (0..20).map(|i| i % 2).collect();
+        let good = temporal_silhouette(&features, 1, &times, &separated, -1, params);
+        let bad = temporal_silhouette(&features, 1, &times, &mixed, -1, params);
+        assert!(good > bad, "separated {good} should beat mixed {bad}");
+        assert!(good.is_finite() && bad.is_finite());
+
+        let mut with_gap = separated.clone();
+        with_gap[3] = -1;
+        let dropped = temporal_silhouette(&features, 1, &times, &with_gap, -1, params);
+        assert!(dropped.is_finite());
     }
 }

@@ -74,6 +74,7 @@ export async function mount(root) {
       ["ari", "ARI"],
       ["nmi", "NMI"],
       ["purity", "Purity"],
+      ["ts", "TS"],
     ]),
     statGroup("Outlier", [
       ["roc", "ROC AUC"],
@@ -105,6 +106,7 @@ export async function mount(root) {
     statNodes.ari.textContent = fmt(trial?.mean_ari);
     statNodes.nmi.textContent = fmt(trial?.mean_nmi);
     statNodes.purity.textContent = fmt(trial?.mean_purity);
+    statNodes.ts.textContent = fmt(trial?.mean_ts ?? trial?.median_ts);
     statNodes.roc.textContent = fmt(trial?.mean_outlier_roc_auc ?? trial?.median_outlier_roc_auc);
     statNodes.ap.textContent = fmt(trial?.mean_outlier_ap ?? trial?.median_outlier_ap);
     params.textContent = paramLine(trial, item.report.replay, "   ");

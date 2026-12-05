@@ -146,6 +146,7 @@ Computed on points with **true class ≠ −1**:
 | `ari` | Adjusted Rand Index (sklearn-style) |
 | `nmi` | Normalized mutual information (arithmetic mean of entropies) |
 | `purity` | Majority-class fraction per predicted cluster |
+| `ts` | Temporal Silhouette of the predicted labels (internal; unassigned points dropped). Window `--ts-window` (100), neighbors `--ts-neighbors` (1000), arrival weight `--ts-sigma` (1) |
 | `n_eval` | Points used after dropping true noise |
 | `n_pred_clusters` / `n_true_clusters` | Unique labels on those points |
 | `n_unassigned` | Predicted `UNASSIGNED_LABEL` (−1) from the model |
@@ -215,7 +216,7 @@ Then open `out/example/concept_drift/index.html` or `concept_drift_scatter.html`
 
 ## Hyperparameter search
 
-`--search grid`, `--search random`, or `--search tpe` over `--file` (one ARFF) or `--glob` (a folder/family). No SVGs and no `--write-predictions`. Ranking uses `--metric ari|nmi|purity` (default `ari`); with `--glob` that is the **mean** across files (`std` and `n_files` in the CSV).
+`--search grid`, `--search random`, or `--search tpe` over `--file` (one ARFF) or `--glob` (a folder/family). No SVGs and no `--write-predictions`. Ranking uses `--metric ari|nmi|purity|ts|outlier-roc-auc|outlier-ap` (default `ari`); with `--glob` that is the **mean** across files (`std` and `n_files` in the CSV).
 
 Without `--search`, `--k` / `--x` / `--t` / `--chi` / `--zeta` / `--rho` / `--target-sampling-rate` / `--neutral-ratio` / `--max-weight` / `--e` must be a single value. Lists or ranges require `--search`. `--ratio-agg`, `--weighted-sampling`, `--weighted-observe`, `--sample-repair`, and `--initial-points` are global meta switches (not searched). `--score-offset` (default `0`) drops that many leading points from ARI / NMI / purity for a normal run and for search; the model still sees them. `--window` stays a separate last-N column. Prefer **relative** `--chi` in `(0, 1]` when searching so χ scales with `k`.
 

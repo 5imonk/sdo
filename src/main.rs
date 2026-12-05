@@ -25,7 +25,10 @@ use grid::{
     expand_grid, mean_std, median_min_max, pick_metric, sample_random, FloatSpec, HParams,
     RankMetric, SampleKind, SearchMode, SearchSpace, TpeInit, UsizeSpec,
 };
-use metrics::{outlier_detection_after, scores_after, unique_pred_over_time, window_scores};
+use metrics::{
+    outlier_detection_after, scores_after, temporal_silhouette, unique_pred_over_time,
+    window_scores, TsParams,
+};
 use report::{
     plot_clusters_over_time, plot_label_hist, plot_scores_over_time, write_predictions,
     record_einzel_search, write_search_reports, write_summaries, FileResult, PointEval, ScoreSpan,
@@ -259,9 +262,18 @@ struct Args {
     /// Last-N window for extra ARI/NMI/purity (0 disables).
     #[arg(long, default_value_t = 1000)]
     window: usize,
-    /// Leading points excluded from ARI / NMI / purity. The model still sees them.
+    /// Leading points excluded from ARI / NMI / purity / TS. The model still sees them.
     #[arg(long, default_value_t = 0)]
     score_offset: usize,
+    /// Temporal-centroid window of the Temporal Silhouette.
+    #[arg(long, default_value_t = 100)]
+    ts_window: usize,
+    /// Other-cluster neighbors of the Temporal Silhouette.
+    #[arg(long, default_value_t = 1000)]
+    ts_neighbors: usize,
+    /// Weight of the inter-arrival penalty in the Temporal Silhouette.
+    #[arg(long, default_value_t = 1.0)]
+    ts_sigma: f64,
     /// Write per-point predictions.csv (large). Ignored with `--search`.
     #[arg(long, default_value_t = false)]
     write_predictions: bool,
@@ -622,7 +634,21 @@ fn eval_file_with_preds(
         .collect();
     let n_unassigned = y_pred.iter().filter(|&&l| l == UNASSIGNED_LABEL).count();
     let n_noise_true = table.labels.iter().filter(|&&l| l == -1).count();
-    let sc = scores_after(&table.labels, &y_pred, args.score_offset);
+    let mut sc = scores_after(&table.labels, &y_pred, args.score_offset);
+    let start = args.score_offset.min(n_rows);
+    let ts_times: Vec<f64> = (1..=n_rows - start).map(|i| i as f64).collect();
+    sc.ts = temporal_silhouette(
+        &table.features[start * n_features..],
+        n_features,
+        &ts_times,
+        &y_pred[start..],
+        UNASSIGNED_LABEL,
+        TsParams {
+            window: args.ts_window,
+            neighbors: args.ts_neighbors,
+            sigma: args.ts_sigma,
+        },
+    );
     let outliers = outlier_detection_after(&table.labels, &relative_scores, args.score_offset);
     let win = if args.window > 0 {
         window_scores(&table.labels, &y_pred, args.window)
@@ -750,13 +776,14 @@ fn write_file_artifacts(
 
     if !no_viz {
         eprintln!(
-            "{}: n={} d={} ARI={} NMI={} purity={} unassigned={} ({:.2}s)",
+            "{}: n={} d={} ARI={} NMI={} purity={} TS={} unassigned={} ({:.2}s)",
             eval.rel_path,
             eval.n_rows,
             eval.n_features,
             fmt_f(eval.scores.ari),
             fmt_f(eval.scores.nmi),
             fmt_f(eval.scores.purity),
+            fmt_f(eval.scores.ts),
             eval.n_unassigned,
             eval.elapsed_s,
         );
@@ -820,15 +847,20 @@ fn score_values(evals: &[&PointEval], pick: impl Fn(&PointEval) -> f64) -> Vec<f
 }
 
 /// Per-file median across seeds, then that row's score spans.
-fn aggregate_file(per_seed: &[Vec<PointEval>], file_index: usize) -> (PointEval, ScoreSpan, ScoreSpan, ScoreSpan) {
+fn aggregate_file(
+    per_seed: &[Vec<PointEval>],
+    file_index: usize,
+) -> (PointEval, ScoreSpan, ScoreSpan, ScoreSpan, ScoreSpan) {
     let evals: Vec<&PointEval> = per_seed.iter().map(|files| &files[file_index]).collect();
     let mut base = evals[0].clone();
     let ari = span_from(&score_values(&evals, |e| e.scores.ari));
     let nmi = span_from(&score_values(&evals, |e| e.scores.nmi));
     let purity = span_from(&score_values(&evals, |e| e.scores.purity));
+    let ts = span_from(&score_values(&evals, |e| e.scores.ts));
     base.scores.ari = ari.median;
     base.scores.nmi = nmi.median;
     base.scores.purity = purity.median;
+    base.scores.ts = ts.median;
     base.outlier_roc_auc = span_from(&score_values(&evals, |e| e.outlier_roc_auc)).median;
     base.outlier_ap = span_from(&score_values(&evals, |e| e.outlier_ap)).median;
     base.n_unassigned = median_usize(&evals.iter().map(|e| e.n_unassigned).collect::<Vec<_>>());
@@ -845,17 +877,18 @@ fn aggregate_file(per_seed: &[Vec<PointEval>], file_index: usize) -> (PointEval,
         window.purity = span_from(&windows.iter().map(|w| w.purity).collect::<Vec<_>>()).median;
         base.window = Some(window);
     }
-    (base, ari, nmi, purity)
+    (base, ari, nmi, purity, ts)
 }
 
 /// Median / min / max across seeds of each seed's mean-across-files score.
 /// Elapsed time is the mean of those per-seed mean file times (scatter excluded).
 fn trial_spans(
     per_seed: &[Vec<PointEval>],
-) -> (ScoreSpan, ScoreSpan, ScoreSpan, ScoreSpan, ScoreSpan, f64, f64, f64) {
+) -> (ScoreSpan, ScoreSpan, ScoreSpan, ScoreSpan, ScoreSpan, ScoreSpan, f64, f64, f64) {
     let mut ari = Vec::with_capacity(per_seed.len());
     let mut nmi = Vec::with_capacity(per_seed.len());
     let mut purity = Vec::with_capacity(per_seed.len());
+    let mut ts = Vec::with_capacity(per_seed.len());
     let mut roc = Vec::with_capacity(per_seed.len());
     let mut ap = Vec::with_capacity(per_seed.len());
     let mut elapsed = Vec::with_capacity(per_seed.len());
@@ -863,12 +896,14 @@ fn trial_spans(
         let (mean_ari, _) = mean_std(&files.iter().map(|e| e.scores.ari).collect::<Vec<_>>());
         let (mean_nmi, _) = mean_std(&files.iter().map(|e| e.scores.nmi).collect::<Vec<_>>());
         let (mean_purity, _) = mean_std(&files.iter().map(|e| e.scores.purity).collect::<Vec<_>>());
+        let (mean_ts, _) = mean_std(&files.iter().map(|e| e.scores.ts).collect::<Vec<_>>());
         let (mean_roc, _) = mean_std(&files.iter().map(|e| e.outlier_roc_auc).collect::<Vec<_>>());
         let (mean_ap, _) = mean_std(&files.iter().map(|e| e.outlier_ap).collect::<Vec<_>>());
         let (mean_elapsed, _) = mean_std(&files.iter().map(|e| e.elapsed_s).collect::<Vec<_>>());
         ari.push(mean_ari);
         nmi.push(mean_nmi);
         purity.push(mean_purity);
+        ts.push(mean_ts);
         roc.push(mean_roc);
         ap.push(mean_ap);
         elapsed.push(mean_elapsed);
@@ -879,6 +914,7 @@ fn trial_spans(
         span_from(&ari),
         span_from(&nmi),
         span_from(&purity),
+        span_from(&ts),
         span_from(&roc),
         span_from(&ap),
         elapsed_s,
@@ -907,10 +943,11 @@ fn eval_trial_across_files(
             match eval_file(args, hp, path, seed) {
                 Ok(ev) => {
                     eprintln!(
-                        "  ARI={} NMI={} purity={} ({:.2}s)",
+                        "  ARI={} NMI={} purity={} TS={} ({:.2}s)",
                         fmt_f(ev.scores.ari),
                         fmt_f(ev.scores.nmi),
                         fmt_f(ev.scores.purity),
+                        fmt_f(ev.scores.ts),
                         ev.elapsed_s,
                     );
                     details.push(SearchDetailRow {
@@ -936,7 +973,7 @@ fn eval_trial_across_files(
         eprintln!("skip trial {trial_no}: no successful dataset runs");
         return None;
     }
-    let (ari, nmi, purity, roc, ap, elapsed_s, elapsed_min, elapsed_max) = trial_spans(&per_seed);
+    let (ari, nmi, purity, ts, roc, ap, elapsed_s, elapsed_min, elapsed_max) = trial_spans(&per_seed);
     let mut file_order: Vec<String> = Vec::new();
     for files_one_seed in &per_seed {
         for ev in files_one_seed {
@@ -948,6 +985,7 @@ fn eval_trial_across_files(
     let mut file_ari = Vec::new();
     let mut file_nmi = Vec::new();
     let mut file_purity = Vec::new();
+    let mut file_ts = Vec::new();
     let mut file_unassigned = Vec::new();
     for path in &file_order {
         let evals: Vec<&PointEval> = per_seed
@@ -958,6 +996,7 @@ fn eval_trial_across_files(
         file_ari.push(span_from(&score_values(&evals, |e| e.scores.ari)).median);
         file_nmi.push(span_from(&score_values(&evals, |e| e.scores.nmi)).median);
         file_purity.push(span_from(&score_values(&evals, |e| e.scores.purity)).median);
+        file_ts.push(span_from(&score_values(&evals, |e| e.scores.ts)).median);
         file_unassigned.push(
             median_usize(&evals.iter().map(|e| e.n_unassigned).collect::<Vec<_>>()) as f64
         );
@@ -965,6 +1004,7 @@ fn eval_trial_across_files(
     let (mean_ari, std_ari) = mean_std(&file_ari);
     let (mean_nmi, std_nmi) = mean_std(&file_nmi);
     let (mean_purity, std_purity) = mean_std(&file_purity);
+    let (mean_ts, std_ts) = mean_std(&file_ts);
     let mean_n_unassigned = file_unassigned.iter().sum::<f64>() / file_unassigned.len() as f64;
     Some(SearchTrialRow {
         trial: trial_no,
@@ -976,6 +1016,8 @@ fn eval_trial_across_files(
         std_nmi,
         mean_purity,
         std_purity,
+        mean_ts,
+        std_ts,
         median_ari: ari.median,
         min_ari: ari.min,
         max_ari: ari.max,
@@ -985,6 +1027,9 @@ fn eval_trial_across_files(
         median_purity: purity.median,
         min_purity: purity.min,
         max_purity: purity.max,
+        median_ts: ts.median,
+        min_ts: ts.min,
+        max_ts: ts.max,
         median_outlier_roc_auc: roc.median,
         median_outlier_ap: ap.median,
         mean_n_unassigned,
@@ -1104,6 +1149,7 @@ fn run_search(args: &Args, files: &[PathBuf], report_root: &Path) -> Result<()> 
                             row.median_ari,
                             row.median_nmi,
                             row.median_purity,
+                            row.median_ts,
                             row.median_outlier_roc_auc,
                             row.median_outlier_ap,
                         );
@@ -1138,6 +1184,7 @@ fn run_search(args: &Args, files: &[PathBuf], report_root: &Path) -> Result<()> 
                                 row.median_ari,
                                 row.median_nmi,
                                 row.median_purity,
+                                row.median_ts,
                                 row.median_outlier_roc_auc,
                                 row.median_outlier_ap,
                             );
@@ -1161,6 +1208,7 @@ fn run_search(args: &Args, files: &[PathBuf], report_root: &Path) -> Result<()> 
             a.median_ari,
             a.median_nmi,
             a.median_purity,
+            a.median_ts,
             a.median_outlier_roc_auc,
             a.median_outlier_ap,
         );
@@ -1169,6 +1217,7 @@ fn run_search(args: &Args, files: &[PathBuf], report_root: &Path) -> Result<()> 
             b.median_ari,
             b.median_nmi,
             b.median_purity,
+            b.median_ts,
             b.median_outlier_roc_auc,
             b.median_outlier_ap,
         );
@@ -1238,6 +1287,7 @@ fn run_search(args: &Args, files: &[PathBuf], report_root: &Path) -> Result<()> 
             best.median_ari,
             best.median_nmi,
             best.median_purity,
+            best.median_ts,
             best.median_outlier_roc_auc,
             best.median_outlier_ap,
         )),
@@ -1338,6 +1388,7 @@ fn main() -> Result<()> {
                 ari: point(result.eval.scores.ari),
                 nmi: point(result.eval.scores.nmi),
                 purity: point(result.eval.scores.purity),
+                ts: point(result.eval.scores.ts),
                 result,
             });
         }
@@ -1346,7 +1397,7 @@ fn main() -> Result<()> {
         } else {
             times.iter().sum::<f64>() / times.len() as f64
         };
-        let (ari, nmi, purity) = (blank, blank, blank);
+        let (ari, nmi, purity, ts) = (blank, blank, blank, blank);
         let (weighted_sampling, weighted_observe) = args.ipw_flags();
         write_summaries(
             &write_root,
@@ -1357,6 +1408,7 @@ fn main() -> Result<()> {
                 ari,
                 nmi,
                 purity,
+                ts,
                 elapsed_s,
                 elapsed_min: elapsed_s,
                 elapsed_max: elapsed_s,
@@ -1409,10 +1461,11 @@ fn main() -> Result<()> {
             if no_viz && rep == 0 {
                 let fe = eval_file_with_preds(&args, &hp, path, seed, false)?;
                 eprintln!(
-                    "  ARI={} NMI={} purity={} ({:.2}s)",
+                    "  ARI={} NMI={} purity={} TS={} ({:.2}s)",
                     fmt_f(fe.eval.scores.ari),
                     fmt_f(fe.eval.scores.nmi),
                     fmt_f(fe.eval.scores.purity),
+                    fmt_f(fe.eval.scores.ts),
                     fe.eval.elapsed_s,
                 );
                 evals.push(fe.eval.clone());
@@ -1420,10 +1473,11 @@ fn main() -> Result<()> {
             } else {
                 let ev = eval_file(&args, &hp, path, seed)?;
                 eprintln!(
-                    "  ARI={} NMI={} purity={} ({:.2}s)",
+                    "  ARI={} NMI={} purity={} TS={} ({:.2}s)",
                     fmt_f(ev.scores.ari),
                     fmt_f(ev.scores.nmi),
                     fmt_f(ev.scores.purity),
+                    fmt_f(ev.scores.ts),
                     ev.elapsed_s,
                 );
                 evals.push(ev);
@@ -1454,20 +1508,21 @@ fn main() -> Result<()> {
         }
     }
 
-    let (ari, nmi, purity, _, _, elapsed_s, elapsed_min, elapsed_max) = trial_spans(&per_seed);
+    let (ari, nmi, purity, ts, _, _, elapsed_s, elapsed_min, elapsed_max) = trial_spans(&per_seed);
     let mut summaries = Vec::with_capacity(results.len());
     for (i, mut result) in results.into_iter().enumerate() {
-        let (eval, file_ari, file_nmi, file_purity) = aggregate_file(&per_seed, i);
+        let (eval, file_ari, file_nmi, file_purity, file_ts) = aggregate_file(&per_seed, i);
         result.eval = eval;
         summaries.push(SummaryFile {
             result,
             ari: file_ari,
             nmi: file_nmi,
             purity: file_purity,
+            ts: file_ts,
         });
     }
     eprintln!(
-        "KPI median ARI={} ({}–{}) NMI={} ({}–{}) purity={} ({}–{}) over {} repeats ({:.2}s)",
+        "KPI median ARI={} ({}–{}) NMI={} ({}–{}) purity={} ({}–{}) TS={} ({}–{}) over {} repeats ({:.2}s)",
         fmt_f(ari.median),
         fmt_f(ari.min),
         fmt_f(ari.max),
@@ -1477,6 +1532,9 @@ fn main() -> Result<()> {
         fmt_f(purity.median),
         fmt_f(purity.min),
         fmt_f(purity.max),
+        fmt_f(ts.median),
+        fmt_f(ts.min),
+        fmt_f(ts.max),
         args.n_repeats,
         elapsed_s,
     );
@@ -1490,6 +1548,7 @@ fn main() -> Result<()> {
             ari,
             nmi,
             purity,
+            ts,
             elapsed_s,
             elapsed_min,
             elapsed_max,

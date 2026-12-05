@@ -102,6 +102,7 @@ pub enum RankMetric {
     Purity,
     OutlierRocAuc,
     OutlierAp,
+    Ts,
 }
 
 impl FromStr for RankMetric {
@@ -114,8 +115,9 @@ impl FromStr for RankMetric {
             "purity" => Ok(Self::Purity),
             "outlier-roc-auc" => Ok(Self::OutlierRocAuc),
             "outlier-ap" => Ok(Self::OutlierAp),
+            "ts" => Ok(Self::Ts),
             other => Err(format!(
-                "metric must be ari, nmi, purity, outlier-roc-auc, or outlier-ap, got {other}"
+                "metric must be ari, nmi, purity, ts, outlier-roc-auc, or outlier-ap, got {other}"
             )),
         }
     }
@@ -129,6 +131,7 @@ impl RankMetric {
             Self::Purity => "purity",
             Self::OutlierRocAuc => "outlier-roc-auc",
             Self::OutlierAp => "outlier-ap",
+            Self::Ts => "ts",
         }
     }
 }
@@ -854,6 +857,7 @@ pub fn pick_metric(
     ari: f64,
     nmi: f64,
     purity: f64,
+    ts: f64,
     outlier_roc_auc: f64,
     outlier_ap: f64,
 ) -> f64 {
@@ -861,6 +865,7 @@ pub fn pick_metric(
         RankMetric::Ari => ari,
         RankMetric::Nmi => nmi,
         RankMetric::Purity => purity,
+        RankMetric::Ts => ts,
         RankMetric::OutlierRocAuc => outlier_roc_auc,
         RankMetric::OutlierAp => outlier_ap,
     }

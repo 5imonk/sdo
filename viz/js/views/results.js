@@ -21,6 +21,7 @@ const METRICS = [
   ["ari", "ARI", "#5b9fd4"],
   ["nmi", "NMI", "#5cad7a"],
   ["purity", "Purity", "#d4a05b"],
+  ["ts", "TS", "#6a8fd4"],
   ["outlier_roc_auc", "ROC", "#c47ad4"],
   ["outlier_ap", "AP", "#d46a6a"],
 ];
@@ -116,6 +117,7 @@ export async function mount(root) {
       ["ari", "ARI"],
       ["nmi", "NMI"],
       ["purity", "Purity"],
+      ["ts", "TS"],
     ]),
     statGroup("Lauf", [
       ["elapsed", "Zeit"],
@@ -203,7 +205,7 @@ export async function mount(root) {
       if (activeView === "box") return boxChart(ctx, { labels: activePlot.labels, datasets: boxes, yTitle: "Score" });
       return barChart(ctx, { labels: activePlot.labels, datasets: bars, yTitle: "Score" });
     };
-    chart = draw(canvas, ["ari", "nmi", "purity"]);
+    chart = draw(canvas, ["ari", "nmi", "purity", "ts"]);
     outlierChart = draw(outlierCanvas, ["outlier_roc_auc", "outlier_ap"]);
   }
   for (const btn of [activeBarBtn, outlierBarBtn]) {
@@ -270,11 +272,12 @@ export async function mount(root) {
     statNodes.trial.textContent = trial == null || trial === "" ? "–" : String(trial);
   }
 
-  function setKpis({ ari, nmi, purity, roc, ap, elapsed, elapsedMin, elapsedMax, trial, spans, vizSeed }) {
+  function setKpis({ ari, nmi, purity, ts, roc, ap, elapsed, elapsedMin, elapsedMax, trial, spans, vizSeed }) {
     const span = spans || {};
     fillScore(statNodes.ari, ari, span.ari?.min, span.ari?.max);
     fillScore(statNodes.nmi, nmi, span.nmi?.min, span.nmi?.max);
     fillScore(statNodes.purity, purity, span.purity?.min, span.purity?.max);
+    fillScore(statNodes.ts, ts, span.ts?.min, span.ts?.max);
     fillScore(statNodes.roc, roc, span.roc?.min, span.roc?.max);
     fillScore(statNodes.ap, ap, span.ap?.min, span.ap?.max);
     const showElapsed = elapsed != null && Number.isFinite(Number(elapsed));
@@ -345,12 +348,14 @@ export async function mount(root) {
           ari: kpi.median_ari,
           nmi: kpi.median_nmi,
           purity: kpi.median_purity,
+          ts: kpi.median_ts,
           roc: outlierNow.roc,
           ap: outlierNow.ap,
           spans: {
             ari: { min: kpi.min_ari, max: kpi.max_ari },
             nmi: { min: kpi.min_nmi, max: kpi.max_nmi },
             purity: { min: kpi.min_purity, max: kpi.max_purity },
+            ts: { min: kpi.min_ts, max: kpi.max_ts },
           },
           elapsed: kpi.elapsed_s,
           elapsedMin: kpi.elapsed_min,
@@ -368,6 +373,7 @@ export async function mount(root) {
           ari: mean("ari"),
           nmi: mean("nmi"),
           purity: mean("purity"),
+          ts: mean("ts"),
           roc: outlierNow.roc,
           ap: outlierNow.ap,
           elapsed: elapsedVals.length
@@ -452,6 +458,8 @@ export async function mount(root) {
         "std_nmi",
         "mean_purity",
         "std_purity",
+        "mean_ts",
+        "std_ts",
         "median_ari",
         "min_ari",
         "max_ari",
@@ -461,6 +469,9 @@ export async function mount(root) {
         "median_purity",
         "min_purity",
         "max_purity",
+        "median_ts",
+        "min_ts",
+        "max_ts",
         "n_files",
       ];
       const merged = rows.map((row) => {
@@ -505,6 +516,7 @@ export async function mount(root) {
           const ari = metricValue(active, "ari");
           const nmi = metricValue(active, "nmi");
           const purity = metricValue(active, "purity");
+          const ts = metricValue(active, "ts");
           const roc = metricValue(active, "outlier_roc_auc");
           const ap = metricValue(active, "outlier_ap");
           const folderKpi = active.summary ? await loadTrialKpi(active.summary) : null;
@@ -515,9 +527,10 @@ export async function mount(root) {
             ari: ari.value,
             nmi: nmi.value,
             purity: purity.value,
+            ts: ts.value,
             roc: roc.value,
             ap: ap.value,
-            spans: { ari, nmi, purity, roc, ap },
+            spans: { ari, nmi, purity, ts, roc, ap },
             elapsed: elapsedForDisplay(active, active.elapsed_s),
             elapsedMin: active.elapsed_min,
             elapsedMax: active.elapsed_max,
@@ -675,6 +688,7 @@ export async function mount(root) {
       ["ARI", "num"],
       ["NMI", "num"],
       ["purity", "num"],
+      ["TS", "num"],
       ["ROC", "num"],
       ["AP", "num"],
       ["Zeit", "num"],
@@ -690,6 +704,7 @@ export async function mount(root) {
       const ari = metricValue(row, "ari");
       const nmi = metricValue(row, "nmi");
       const purity = metricValue(row, "purity");
+      const ts = metricValue(row, "ts");
       const roc = metricValue(row, "outlier_roc_auc");
       const ap = metricValue(row, "outlier_ap");
       const detail = detailRow(row, report, colSpan);
@@ -713,6 +728,7 @@ export async function mount(root) {
         el("td", { className: "num" }, [scoreNode(ari.value, ari.min, ari.max)]),
         el("td", { className: "num" }, [scoreNode(nmi.value, nmi.min, nmi.max)]),
         el("td", { className: "num" }, [scoreNode(purity.value, purity.min, purity.max)]),
+        el("td", { className: "num" }, [scoreNode(ts.value, ts.min, ts.max)]),
         el("td", { className: "num" }, [scoreNode(roc.value, roc.min, roc.max)]),
         el("td", { className: "num" }, [scoreNode(ap.value, ap.min, ap.max)]),
         el("td", { className: "num" }, [
@@ -1192,10 +1208,10 @@ function bucketsForTrial(rows, trial) {
     if (String(row.trial) !== String(trial)) continue;
     const file = String(row.file || "");
     if (!byFile.has(file)) {
-      byFile.set(file, { ari: [], nmi: [], purity: [], outlier_roc_auc: [], outlier_ap: [] });
+      byFile.set(file, { ari: [], nmi: [], purity: [], ts: [], outlier_roc_auc: [], outlier_ap: [] });
     }
     const bucket = byFile.get(file);
-    for (const key of ["ari", "nmi", "purity", "outlier_roc_auc", "outlier_ap"]) {
+    for (const key of ["ari", "nmi", "purity", "ts", "outlier_roc_auc", "outlier_ap"]) {
       const n = Number(row[key]);
       if (Number.isFinite(n)) bucket[key].push(n);
     }
@@ -1257,18 +1273,18 @@ function boxStatsFromDetails(rows) {
     const seed = String(row.seed);
     if (!byTrial.has(trial)) byTrial.set(trial, new Map());
     const seeds = byTrial.get(trial);
-    if (!seeds.has(seed)) seeds.set(seed, { ari: [], nmi: [], purity: [], outlier_roc_auc: [], outlier_ap: [] });
+    if (!seeds.has(seed)) seeds.set(seed, { ari: [], nmi: [], purity: [], ts: [], outlier_roc_auc: [], outlier_ap: [] });
     const bucket = seeds.get(seed);
-    for (const key of ["ari", "nmi", "purity", "outlier_roc_auc", "outlier_ap"]) {
+    for (const key of ["ari", "nmi", "purity", "ts", "outlier_roc_auc", "outlier_ap"]) {
       const n = Number(row[key]);
       if (Number.isFinite(n)) bucket[key].push(n);
     }
   }
   const out = new Map();
   for (const [trial, seeds] of byTrial) {
-    const means = { ari: [], nmi: [], purity: [], outlier_roc_auc: [], outlier_ap: [] };
+    const means = { ari: [], nmi: [], purity: [], ts: [], outlier_roc_auc: [], outlier_ap: [] };
     for (const bucket of seeds.values()) {
-      for (const key of ["ari", "nmi", "purity", "outlier_roc_auc", "outlier_ap"]) {
+      for (const key of ["ari", "nmi", "purity", "ts", "outlier_roc_auc", "outlier_ap"]) {
         if (!bucket[key].length) continue;
         means[key].push(bucket[key].reduce((sum, value) => sum + value, 0) / bucket[key].length);
       }
@@ -1277,6 +1293,7 @@ function boxStatsFromDetails(rows) {
       ari: fiveNumber(means.ari),
       nmi: fiveNumber(means.nmi),
       purity: fiveNumber(means.purity),
+      ts: fiveNumber(means.ts),
       outlier_roc_auc: atLeastMedian(means.outlier_roc_auc),
       outlier_ap: atLeastMedian(means.outlier_ap),
     });

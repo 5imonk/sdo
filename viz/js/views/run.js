@@ -247,6 +247,7 @@ export async function mount(root) {
       ["ari", "ari"],
       ["nmi", "nmi"],
       ["purity", "purity"],
+      ["ts", "ts"],
       ["outlier-roc-auc", "ROC"],
       ["outlier-ap", "AP"],
     ],
@@ -1294,6 +1295,7 @@ function sanitizeParams(raw) {
     raw.metric === "ari" ||
     raw.metric === "nmi" ||
     raw.metric === "purity" ||
+    raw.metric === "ts" ||
     raw.metric === "outlier-roc-auc" ||
     raw.metric === "outlier-ap"
   ) {

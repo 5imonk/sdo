@@ -241,6 +241,9 @@ def mean_summary_metrics(summary: Path) -> dict:
     out["mean_ari"] = sum(float(r.get("ari") or 0) for r in rows) / len(rows)
     out["mean_nmi"] = sum(float(r.get("nmi") or 0) for r in rows) / len(rows)
     out["mean_purity"] = sum(float(r.get("purity") or 0) for r in rows) / len(rows)
+    ts_vals = [float(r["ts"]) for r in rows if r.get("ts") not in (None, "")]
+    if ts_vals:
+        out["mean_ts"] = sum(ts_vals) / len(ts_vals)
     for src, mean_key, median_key in (
         ("outlier_roc_auc", "mean_outlier_roc_auc", "median_outlier_roc_auc"),
         ("outlier_ap", "mean_outlier_ap", "median_outlier_ap"),
@@ -313,6 +316,9 @@ def read_trial_kpi(folder: Path) -> dict:
         "median_purity",
         "min_purity",
         "max_purity",
+        "median_ts",
+        "min_ts",
+        "max_ts",
         "elapsed_s",
         "elapsed_min",
         "elapsed_max",
@@ -856,8 +862,8 @@ def validate_params(body: dict) -> dict:
             body.get("search_seed"), "search-seed", integer=True, bounds=INT_FIELDS["search_seed"]
         )
         metric = body.get("metric", "ari")
-        if metric not in ("ari", "nmi", "purity"):
-            raise ValueError("metric muss ari, nmi oder purity sein")
+        if metric not in ("ari", "nmi", "purity", "ts", "outlier-roc-auc", "outlier-ap"):
+            raise ValueError("metric muss ari, nmi, purity, ts, outlier-roc-auc oder outlier-ap sein")
         params["metric"] = metric
     specs = body.get("specs")
     if not isinstance(specs, dict):
