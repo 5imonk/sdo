@@ -28,7 +28,7 @@ pub struct ObserverScatterPoint {
     pub complementarity_ratio: Option<f64>,
     /// Complementarity weight `w(o)` from current density neighbors.
     pub complementarity_weight: f64,
-    /// DFS radius `ζ · graph_cutoff + (1 − ζ) · median(χ neighbor graph_cutoffs)`.
+    /// `ζ · graph_cutoff + (1 − ζ) · median(χ neighbor graph_cutoffs)`. Edges also require a `reach`-list hit.
     pub final_cutoff: Option<f64>,
     /// Faded fit observation count at snapshot time.
     pub observations: f64,
@@ -59,7 +59,12 @@ impl SdoStreamClustModel {
         let chi = config.effective_chi();
         Ok(Self {
             stream,
-            graph: ClusterGraph::new(config.zeta, config.e, chi),
+            graph: ClusterGraph::new(
+                config.zeta,
+                config.e,
+                chi,
+                config.effective_reach(),
+            ),
             labels: ClusterLabelState::new(),
             chi,
             zeta: config.zeta,

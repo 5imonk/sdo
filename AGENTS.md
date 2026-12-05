@@ -34,7 +34,7 @@ Kleine lokale Fixes (Tippfehler, private Hilfsfunktion ohne API-Wirkung) brauche
 - Batch-Punkte gehören **nicht** in den M-Tree; Chunk-`nearest` wird gepatcht (Layer C), nicht per Tree-RkNN.
 - Insert/Replace-Cutoff-Affected: `rknn_from_observer` **nach** Insert (Identity-ε), nicht Needle-`rknn(coords)` mit ε=0.
 - Stream-Active-Membership für den Active-Graphen über **faded** Actives (`sync_active_knn_graph_members`), nicht Batch-`SdoModel::is_active` (raw counts).
-- Live-Graph: `k_max = x`. Active-Graph: `k_max = χ`, lazy enable wenn χ gesetzt — nicht `k_active = k`.
+- Live-Graph: `k_max = x`. Active-Graph: `k_max = max(reach, χ, active_x)`, lazy enable wenn χ gesetzt — nicht `k_active = k`. `reach = min(χ + buffer, n_active − 1)`, Buffer 0 bei `ζ = 1`.
 - `ActiveCutoff` (Active/Idle-Schwelle) ≠ `CutoffCache` (Density/Graph-Skalare).
 
 ## Tests

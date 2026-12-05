@@ -2,6 +2,24 @@ use sdostream::{ComplementarityRatioAgg, CutoffConfig, SdoStreamConfig};
 
 use crate::error::{Result, SdoStreamClustError};
 
+/// Extra active-graph ranks beyond χ used only as cluster-edge candidates.
+///
+/// At `ζ = 1` the effective buffer is 0: `final` equals the χ cutoff, so the
+/// extra ranks cannot admit an edge.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum ChiBuffer {
+    /// Absolute number of extra neighbors (`0` keeps the list at χ).
+    Count(usize),
+    /// Fraction of the resolved χ, `ceil(p · χ)` (at least 1), with `p` in `(0, 1]`.
+    Fraction(f64),
+}
+
+impl Default for ChiBuffer {
+    fn default() -> Self {
+        Self::Count(1)
+    }
+}
+
 /// Streaming SDOclust hyperparameters: stream config plus graph/DFS parameters.
 ///
 /// Density cutoffs and complementarity IPW (`w(p)` / `w(o)`) live on [`SdoStreamConfig`].
@@ -12,6 +30,8 @@ pub struct SdoStreamClustConfig {
     pub chi: f64,
     /// Mix weight in `[0, 1]`: `final = ζ · graph_cutoff + (1 − ζ) · neighbor_median`.
     pub zeta: f64,
+    /// Candidate ranks past χ. Ignored when `zeta == 1`.
+    pub chi_buffer: ChiBuffer,
     /// Minimum DFS component size (`e ≥ 1`) for a component to count as a cluster.
     pub e: usize,
     /// Replace the cluster label with [`crate::OUTLIER_LABEL`] when the relative score exceeds 0.5.
@@ -37,6 +57,7 @@ impl SdoStreamClustConfig {
             stream: SdoStreamConfig::new(k, x, rho, seed, t, n_features),
             chi,
             zeta,
+            chi_buffer: ChiBuffer::Count(1),
             e: 3,
             label_outliers: false,
             weight_labels_by_fit: false,
@@ -78,6 +99,38 @@ impl SdoStreamClustConfig {
         self
     }
 
+    pub fn with_chi_buffer(mut self, chi_buffer: ChiBuffer) -> Self {
+        self.chi_buffer = chi_buffer;
+        self
+    }
+
+    /// Extra ranks beyond χ. `0` when `ζ = 1`.
+    pub fn effective_buffer(&self) -> usize {
+        if self.zeta == 1.0 {
+            return 0;
+        }
+        let chi = self.effective_chi();
+        match self.chi_buffer {
+            ChiBuffer::Count(n) => n,
+            ChiBuffer::Fraction(p) => {
+                if p.is_finite() && p > 0.0 {
+                    (p * chi as f64).ceil() as usize
+                } else {
+                    0
+                }
+            }
+        }
+    }
+
+    /// Active-graph candidate length `min(χ + buffer, n_active − 1)`.
+    pub fn effective_reach(&self) -> usize {
+        let chi = self.effective_chi();
+        let k_idle = (self.stream.rho() * self.stream.k() as f64).floor() as usize;
+        let n_active = self.stream.k().saturating_sub(k_idle);
+        let cap = n_active.saturating_sub(1);
+        chi.saturating_add(self.effective_buffer()).min(cap)
+    }
+
     pub fn with_e(mut self, e: usize) -> Self {
         self.e = e;
         self
@@ -88,6 +141,7 @@ impl SdoStreamClustConfig {
         CutoffConfig {
             x: self.stream.x(),
             chi: Some(self.effective_chi()),
+            reach: Some(self.effective_reach()),
             active_x: self.needs_relative_score().then(|| self.stream.x()),
         }
     }
@@ -189,6 +243,14 @@ impl SdoStreamClustConfig {
         }
         if self.e == 0 {
             return Err(SdoStreamClustError::InvalidE { e: self.e });
+        }
+        match self.chi_buffer {
+            ChiBuffer::Count(_) => {}
+            ChiBuffer::Fraction(p) => {
+                if !p.is_finite() || !(0.0..=1.0).contains(&p) || p == 0.0 {
+                    return Err(SdoStreamClustError::InvalidChiBuffer { buffer: p });
+                }
+            }
         }
         Ok(())
     }
