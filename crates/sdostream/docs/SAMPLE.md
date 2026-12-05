@@ -14,7 +14,7 @@ Kurzüberblick auch in [ARCHITECTURE.md](../../../ARCHITECTURE.md) (§ Complemen
 
 Reihenfolge des Chunks: [PIPELINE.md](PIPELINE.md). Sample liegt nach der Live-Query und vor Observe.
 
-`SampleRepair::Full` (Default) pflegt Observe-`nearest` im Sample. `Candidate` und `Frozen` lassen die Start-Query stehen; `process_core` ruft danach einmal `requery` auf.
+`SampleRepair::Full` (Default) pflegt Observe-`nearest` im Sample. `Candidate` und `Frozen` lassen die Start-Query stehen; `process_core` ruft danach einmal `requery` auf. Ohne Sampling-IPW bewirken `Candidate` und `Frozen` nichts; `validate` warnt dann.
 
 ---
 

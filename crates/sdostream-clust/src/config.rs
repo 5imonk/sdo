@@ -55,7 +55,7 @@ impl SdoStreamClustConfig {
         self.stream.uses_relative_outlier() || self.label_outliers
     }
 
-    /// Fit weighting is on only when the output mode still produces per-observer weights.
+    /// Fit weighting needs the relative score. `Absolute` leaves this off.
     pub fn fit_weighting_enabled(&self) -> bool {
         self.weight_labels_by_fit
             && self.stream.outlier_score_mode != sdostream::OutlierScoreMode::Absolute
@@ -236,6 +236,22 @@ impl SdoStreamClustConfig {
         let count = b >= 0.0 && b.fract() == 0.0;
         if !b.is_finite() || !(fraction || count) {
             return Err(SdoStreamClustError::InvalidChiBuffer { buffer: b });
+        }
+        if self.weight_labels_by_fit
+            && self.stream.outlier_score_mode == sdostream::OutlierScoreMode::Absolute
+        {
+            log::warn!(
+                "weight_labels_by_fit is set but outlier_score_mode is Absolute; label weights are ignored"
+            );
+        }
+        if self.needs_relative_score() && !self.stream.uses_relative_outlier() {
+            self.stream.validate_relative_scale()?;
+        }
+        if self.zeta == 1.0 && self.chi_buffer != 0.0 {
+            log::warn!(
+                "chi_buffer is {} but zeta is 1, so cluster edges stay at chi",
+                self.chi_buffer
+            );
         }
         Ok(())
     }

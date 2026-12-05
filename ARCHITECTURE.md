@@ -349,7 +349,7 @@ flowchart TB
 ### χ / ζ / e
 
 - `chi` in `(0,1]` → `max(3, ⌊chi·k⌋)`; oder absolute Ganzzahl `≥ 3`
-- `chi_buffer`: Wert in `(0, 1)` → `ceil(p·χ)` (mindestens 1); nichtnegative Ganzzahl → absolute Extra-Ränge (Default `1`, `0` erlaubt). Bei `ζ = 1` ist der Buffer `0`
+- `chi_buffer`: Wert in `(0, 1)` → `ceil(p·χ)` (mindestens 1); nichtnegative Ganzzahl → absolute Extra-Ränge (Default `1`, `0` erlaubt). Bei `ζ = 1` ist der Buffer `0` (`validate` warnt, wenn trotzdem ein Buffer gesetzt ist)
 - `reach = min(χ + buffer, n_active − 1)` mit `n_active = k − ⌊ρ·k⌋`. Active-Graph `k_max = max(reach, χ, active_x)`
 - `final(o) = ζ · graph_cutoff(o) + (1 − ζ) · median(graph_cutoff der χ Active-Nachbarn)` — Nachbarn bevorzugt aus `active_graph_neighbors`
 - Kandidat, wenn einer den anderen in seiner `reach`-Liste führt. Kante zusätzlich `d < final(a) ∧ d < final(b)`

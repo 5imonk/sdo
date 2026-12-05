@@ -279,21 +279,36 @@ impl SdoStreamConfig {
             }
         }
         if self.uses_relative_outlier() {
-            if !self.outlier_ref_prob.is_finite()
-                || self.outlier_ref_prob <= 0.0
-                || self.outlier_ref_prob >= 1.0
-            {
-                return Err(SdoStreamError::InvalidOutlierRefProb {
-                    prob: self.outlier_ref_prob,
-                });
-            }
-            if !self.outlier_ref_ratio.is_finite() || self.outlier_ref_ratio <= 0.0 {
-                return Err(SdoStreamError::InvalidOutlierRefRatio {
-                    ratio: self.outlier_ref_ratio,
-                });
-            }
+            self.validate_relative_scale()?;
+        }
+        if !self.importance_weighted_sampling && self.sample_repair != SampleRepair::Full {
+            log::warn!(
+                "sample_repair is {:?} but importance_weighted_sampling is off; only Full still updates nearest inside sample",
+                self.sample_repair
+            );
         }
         self.initial.validate(self.k(), self.n_features())?;
+        Ok(())
+    }
+
+    /// `outlier_ref_prob` / `outlier_ref_ratio` must define a finite scale `γ`.
+    ///
+    /// Stream `validate` calls this when the output mode includes the relative score.
+    /// Clustering calls it again when outlier labels need that score in `Absolute` mode.
+    pub fn validate_relative_scale(&self) -> Result<()> {
+        if !self.outlier_ref_prob.is_finite()
+            || self.outlier_ref_prob <= 0.0
+            || self.outlier_ref_prob >= 1.0
+        {
+            return Err(SdoStreamError::InvalidOutlierRefProb {
+                prob: self.outlier_ref_prob,
+            });
+        }
+        if !self.outlier_ref_ratio.is_finite() || self.outlier_ref_ratio <= 0.0 {
+            return Err(SdoStreamError::InvalidOutlierRefRatio {
+                ratio: self.outlier_ref_ratio,
+            });
+        }
         Ok(())
     }
 
