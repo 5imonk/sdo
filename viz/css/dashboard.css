@@ -207,8 +207,8 @@ button.icon-btn {
 }
 
 .seed-field input {
-  flex: 1;
-  min-width: 0;
+  flex: 0 0 auto;
+  width: 7.5rem;
 }
 
 button.dice {
@@ -267,6 +267,14 @@ label.warmup {
   flex-direction: column;
   align-items: stretch;
   gap: 0.75rem;
+}
+
+details.panel.stack {
+  display: block;
+}
+
+details.panel.stack > :not(summary) {
+  margin-top: 0.75rem;
 }
 
 .panel.stack .control {
@@ -371,6 +379,22 @@ table.data td.run .missing {
   border-radius: 6px;
   padding: 0.35rem 0.5rem;
   font: inherit;
+  width: 7.5rem;
+}
+
+.param-tip {
+  position: fixed;
+  z-index: 40;
+  width: 16rem;
+  padding: 0.45rem 0.6rem;
+  background: var(--bg);
+  color: var(--text);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  font-size: 0.8rem;
+  line-height: 1.35;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.35);
+  pointer-events: none;
 }
 
 .panel {
@@ -477,6 +501,12 @@ button:disabled {
   align-items: center;
 }
 
+.spec-row.field-error,
+.control.field-error {
+  outline: 2px solid #c44;
+  border-radius: 6px;
+}
+
 .spec-row select,
 .spec-row input[type="text"] {
   background: var(--bg);
@@ -500,11 +530,45 @@ button:disabled {
   font-size: 0.85rem;
 }
 
+details.subpanel {
+  margin: 0.75rem 0 0.15rem;
+}
+
+details.subpanel > summary {
+  font-weight: 500;
+  font-size: 0.82rem;
+  color: var(--muted);
+  margin-bottom: 0.45rem;
+}
+
 details.panel > summary {
   cursor: pointer;
   font-weight: 600;
   font-size: 0.95rem;
   margin-bottom: 0.65rem;
+}
+
+details.panel > summary.with-choice {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+}
+
+details.panel > summary.with-choice .summary-label::before {
+  content: "▸";
+  display: inline-block;
+  width: 0.9rem;
+  font-size: 0.75rem;
+}
+
+details.panel[open] > summary.with-choice .summary-label::before {
+  content: "▾";
+}
+
+details.panel > summary.with-choice .radio-row {
+  font-weight: 500;
+  font-size: 0.82rem;
 }
 
 details.panel:not([open]) > summary {

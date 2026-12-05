@@ -336,6 +336,10 @@ pub struct HParams {
     pub target_sampling_rate: f64,
     pub neutral_ratio: f64,
     pub max_weight: f64,
+    /// Multiple of the active-`x` cutoff at which the relative score equals `outlier_ref_prob`.
+    pub outlier_ref_ratio: f64,
+    /// Extra ranks past χ: fraction in `(0, 1)` or a non-negative integer count.
+    pub chi_buffer: f64,
     /// Minimum DFS component size (`e ≥ 1`).
     pub e: usize,
 }
@@ -348,6 +352,16 @@ pub fn quantize_search_float(x: f64) -> f64 {
     let exp = x.abs().log10().floor() as i32;
     let scale = 10f64.powi(12 - 1 - exp);
     (x * scale).round() / scale
+}
+
+/// `(0, 1)` is a fraction of resolved χ. A non-negative integer is an extra-neighbor count.
+fn chi_buffer_is_valid(buffer: f64) -> bool {
+    if !buffer.is_finite() || buffer < 0.0 {
+        return false;
+    }
+    let fraction = buffer > 0.0 && buffer < 1.0;
+    let count = buffer.fract() == 0.0;
+    fraction || count
 }
 
 /// Library dual-mode χ: `(0, 1]` proportion of `k`, or absolute integer `≥ 3`.
@@ -371,6 +385,8 @@ impl HParams {
         self.target_sampling_rate = quantize_search_float(self.target_sampling_rate);
         self.neutral_ratio = quantize_search_float(self.neutral_ratio);
         self.max_weight = quantize_search_float(self.max_weight);
+        self.outlier_ref_ratio = quantize_search_float(self.outlier_ref_ratio);
+        self.chi_buffer = quantize_search_float(self.chi_buffer);
         self
     }
 
@@ -402,6 +418,12 @@ impl HParams {
             return false;
         }
         if self.max_weight <= 1.0 || !self.max_weight.is_finite() {
+            return false;
+        }
+        if self.outlier_ref_ratio <= 0.0 || !self.outlier_ref_ratio.is_finite() {
+            return false;
+        }
+        if !chi_buffer_is_valid(self.chi_buffer) {
             return false;
         }
         true
@@ -439,6 +461,12 @@ impl HParams {
         if self.max_weight <= 1.0 || !self.max_weight.is_finite() {
             return Some("max_weight must be > 1");
         }
+        if self.outlier_ref_ratio <= 0.0 || !self.outlier_ref_ratio.is_finite() {
+            return Some("outlier_ref_ratio must be positive");
+        }
+        if !chi_buffer_is_valid(self.chi_buffer) {
+            return Some("chi_buffer must be in (0, 1) or a non-negative integer");
+        }
         if self.e == 0 {
             return Some("e must be >= 1");
         }
@@ -450,7 +478,7 @@ impl fmt::Display for HParams {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(
             f,
-            "k={} x={} t={} chi={} zeta={} rho={} target_sampling_rate={} neutral_ratio={} max_weight={} e={}",
+            "k={} x={} t={} chi={} zeta={} rho={} target_sampling_rate={} neutral_ratio={} max_weight={} outlier_ref_ratio={} chi_buffer={} e={}",
             self.k,
             self.x,
             self.t,
@@ -460,6 +488,8 @@ impl fmt::Display for HParams {
             self.target_sampling_rate,
             self.neutral_ratio,
             self.max_weight,
+            self.outlier_ref_ratio,
+            self.chi_buffer,
             self.e
         )
     }
@@ -476,6 +506,8 @@ pub struct SearchSpace {
     pub target_sampling_rate: FloatSpec,
     pub neutral_ratio: FloatSpec,
     pub max_weight: FloatSpec,
+    pub outlier_ref_ratio: FloatSpec,
+    pub chi_buffer: FloatSpec,
     pub e: UsizeSpec,
 }
 
@@ -490,11 +522,13 @@ impl SearchSpace {
             || !self.target_sampling_rate.is_fixed()
             || !self.neutral_ratio.is_fixed()
             || !self.max_weight.is_fixed()
+            || !self.outlier_ref_ratio.is_fixed()
+            || !self.chi_buffer.is_fixed()
             || !self.e.is_fixed()
     }
 
     /// Names are CLI flags without the leading dashes: `t`, `chi`, `zeta`, `rho`,
-    /// `target-sampling-rate`, `neutral-ratio`, `max-weight`.
+    /// `target-sampling-rate`, `neutral-ratio`, `max-weight`, `outlier-ref-ratio`.
     pub fn apply_log_scale(&mut self, names: &[String]) -> Result<()> {
         for raw in names {
             let name = raw.trim();
@@ -509,8 +543,9 @@ impl SearchSpace {
                 "target-sampling-rate" => &mut self.target_sampling_rate,
                 "neutral-ratio" => &mut self.neutral_ratio,
                 "max-weight" => &mut self.max_weight,
+                "outlier-ref-ratio" => &mut self.outlier_ref_ratio,
                 other => bail!(
-                    "unknown --log-scale parameter {other} (expected t, chi, zeta, rho, target-sampling-rate, neutral-ratio, max-weight)"
+                    "unknown --log-scale parameter {other} (expected t, chi, zeta, rho, target-sampling-rate, neutral-ratio, max-weight, outlier-ref-ratio)"
                 ),
             };
             spec.apply_log_scale(name)?;
@@ -541,6 +576,9 @@ impl SearchSpace {
         if self.max_weight.is_log_range() {
             names.push("max-weight");
         }
+        if self.outlier_ref_ratio.is_log_range() {
+            names.push("outlier-ref-ratio");
+        }
         names
     }
 
@@ -554,6 +592,8 @@ impl SearchSpace {
             || self.target_sampling_rate.is_range()
             || self.neutral_ratio.is_range()
             || self.max_weight.is_range()
+            || self.outlier_ref_ratio.is_range()
+            || self.chi_buffer.is_range()
             || self.e.is_range()
     }
 
@@ -568,8 +608,31 @@ impl SearchSpace {
             target_sampling_rate: self.target_sampling_rate.as_fixed()?,
             neutral_ratio: self.neutral_ratio.as_fixed()?,
             max_weight: self.max_weight.as_fixed()?,
+            outlier_ref_ratio: self.outlier_ref_ratio.as_fixed()?,
+            chi_buffer: self.chi_buffer.as_fixed()?,
             e: self.e.as_fixed()?,
         })
+    }
+
+    /// Search draws only the fractional encoding. A fixed value may still be an integer count.
+    pub fn ensure_relative_chi_buffer(&self) -> Result<()> {
+        if self.chi_buffer.is_fixed() {
+            return Ok(());
+        }
+        match &self.chi_buffer {
+            FloatSpec::Range { lo, hi, .. } => {
+                if *lo <= 0.0 || *hi >= 1.0 || *lo > *hi {
+                    bail!("chi-buffer search range must lie in (0, 1)");
+                }
+            }
+            FloatSpec::List(values) => {
+                if values.iter().any(|v| !(*v > 0.0 && *v < 1.0)) {
+                    bail!("chi-buffer search values must lie in (0, 1)");
+                }
+            }
+            FloatSpec::Fixed(_) => {}
+        }
+        Ok(())
     }
 }
 
@@ -583,6 +646,8 @@ pub fn expand_grid(space: &SearchSpace) -> Result<Vec<HParams>> {
     let rates = space.target_sampling_rate.grid_values()?;
     let neutrals = space.neutral_ratio.grid_values()?;
     let max_weights = space.max_weight.grid_values()?;
+    let outlier_refs = space.outlier_ref_ratio.grid_values()?;
+    let chi_buffers = space.chi_buffer.grid_values()?;
     let es = space.e.grid_values()?;
 
     let mut out = Vec::new();
@@ -596,6 +661,8 @@ pub fn expand_grid(space: &SearchSpace) -> Result<Vec<HParams>> {
                             for &target_sampling_rate in &rates {
                                 for &neutral_ratio in &neutrals {
                                     for &max_weight in &max_weights {
+                                        for &outlier_ref_ratio in &outlier_refs {
+                                                for &chi_buffer in &chi_buffers {
                                         for &e in es {
                                         let hp = HParams {
                                             k,
@@ -607,6 +674,8 @@ pub fn expand_grid(space: &SearchSpace) -> Result<Vec<HParams>> {
                                             target_sampling_rate,
                                             neutral_ratio,
                                             max_weight,
+                                            outlier_ref_ratio,
+                                            chi_buffer,
                                             e,
                                         }
                                         .quantize_for_search();
@@ -621,6 +690,7 @@ pub fn expand_grid(space: &SearchSpace) -> Result<Vec<HParams>> {
                                             );
                                         }
                                         }
+                                        }
                                     }
                                 }
                             }
@@ -628,6 +698,7 @@ pub fn expand_grid(space: &SearchSpace) -> Result<Vec<HParams>> {
                     }
                 }
             }
+        }
         }
     }
     if out.is_empty() {
@@ -668,6 +739,8 @@ fn sample_one_valid(space: &SearchSpace, rng: &mut ChaCha8Rng) -> Option<HParams
             target_sampling_rate: space.target_sampling_rate.sample(rng),
             neutral_ratio: space.neutral_ratio.sample(rng),
             max_weight: space.max_weight.sample(rng),
+            outlier_ref_ratio: space.outlier_ref_ratio.sample(rng),
+            chi_buffer: space.chi_buffer.sample(rng),
             e: space.e.sample(rng),
         }
         .quantize_for_search();
@@ -765,6 +838,8 @@ mod tests {
             target_sampling_rate: FloatSpec::Fixed(0.2),
             neutral_ratio: FloatSpec::Fixed(1.0),
             max_weight: FloatSpec::Fixed(2.0),
+            outlier_ref_ratio: FloatSpec::Fixed(5.0),
+            chi_buffer: FloatSpec::Fixed(1.0),
             e: UsizeSpec::Fixed(3),
         };
         let trials = expand_grid(&space).unwrap();
@@ -784,9 +859,60 @@ mod tests {
             target_sampling_rate: FloatSpec::Fixed(0.2),
             neutral_ratio: FloatSpec::Fixed(1.0),
             max_weight: FloatSpec::Fixed(2.0),
+            outlier_ref_ratio: FloatSpec::Fixed(5.0),
+            chi_buffer: FloatSpec::Fixed(1.0),
             e: UsizeSpec::Fixed(3),
         };
         assert!(expand_grid(&space).is_err());
+    }
+
+    #[test]
+    fn chi_buffer_search_stays_fractional() {
+        let mut space = SearchSpace {
+            k: UsizeSpec::Fixed(100),
+            x: UsizeSpec::Fixed(5),
+            t: FloatSpec::Fixed(250.0),
+            chi: FloatSpec::Fixed(0.15),
+            zeta: FloatSpec::Fixed(0.5),
+            rho: FloatSpec::Fixed(0.1),
+            target_sampling_rate: FloatSpec::Fixed(0.2),
+            neutral_ratio: FloatSpec::Fixed(1.0),
+            max_weight: FloatSpec::Fixed(2.0),
+            outlier_ref_ratio: FloatSpec::Fixed(5.0),
+            chi_buffer: FloatSpec::Fixed(1.0),
+            e: UsizeSpec::Fixed(3),
+        };
+        assert!(space.ensure_relative_chi_buffer().is_ok());
+        space.chi_buffer = FloatSpec::Range {
+            lo: 0.1,
+            hi: 0.8,
+            log: false,
+        };
+        assert!(space.ensure_relative_chi_buffer().is_ok());
+        space.chi_buffer = FloatSpec::Range {
+            lo: 0.1,
+            hi: 1.0,
+            log: false,
+        };
+        assert!(space.ensure_relative_chi_buffer().is_err());
+        let mut hp = HParams {
+            k: 100,
+            x: 5,
+            t: 250.0,
+            chi: 0.15,
+            zeta: 0.5,
+            rho: 0.1,
+            target_sampling_rate: 0.2,
+            neutral_ratio: 1.0,
+            max_weight: 2.0,
+            outlier_ref_ratio: 1.0,
+            chi_buffer: 1.0,
+            e: 3,
+        };
+        hp.chi_buffer = 1.0;
+        assert!(hp.is_valid());
+        hp.chi_buffer = 1.5;
+        assert!(!hp.is_valid());
     }
 
     #[test]
@@ -801,6 +927,8 @@ mod tests {
             target_sampling_rate: 0.2,
             neutral_ratio: 1.0,
             max_weight: 2.0,
+            outlier_ref_ratio: 1.0,
+            chi_buffer: 1.0,
             e: 3,
         };
         assert!(!hp.is_valid());
@@ -829,6 +957,8 @@ mod tests {
             target_sampling_rate: 0.4393240285947153,
             neutral_ratio: 1.0,
             max_weight: 2.0,
+            outlier_ref_ratio: 1.0,
+            chi_buffer: 1.0,
             e: 3,
         }
         .quantize_for_search();
@@ -864,6 +994,8 @@ mod tests {
             target_sampling_rate: FloatSpec::Fixed(0.2),
             neutral_ratio: FloatSpec::Fixed(1.0),
             max_weight: FloatSpec::Fixed(2.0),
+            outlier_ref_ratio: FloatSpec::Fixed(5.0),
+            chi_buffer: FloatSpec::Fixed(1.0),
             e: UsizeSpec::Fixed(3),
         };
         let mut a = ChaCha8Rng::seed_from_u64(1);

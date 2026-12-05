@@ -1,14 +1,20 @@
 import { el } from "../charts.js";
-import { askSlotAction } from "../dialog.js";
+import { askSeedChoice, askSlotAction } from "../dialog.js";
 import { mountLogDock, unmountLogDock } from "../logdock.js";
 import {
   ADVANCED,
+  CLUSTER_FIELDS,
   CORE,
   DEFAULTS,
+  OUTLIER_FIELDS,
+  SDO_FIELDS,
+  STREAM_FIELDS,
   TRIAL_FIELDS,
   cloneParams,
   commandsFor,
+  fieldActive,
   formatCommand,
+  HELP,
 } from "../params.js";
 
 const FORM_STORE_KEY = "sdo-eval.form.v1";
@@ -86,7 +92,7 @@ export async function mount(root) {
           datasets: store.datasets,
           ui: store.ui || {},
         }),
-      }).catch(() => {});
+      }).catch(() => { });
     };
     if (opts.flush) write();
     else persistTimer = window.setTimeout(write, 250);
@@ -189,9 +195,7 @@ export async function mount(root) {
     }
   }
 
-  const searchBar = el("details", { className: "panel stack", open: "" }, [
-    el("summary", { text: "Suche" }),
-  ]);
+  const searchBar = el("details", { className: "panel stack", open: "" });
   const searchMode = radioValue(
     "search-mode",
     [
@@ -222,25 +226,26 @@ export async function mount(root) {
       persist(true);
     }
   );
-  const trialsWrap = el("div", { className: "control" }, [
-    el("label", { text: "trials", for: "f-trials" }),
+  const trialsWrap = el("div", { className: "control", "data-field": "n-trials" }, [
+    paramLabel("n-trials", "n-trials", { for: "f-trials" }),
     nTrials,
   ]);
-  const seedWrap = el("div", { className: "control" }, [
-    el("label", { text: "search seed", for: "f-search-seed" }),
+  const seedWrap = el("div", { className: "control", "data-field": "search-seed" }, [
+    paramLabel("search-seed", "search-seed", { for: "f-search-seed" }),
     seedField(searchSeed, () => {
       syncSearch();
       refreshPreview();
       persist(true);
     }),
   ]);
-  const metricWrap = el("div", { className: "control" }, [el("label", { text: "metric" }), metric.wrap]);
-  searchBar.append(
-    trialsWrap,
+  bindHelp(searchMode.wrap, "search");
+  bindHelp(metric.wrap, "metric");
+  const metricWrap = el("div", { className: "control" }, [paramLabel("metric", "metric"), metric.wrap]);
+  const searchMore = el("details", { className: "subpanel" }, [
+    el("summary", { text: "Mehr" }),
     seedWrap,
-    el("div", { className: "control" }, [el("label", { text: "Modus" }), searchMode.wrap]),
-    metricWrap
-  );
+  ]);
+  searchBar.append(heading("Suche", searchMode.wrap), trialsWrap, metricWrap, searchMore);
   root.appendChild(searchBar);
 
   const specWidgets = {};
@@ -250,24 +255,23 @@ export async function mount(root) {
     const include = el("input", { type: "checkbox" });
     include.checked = spec.include;
     const includeWrap = el("label", { className: "inline" }, [include, "in die Suche"]);
-    const mode = el("select");
-    mode.append(el("option", { value: "fixed", text: "fest" }), el("option", { value: "range", text: "Bereich" }));
-    mode.value = spec.mode;
     const value = el("input", { type: "text", value: spec.value });
     const lo = el("input", { type: "text", value: spec.lo, placeholder: "von" });
     const hi = el("input", { type: "text", value: spec.hi, placeholder: "bis" });
     const log = el("input", { type: "checkbox" });
     log.checked = spec.log;
     const logWrap = el("label", { className: "inline" }, [log, "log"]);
-    const row = el("div", { className: "spec-row" }, [
-      el("div", { className: "name", text: field.label }),
-      el("div", { className: "spec-controls" }, [includeWrap, mode, value, lo, hi, logWrap]),
+    const name = el("div", { className: "name", text: field.label, tabindex: "0" });
+    bindHelp(name, field.flag);
+    const row = el("div", { className: "spec-row", "data-field": field.key }, [
+      name,
+      el("div", { className: "spec-controls" }, [includeWrap, value, lo, hi, logWrap]),
     ]);
 
     function read() {
       const spec = state.params.specs[field.key];
-      spec.include = field.core || include.checked;
-      spec.mode = mode.value;
+      spec.include = include.checked;
+      spec.mode = include.checked ? "range" : "fixed";
       spec.value = value.value.trim();
       spec.lo = lo.value.trim();
       spec.hi = hi.value.trim();
@@ -277,10 +281,8 @@ export async function mount(root) {
     function sync() {
       read();
       const searching = state.params.search !== "off";
-      const inSearch = field.core || include.checked;
-      includeWrap.hidden = !searching || field.core;
-      mode.hidden = !searching || !inSearch;
-      const ranged = searching && inSearch && mode.value === "range";
+      const ranged = searching && include.checked && fieldActive(state.params, field.key);
+      includeWrap.hidden = !searching;
       value.hidden = ranged;
       lo.hidden = !ranged;
       hi.hidden = !ranged;
@@ -288,14 +290,7 @@ export async function mount(root) {
     }
 
     function onEdit(fromInclude) {
-      if (
-        fromInclude &&
-        !field.core &&
-        include.checked &&
-        searchMode.value !== "off" &&
-        mode.value === "fixed"
-      ) {
-        mode.value = "range";
+      if (fromInclude && include.checked && searchMode.value !== "off") {
         if (!lo.value.trim()) lo.value = value.value.trim();
         if (!hi.value.trim()) hi.value = value.value.trim();
       }
@@ -303,25 +298,24 @@ export async function mount(root) {
       refreshPreview();
       persist(true);
     }
-    for (const node of [mode, value, lo, hi, log]) {
+    for (const node of [value, lo, hi, log]) {
       node.addEventListener("input", () => onEdit(false));
       node.addEventListener("change", () => onEdit(false));
     }
     include.addEventListener("change", () => onEdit(true));
-    specWidgets[field.key] = { sync, value, lo, hi, mode, include, log };
+    specWidgets[field.key] = { sync, value, lo, hi, include, log };
     return row;
   }
 
-  const corePanel = el("details", { className: "panel", open: "" }, [
-    el("summary", { text: "Kern" }),
-    el("div", { className: "spec-list" }, CORE.map(makeSpecRow)),
+  const byKey = (fields, keys) => keys.map((key) => makeSpecRow(fields.find((field) => field.key === key)));
+  const sdoPanel = el("details", { className: "panel", open: "" }, [
+    el("summary", { text: "SDO" }),
+    el("div", { className: "spec-list" }, byKey(SDO_FIELDS, ["k", "x", "rho"])),
   ]);
-  root.appendChild(corePanel);
 
-  const trialPanel = el("details", { className: "panel stack", open: "" }, [
-    el("summary", { text: "Trial" }),
-  ]);
+  const trialPanel = el("details", { className: "panel stack", open: "" });
   const inputs = {};
+  const trialControls = {};
   for (const [key, label] of TRIAL_FIELDS) {
     const input = el("input", { type: "text", value: state.params[key], id: `f-${key}` });
     input.addEventListener("input", () => {
@@ -335,13 +329,16 @@ export async function mount(root) {
       refreshPreview();
       persist(true);
     }) : input;
-    trialPanel.appendChild(el("div", { className: "control" }, [el("label", { text: label, for: `f-${key}` }), field]));
+    trialControls[key] = el("div", { className: "control", "data-field": key }, [
+      paramLabel(label, label, { for: `f-${key}` }),
+      field,
+    ]);
   }
   const scatterMode = radioValue(
     "scatter",
     [
-      ["on", "an"],
-      ["off", "aus"],
+      ["on", "viz"],
+      ["off", "no-viz"],
     ],
     state.params.no_viz ? "off" : "on",
     (value) => {
@@ -353,7 +350,6 @@ export async function mount(root) {
       persist(true);
     }
   );
-  trialPanel.appendChild(el("div", { className: "control" }, [el("label", { text: "Scatter" }), scatterMode.wrap]));
   const repeatHint = el("p", { className: "field-hint" });
   repeatHint.hidden = true;
   trialPanel.appendChild(repeatHint);
@@ -447,34 +443,156 @@ export async function mount(root) {
       persist(true);
     }
   );
-  const advanced = el("details", { className: "panel", open: "" }, [
-    el("summary", { text: "Erweitert" }),
-    el("div", { className: "spec-list" }, ADVANCED.map(makeSpecRow)),
+  const aggOptions = [
+    ["geometric-mean", "geometric-mean"],
+    ["mean", "mean"],
+    ["median", "median"],
+    ["min", "min"],
+    ["max", "max"],
+  ];
+  const outlierScore = radioValue(
+    "outlier-score",
+    [
+      ["both", "both"],
+      ["absolute", "absolute"],
+      ["relative", "relative"],
+    ],
+    state.params.outlier_score || "both",
+    (value) => {
+      state.params.outlier_score = value;
+      refreshPreview();
+      persist(true);
+    }
+  );
+  const absoluteAgg = radioValue(
+    "absolute-outlier-agg",
+    aggOptions,
+    state.params.absolute_outlier_agg || "median",
+    (value) => {
+      state.params.absolute_outlier_agg = value;
+      refreshPreview();
+      persist(true);
+    }
+  );
+  const relativeAgg = radioValue(
+    "relative-outlier-agg",
+    aggOptions,
+    state.params.relative_outlier_agg || "geometric-mean",
+    (value) => {
+      state.params.relative_outlier_agg = value;
+      refreshPreview();
+      persist(true);
+    }
+  );
+  const labelOutliers = radioValue(
+    "label-outliers",
+    [
+      ["on", "an"],
+      ["off", "aus"],
+    ],
+    state.params.label_outliers ? "on" : "off",
+    (value) => {
+      state.params.label_outliers = value === "on";
+      refreshPreview();
+      persist(true);
+    }
+  );
+  const fitWeight = radioValue(
+    "fit-weight",
+    [
+      ["on", "an"],
+      ["off", "aus"],
+    ],
+    state.params.weight_labels_by_fit ? "on" : "off",
+    (value) => {
+      state.params.weight_labels_by_fit = value === "on";
+      refreshPreview();
+      persist(true);
+    }
+  );
+  sdoPanel.appendChild(el("details", { className: "subpanel" }, [
+    el("summary", { text: "Komplementarität" }),
+    el("div", { className: "spec-list" }, byKey(SDO_FIELDS, ["neutral_ratio", "max_weight"])),
+    el("div", { className: "control", "data-field": "ratio-agg" }, [paramLabel("ratio-agg", "ratio-agg"), ratioAgg.wrap]),
+  ]));
+  const compBlock = sdoPanel.lastElementChild;
+  const chunkWrap = el("div", { className: "control", "data-field": "chunk_size" }, [paramLabel("chunk-size", "chunk-size", { for: "f-chunk" }), chunk]);
+  const repairWrap = el("div", { className: "control" }, [paramLabel("sample-repair", "sample-repair"), repairMode.wrap]);
+  const streamSub = el("details", { className: "subpanel" }, [
+    el("summary", { text: "Batch-Details" }),
+    chunkWrap,
   ]);
-  const fixed = el("details", { className: "panel stack", open: "" }, [
-    el("summary", { text: "Fest" }),
-    el("div", { className: "control" }, [el("label", { text: "chunk", for: "f-chunk" }), chunk]),
-    el("div", { className: "control" }, [el("label", { text: "batch" }), batchMode.wrap]),
-    el("div", { className: "control" }, [el("label", { text: "sampling" }), samplingMode.wrap]),
-    el("div", { className: "control" }, [el("label", { text: "observe" }), observeMode.wrap]),
-    el("div", { className: "control" }, [el("label", { text: "sample-repair" }), repairMode.wrap]),
-    el("div", { className: "control" }, [el("label", { text: "ratio-agg" }), ratioAgg.wrap]),
-    el("div", { className: "control" }, [el("label", { text: "Reverse-Warmup" }), warmup.wrap]),
+  const streamPanel = el("details", { className: "panel stack", open: "" }, [
+    heading("Stream", bindHelp(batchMode.wrap, "batch-mode")),
+    el("div", { className: "spec-list" }, STREAM_FIELDS.map(makeSpecRow)),
+    el("details", { className: "subpanel" }, [
+      el("summary", { text: "Gewichtung" }),
+      el("div", { className: "control" }, [paramLabel("weighted-sampling", "weighted-sampling"), samplingMode.wrap]),
+      el("div", { className: "control" }, [paramLabel("weighted-observe", "weighted-observe"), observeMode.wrap]),
+      repairWrap,
+    ]),
+    streamSub,
   ]);
-  root.appendChild(advanced);
-  root.appendChild(fixed);
-  root.appendChild(trialPanel);
+  const refProb = el("input", { type: "text", id: "f-ref-prob", value: state.params.outlier_ref_prob });
+  refProb.addEventListener("input", () => {
+    state.params.outlier_ref_prob = refProb.value.trim();
+    refreshPreview();
+    persist(true);
+  });
+  const absBlock = el("details", { className: "subpanel" }, [
+    el("summary", { text: "Absolut" }),
+    el("div", { className: "control", "data-field": "absolute_outlier_agg" }, [paramLabel("absolute-outlier-agg", "absolute-outlier-agg"), absoluteAgg.wrap]),
+  ]);
+  const relSummary = el("summary", { text: "Relativ" });
+  const relBlock = el("details", { className: "subpanel" }, [
+    relSummary,
+    el("div", { className: "spec-list" }, OUTLIER_FIELDS.map(makeSpecRow)),
+    el("div", { className: "control", "data-field": "outlier-ref-prob" }, [paramLabel("outlier-ref-prob", "outlier-ref-prob", { for: "f-ref-prob" }), refProb]),
+    el("div", { className: "control", "data-field": "relative_outlier_agg" }, [paramLabel("relative-outlier-agg", "relative-outlier-agg"), relativeAgg.wrap]),
+  ]);
+  const outlierPanel = el("details", { className: "panel stack", open: "" }, [
+    heading("Outlier score", bindHelp(outlierScore.wrap, "outlier-score")),
+    absBlock,
+    relBlock,
+  ]);
+  const fitWrap = el("div", { className: "control" }, [paramLabel("weight-labels-by-fit", "weight-labels-by-fit"), fitWeight.wrap]);
+  const clusterPanel = el("details", { className: "panel stack", open: "" }, [
+    el("summary", { text: "Clustering" }),
+    el("div", { className: "spec-list" }, byKey(CLUSTER_FIELDS, ["chi", "zeta"])),
+    el("details", { className: "subpanel" }, [
+      el("summary", { text: "Mehr" }),
+      el("div", { className: "spec-list" }, byKey(CLUSTER_FIELDS, ["e", "chi_buffer"])),
+      el("div", { className: "control" }, [paramLabel("label-outliers", "label-outliers"), labelOutliers.wrap]),
+      fitWrap,
+    ]),
+  ]);
+  trialPanel.append(
+    heading("Auswertung", bindHelp(scatterMode.wrap, "viz")),
+    trialControls.n_repeats,
+    trialControls.score_offset,
+    repeatHint,
+    el("details", { className: "subpanel" }, [
+      el("summary", { text: "Mehr" }),
+      trialControls.seed,
+      trialControls.window,
+      el("div", { className: "control" }, [paramLabel("reverse-warmup", "reverse-warmup"), warmup.wrap]),
+    ])
+  );
+  root.append(sdoPanel, streamPanel, outlierPanel, clusterPanel, trialPanel);
 
-  function defaultRange(field) {
-    const spec = state.params.specs[field.key];
-    const widget = specWidgets[field.key];
-    if (widget.mode.value === "range") return;
-    widget.mode.value = "range";
-    if (!widget.lo.value.trim()) widget.lo.value = widget.value.value.trim();
-    if (!widget.hi.value.trim()) widget.hi.value = widget.value.value.trim();
-    spec.mode = "range";
-    spec.lo = widget.lo.value.trim();
-    spec.hi = widget.hi.value.trim();
+  function syncDeps() {
+    const score = state.params.outlier_score || "both";
+    const comp = state.params.weighted_sampling !== false || state.params.weighted_observe === true;
+    const labels = state.params.label_outliers !== false;
+    const relative = score === "relative" || score === "both" || labels;
+    compBlock.hidden = !comp;
+    chunkWrap.hidden = state.params.batch_mode !== "parallel";
+    repairWrap.hidden = state.params.weighted_sampling === false;
+    streamSub.hidden = chunkWrap.hidden;
+    absBlock.hidden = !(score === "absolute" || score === "both");
+    relBlock.hidden = !relative;
+    relSummary.textContent = score === "absolute" && labels ? "Relativ (Label-Outliers)" : "Relativ";
+    fitWrap.hidden = score === "absolute";
   }
 
   function loadDatasetSlot(id) {
@@ -513,7 +631,7 @@ export async function mount(root) {
     state.params.metric = metric.value;
     const searching = state.params.search !== "off";
     trialsWrap.hidden = !searching;
-    seedWrap.hidden = !searching;
+    searchMore.hidden = !searching;
     metricWrap.hidden = !searching;
     if (searching) {
       if (prev === "off") {
@@ -543,10 +661,11 @@ export async function mount(root) {
       }
     }
     syncRepeatHint();
-    if (!restoring && prev === "off" && searching) {
-      for (const field of CORE) defaultRange(field);
-      for (const field of ADVANCED) {
-        if (specWidgets[field.key].include.checked) defaultRange(field);
+    if (searching) {
+      for (const widget of Object.values(specWidgets)) {
+        if (!widget.include.checked) continue;
+        if (!widget.lo.value.trim()) widget.lo.value = widget.value.value.trim();
+        if (!widget.hi.value.trim()) widget.hi.value = widget.value.value.trim();
       }
     }
     for (const widget of Object.values(specWidgets)) widget.sync();
@@ -573,6 +692,7 @@ export async function mount(root) {
   }
 
   function refreshPreview() {
+    syncDeps();
     const targets = selectedTargets();
     if (targets.length === 0) {
       preview.textContent = "Keine Datensätze gewählt.";
@@ -594,7 +714,6 @@ export async function mount(root) {
       widget.value.value = spec.value;
       widget.lo.value = spec.lo;
       widget.hi.value = spec.hi;
-      widget.mode.value = spec.mode;
       widget.include.checked = spec.include;
       widget.log.checked = spec.log;
     }
@@ -606,6 +725,12 @@ export async function mount(root) {
     warmup.value = next.reverse_warmup ? "on" : "off";
     repairMode.value = next.sample_repair || "full";
     ratioAgg.value = next.ratio_agg || "geometric-mean";
+    outlierScore.value = next.outlier_score || "both";
+    absoluteAgg.value = next.absolute_outlier_agg || "median";
+    relativeAgg.value = next.relative_outlier_agg || "geometric-mean";
+    refProb.value = next.outlier_ref_prob || "0.5";
+    labelOutliers.value = next.label_outliers ? "on" : "off";
+    fitWeight.value = next.weight_labels_by_fit ? "on" : "off";
     scatterMode.value = next.no_viz ? "off" : "on";
     syncSearch();
     refreshPreview();
@@ -670,6 +795,29 @@ export async function mount(root) {
     stopBtn.disabled = !running;
   }
 
+  function clearFieldMarks() {
+    for (const node of root.querySelectorAll(".field-error")) node.classList.remove("field-error");
+  }
+
+  function markErrorField(message) {
+    clearFieldMarks();
+    const text = String(message);
+    const nodes = [...root.querySelectorAll("[data-field]")];
+    nodes.sort((a, b) => b.dataset.field.length - a.dataset.field.length);
+    const hit = nodes.find((node) => {
+      const field = node.dataset.field;
+      const escaped = field.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+      return new RegExp(`(?:^|[^\\w-])${escaped}(?:[^\\w-]|$)`).test(text);
+    });
+    if (!hit) return;
+    const panel = hit.closest("details");
+    if (panel) panel.open = true;
+    hit.classList.add("field-error");
+    hit.scrollIntoView({ block: "center" });
+  }
+
+  root.addEventListener("input", clearFieldMarks);
+
   async function refreshStatus() {
     const res = await fetch("/api/run");
     if (!res.ok) return;
@@ -702,6 +850,17 @@ export async function mount(root) {
       state.statusHold = true;
       logDock.setStatus("Mindestens einen Datensatz wählen.", "warn");
       return;
+    }
+    const seeds = await askSeedChoice();
+    if (seeds == null) return;
+    if (seeds === "yes") {
+      inputs.seed.value = drawSeed();
+      state.params.seed = inputs.seed.value;
+      if (state.params.search !== "off") {
+        searchSeed.value = drawSeed();
+        state.params.search_seed = searchSeed.value;
+      }
+      refreshPreview();
     }
     persist("all", { flush: true });
     const payload = {
@@ -748,10 +907,13 @@ export async function mount(root) {
     const body = await res.json().catch(() => ({}));
     if (!res.ok) {
       state.statusHold = true;
-      logDock.setStatus(body.error || `Start fehlgeschlagen (HTTP ${res.status}).`, "warn");
+      const message = body.error || `Start fehlgeschlagen (HTTP ${res.status}).`;
+      logDock.setStatus(message, "warn");
+      markErrorField(message);
       return;
     }
     state.statusHold = false;
+    clearFieldMarks();
     if (body.commands) preview.textContent = body.commands.join("\n");
     await refreshStatus();
   });
@@ -775,7 +937,7 @@ export async function mount(root) {
   ready = true;
   await refreshStatus();
   pollTimer = window.setInterval(() => {
-    refreshStatus().catch(() => {});
+    refreshStatus().catch(() => { });
   }, 1000);
 }
 
@@ -810,10 +972,57 @@ function radioValue(name, options, current, onChange) {
   return api;
 }
 
+let paramTip = null;
+
+function bindHelp(node, key) {
+  const text = HELP[key];
+  if (!text) return node;
+  const show = () => {
+    if (!paramTip) {
+      paramTip = document.createElement("div");
+      paramTip.className = "param-tip";
+      paramTip.setAttribute("role", "tooltip");
+      document.body.appendChild(paramTip);
+    }
+    paramTip.textContent = text;
+    paramTip.hidden = false;
+    const rect = node.getBoundingClientRect();
+    const width = 260;
+    const left = Math.max(8, Math.min(rect.left, window.innerWidth - width - 8));
+    paramTip.style.width = `${width}px`;
+    paramTip.style.left = `${left}px`;
+    paramTip.style.top = `${rect.bottom + 6}px`;
+  };
+  const hide = () => {
+    if (paramTip) paramTip.hidden = true;
+  };
+  node.addEventListener("mouseenter", show);
+  node.addEventListener("mouseleave", hide);
+  node.addEventListener("focus", show);
+  node.addEventListener("blur", hide);
+  return node;
+}
+
+function paramLabel(text, helpKey, attrs = {}) {
+  return bindHelp(el("label", { ...attrs, text, tabindex: "0" }), helpKey);
+}
+
+function drawSeed() {
+  return String(Math.floor(Math.random() * 2147483647));
+}
+
+function heading(title, choice) {
+  choice.addEventListener("click", (event) => event.stopPropagation());
+  return el("summary", { className: "with-choice" }, [
+    el("span", { className: "summary-label", text: title }),
+    choice,
+  ]);
+}
+
 function seedField(input, onRoll) {
   const btn = el("button", { type: "button", className: "dice", title: "Zufälligen Seed", text: "⚄" });
   btn.addEventListener("click", () => {
-    input.value = String(Math.floor(Math.random() * 2147483647));
+    input.value = drawSeed();
     input.dispatchEvent(new Event("input", { bubbles: true }));
     onRoll();
   });
@@ -831,6 +1040,9 @@ const TEXT_KEYS = [
   "neutral_ratio",
   "max_weight",
   "e",
+  "outlier_ref_ratio",
+  "chi_buffer",
+  "outlier_ref_prob",
   "seed",
   "n_repeats",
   "window",
@@ -845,6 +1057,8 @@ const BOOL_KEYS = [
   "weighted_sampling",
   "weighted_observe",
   "reverse_warmup",
+  "label_outliers",
+  "weight_labels_by_fit",
   "no_viz",
 ];
 
@@ -942,6 +1156,12 @@ function sanitizeParams(raw) {
     raw.ratio_agg === "max"
   ) {
     base.ratio_agg = raw.ratio_agg;
+  }
+  for (const key of ["absolute_outlier_agg", "relative_outlier_agg"]) {
+    if (["geometric-mean", "mean", "median", "min", "max"].includes(raw[key])) base[key] = raw[key];
+  }
+  if (raw.outlier_score === "both" || raw.outlier_score === "absolute" || raw.outlier_score === "relative") {
+    base.outlier_score = raw.outlier_score;
   }
   if (raw.batch_mode === "parallel" || raw.batch_mode === "incremental") base.batch_mode = raw.batch_mode;
   if (raw.metric === "ari" || raw.metric === "nmi" || raw.metric === "purity") base.metric = raw.metric;

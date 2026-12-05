@@ -1,5 +1,36 @@
 import { el } from "./charts.js";
 
+/** Ask whether the run should draw fresh seeds. Resolves to "yes", "no", or null. */
+export function askSeedChoice() {
+  return new Promise((resolve) => {
+    const backdrop = el("div", { className: "modal-backdrop" });
+    const finish = (value) => {
+      backdrop.remove();
+      resolve(value);
+    };
+    const yesBtn = el("button", { type: "button", className: "primary", text: "Ja" });
+    const noBtn = el("button", { type: "button", text: "Nein" });
+    const cancelBtn = el("button", { type: "button", text: "Abbrechen" });
+    yesBtn.addEventListener("click", () => finish("yes"));
+    noBtn.addEventListener("click", () => finish("no"));
+    cancelBtn.addEventListener("click", () => finish(null));
+    backdrop.addEventListener("click", (event) => {
+      if (event.target === backdrop) finish(null);
+    });
+    backdrop.appendChild(
+      el("div", { className: "modal" }, [
+        el("h3", { text: "Neue Zufalls-Seeds?" }),
+        el("p", {
+          text: "Ja würfelt den Auswertungs-Seed neu, und bei aktiver Suche auch den Search-Seed. Nein behält die eingetragenen Werte.",
+        }),
+        el("div", { className: "row-actions" }, [yesBtn, noBtn, cancelBtn]),
+      ])
+    );
+    document.body.appendChild(backdrop);
+    yesBtn.focus();
+  });
+}
+
 /** Ask archive / overwrite / cancel for an occupied slot. Resolves to "archive", "overwrite", or null. */
 export function askSlotAction(slotLabel) {
   return new Promise((resolve) => {

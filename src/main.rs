@@ -11,6 +11,7 @@ use clap::{ArgAction, Parser, ValueEnum};
 use rand::Rng;
 use rand::SeedableRng;
 use rand_chacha::ChaCha8Rng;
+use sdostream::OutlierScoreMode;
 use sdostream_clust::{
     ComplementarityRatioAgg, InitialCounts, InitialModelSpec, InitialPoints, ObserverScatterPoint,
     SampleRepair, SdoStreamClust, SdoStreamClustConfig, StreamBatchMode, UNASSIGNED_LABEL,
@@ -27,7 +28,8 @@ use grid::{
 use metrics::{scores_after, unique_pred_over_time, window_scores};
 use report::{
     plot_clusters_over_time, plot_label_hist, plot_scores_over_time, write_predictions,
-    write_search_reports, write_summaries, FileResult, PointEval, ScoreSpan, SearchDetailRow,
+    record_einzel_search, write_search_reports, write_summaries, FileResult, PointEval, ScoreSpan,
+    SearchDetailRow,
     SearchMeta, SearchTrialRow, SummaryFile, TrialKpi,
 };
 use scatter::write_scatter_html;
@@ -65,6 +67,32 @@ impl RatioAgg {
             Self::Mean => ComplementarityRatioAgg::Mean,
             Self::Median => ComplementarityRatioAgg::Median,
             Self::GeometricMean => ComplementarityRatioAgg::GeometricMean,
+        }
+    }
+}
+
+/// Which outlier scores the stream writes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+enum OutlierScoreArg {
+    Both,
+    Absolute,
+    Relative,
+}
+
+impl OutlierScoreArg {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Both => "both",
+            Self::Absolute => "absolute",
+            Self::Relative => "relative",
+        }
+    }
+
+    fn to_lib(self) -> OutlierScoreMode {
+        match self {
+            Self::Both => OutlierScoreMode::Both,
+            Self::Absolute => OutlierScoreMode::Absolute,
+            Self::Relative => OutlierScoreMode::Relative,
         }
     }
 }
@@ -130,7 +158,8 @@ struct Args {
     search_seed: u64,
 
     /// Float ranges drawn uniformly in log space. Names: `t`, `chi`, `zeta`, `rho`,
-    /// `target-sampling-rate`, `neutral-ratio`, `max-weight`. Each must be a `lo:hi` range with `lo > 0`.
+    /// `target-sampling-rate`, `neutral-ratio`, `max-weight`, `outlier-ref-ratio`.
+    /// Each must be a `lo:hi` range with `lo > 0`.
     #[arg(long, value_delimiter = ',')]
     log_scale: Vec<String>,
 
@@ -172,6 +201,31 @@ struct Args {
     /// Asymptotic maximum complementarity weight (`w → max_weight` for large `r`).
     #[arg(long, default_value = "2.0")]
     max_weight: FloatSpec,
+    /// Relative outlier score: `both`, `absolute`, or `relative`.
+    #[arg(long, value_enum, default_value = "both")]
+    outlier_score: OutlierScoreArg,
+    /// Aggregator for the absolute outlier score.
+    #[arg(long, value_enum, default_value = "median")]
+    absolute_outlier_agg: RatioAgg,
+    /// Aggregator for relative-score ratios `d / cutoff`.
+    #[arg(long, value_enum, default_value = "geometric-mean")]
+    relative_outlier_agg: RatioAgg,
+    /// Relative score at `r = outlier_ref_ratio`. Fixed during search. In `(0, 1)`.
+    #[arg(long, default_value_t = 0.5)]
+    outlier_ref_prob: f64,
+    /// Multiple of the active-`x` cutoff at which the relative score equals `--outlier-ref-prob`.
+    #[arg(long, default_value = "5.0")]
+    outlier_ref_ratio: FloatSpec,
+    /// Extra ranks past χ. `(0, 1)` is a fraction; a non-negative integer is a count.
+    /// Search ranges must stay in `(0, 1)`.
+    #[arg(long, default_value = "1.0")]
+    chi_buffer: FloatSpec,
+    /// Replace a cluster label when the relative score exceeds 0.5.
+    #[arg(long, default_value_t = true, action = ArgAction::Set)]
+    label_outliers: bool,
+    /// Weight each observer's label mass by its relative-score fit.
+    #[arg(long, default_value_t = true, action = ArgAction::Set)]
+    weight_labels_by_fit: bool,
     /// `parallel` (default) or `incremental`. Used for evaluation and `--search`.
     #[arg(long, default_value = "parallel")]
     batch_mode: String,
@@ -255,8 +309,13 @@ fn search_space(args: &Args) -> Result<SearchSpace> {
         target_sampling_rate: args.target_sampling_rate.clone(),
         neutral_ratio: args.neutral_ratio.clone(),
         max_weight: args.max_weight.clone(),
+        outlier_ref_ratio: args.outlier_ref_ratio.clone(),
+        chi_buffer: args.chi_buffer.clone(),
         e: args.e.clone(),
     };
+    if args.search.is_some() {
+        space.ensure_relative_chi_buffer()?;
+    }
     if !args.log_scale.is_empty() {
         if args.search.is_none() {
             bail!("--log-scale requires --search random or --search tpe");
@@ -439,7 +498,18 @@ fn eval_file_with_preds(
     .with_e(hp.e)
     .with_target_sampling_rate(hp.target_sampling_rate)
     .with_neutral_ratio(hp.neutral_ratio)
-    .with_max_weight(hp.max_weight);
+    .with_max_weight(hp.max_weight)
+    .with_chi_buffer(hp.chi_buffer)
+    .with_label_outliers(args.label_outliers)
+    .with_weight_labels_by_fit(args.weight_labels_by_fit);
+    config.stream = config
+        .stream
+        .clone()
+        .with_outlier_score_mode(args.outlier_score.to_lib())
+        .with_absolute_outlier_agg(args.absolute_outlier_agg.to_lib())
+        .with_relative_outlier_agg(args.relative_outlier_agg.to_lib())
+        .with_outlier_ref_prob(args.outlier_ref_prob)
+        .with_outlier_ref_ratio(hp.outlier_ref_ratio);
     let (weighted_sampling, weighted_observe) = args.ipw_flags();
     config = config
         .with_importance_weighted_sampling(weighted_sampling)
@@ -518,7 +588,10 @@ fn eval_file_with_preds(
     let elapsed = t0.elapsed();
 
     let y_pred: Vec<i64> = outcomes.iter().map(|o| o.label).collect();
-    let scores_vec: Vec<f64> = outcomes.iter().map(|o| o.score).collect();
+    let scores_vec: Vec<f64> = outcomes
+        .iter()
+        .map(|o| o.scores.absolute.or(o.scores.relative).unwrap_or(f64::NAN))
+        .collect();
     let n_unassigned = y_pred.iter().filter(|&&l| l == UNASSIGNED_LABEL).count();
     let n_noise_true = table.labels.iter().filter(|&&l| l == -1).count();
     let sc = scores_after(&table.labels, &y_pred, args.score_offset);
@@ -1008,6 +1081,12 @@ fn run_search(args: &Args, files: &[PathBuf], report_root: &Path) -> Result<()> 
             sample_repair: args.sample_repair.as_str().to_string(),
             initial_points: args.initial_points.as_ref().map(|p| p.display().to_string()),
             ratio_agg: args.ratio_agg.as_str().to_string(),
+            outlier_score: args.outlier_score.as_str().to_string(),
+            absolute_outlier_agg: args.absolute_outlier_agg.as_str().to_string(),
+            relative_outlier_agg: args.relative_outlier_agg.as_str().to_string(),
+            label_outliers: args.label_outliers,
+            weight_labels_by_fit: args.weight_labels_by_fit,
+            outlier_ref_prob: args.outlier_ref_prob,
             reverse_warmup: args.reverse_warmup,
             data_dir: args.data_dir.display().to_string(),
             out_dir: args.out_dir.display().to_string(),
@@ -1048,7 +1127,7 @@ fn run_search(args: &Args, files: &[PathBuf], report_root: &Path) -> Result<()> 
 
 fn hp_brief(h: &HParams) -> String {
     format!(
-        "k={} x={} t={} chi={} zeta={} rho={} rate={} neutral={} max_w={} e={}",
+        "k={} x={} t={} chi={} zeta={} rho={} rate={} neutral={} max_w={} ref_ratio={} chi_buffer={} e={}",
         h.k,
         h.x,
         h.t,
@@ -1058,6 +1137,8 @@ fn hp_brief(h: &HParams) -> String {
         h.target_sampling_rate,
         h.neutral_ratio,
         h.max_weight,
+        h.outlier_ref_ratio,
+        h.chi_buffer,
         h.e
     )
 }
@@ -1066,6 +1147,12 @@ fn main() -> Result<()> {
     let args = Args::parse();
     if args.n_repeats == 0 {
         bail!("--n-repeats must be > 0");
+    }
+    if !args.outlier_ref_prob.is_finite()
+        || args.outlier_ref_prob <= 0.0
+        || args.outlier_ref_prob >= 1.0
+    {
+        bail!("--outlier-ref-prob must lie in (0, 1)");
     }
     if args.archive && args.overwrite {
         bail!("--archive and --overwrite cannot be combined");
@@ -1159,6 +1246,12 @@ fn main() -> Result<()> {
             weighted_observe,
             args.sample_repair.as_str(),
             args.ratio_agg.as_str(),
+            args.outlier_score.as_str(),
+            args.absolute_outlier_agg.as_str(),
+            args.relative_outlier_agg.as_str(),
+            args.label_outliers,
+            args.weight_labels_by_fit,
+            args.outlier_ref_prob,
             args.reverse_warmup,
         )?;
         let become_active = trial.is_einzel() || args.activate;
@@ -1286,8 +1379,17 @@ fn main() -> Result<()> {
         weighted_observe,
         args.sample_repair.as_str(),
         args.ratio_agg.as_str(),
+        args.outlier_score.as_str(),
+        args.absolute_outlier_agg.as_str(),
+        args.relative_outlier_agg.as_str(),
+        args.label_outliers,
+        args.weight_labels_by_fit,
+        args.outlier_ref_prob,
         args.reverse_warmup,
     )?;
+    if trial.is_einzel() {
+        record_einzel_search(&report_root, trial.as_str(), &hp, &seeds, &per_seed)?;
+    }
     let become_active = trial.is_einzel() || args.activate;
     if become_active {
         write_active_trial(&report_root, &trial)?;

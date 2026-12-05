@@ -35,17 +35,25 @@ const HP_KEYS = [
   "neutral_ratio",
   "max_weight",
   "e",
+  "outlier_ref_ratio",
+  "chi_buffer",
 ];
 
 const DETAIL_KEYS = [
   ["neutral_ratio", "neutral"],
   ["max_weight", "max_w"],
   ["e", "e"],
+  ["chi_buffer", "buffer"],
+  ["outlier_ref_ratio", "ref_r"],
+  ["outlier_ref_prob", "ref_p"],
+  ["outlier_score", "score"],
   ["batch_mode", "batch"],
   ["chunk_size", "chunk"],
   ["weighted_sampling", "w_samp"],
   ["weighted_observe", "w_obs"],
   ["ratio_agg", "ratio"],
+  ["label_outliers", "labels"],
+  ["weight_labels_by_fit", "fit"],
   ["reverse_warmup", "rev_warm"],
 ];
 
@@ -897,11 +905,16 @@ function replayBody(report, row, targetId, opts) {
   const sampling = meta.weighted_sampling !== false;
   const observe = meta.weighted_observe === true;
   const specs = {};
+  const fallback = {
+    e: "3",
+    outlier_ref_ratio: "5",
+    chi_buffer: "1",
+  };
   for (const key of HP_KEYS) {
     specs[key] = {
       include: true,
       mode: "fixed",
-      value: key === "e" ? String(row.e ?? "3") : String(row[key] ?? ""),
+      value: String(row[key] ?? fallback[key] ?? ""),
       lo: "",
       hi: "",
       log: false,
@@ -919,6 +932,12 @@ function replayBody(report, row, targetId, opts) {
     chunk_size: String(meta.chunk_size ?? "16"),
     batch_mode: meta.batch_mode || "parallel",
     ratio_agg: meta.ratio_agg || "geometric-mean",
+    outlier_score: meta.outlier_score || "both",
+    absolute_outlier_agg: meta.absolute_outlier_agg || "median",
+    relative_outlier_agg: meta.relative_outlier_agg || "geometric-mean",
+    label_outliers: meta.label_outliers !== false,
+    weight_labels_by_fit: meta.weight_labels_by_fit !== false,
+    outlier_ref_prob: meta.outlier_ref_prob || "0.5",
     n_trials: "1",
     search_seed: "0",
     metric: "ari",

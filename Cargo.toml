@@ -13,6 +13,7 @@ path = "src/main.rs"
 [dependencies]
 # Local sibling checkout (worktree / clone next to this tree).
 sdostream-clust = { path = "../sdo/crates/sdostream-clust" }
+sdostream = { path = "../sdo/crates/sdostream" }
 # From GitHub instead (needs observer scatter APIs on that ref):
 # sdostream-clust = { git = "https://github.com/5imonk/sdo.git", branch = "main" }
 

@@ -102,6 +102,8 @@ struct ParamSlots {
     target_sampling_rate: FloatSlot,
     neutral_ratio: FloatSlot,
     max_weight: FloatSlot,
+    outlier_ref_ratio: FloatSlot,
+    chi_buffer: FloatSlot,
     e: UsizeSlot,
 }
 
@@ -116,6 +118,8 @@ impl ParamSlots {
             target_sampling_rate: float_slot("target_sampling_rate", &space.target_sampling_rate)?,
             neutral_ratio: float_slot("neutral_ratio", &space.neutral_ratio)?,
             max_weight: float_slot("max_weight", &space.max_weight)?,
+            outlier_ref_ratio: float_slot("outlier_ref_ratio", &space.outlier_ref_ratio)?,
+            chi_buffer: float_slot("chi_buffer", &space.chi_buffer)?,
             e: usize_slot("e", &space.e)?,
         })
     }
@@ -133,6 +137,8 @@ impl ParamSlots {
             target_sampling_rate: suggest_float(&self.target_sampling_rate, trial)?,
             neutral_ratio: suggest_float(&self.neutral_ratio, trial)?,
             max_weight: suggest_float(&self.max_weight, trial)?,
+            outlier_ref_ratio: suggest_float(&self.outlier_ref_ratio, trial)?,
+            chi_buffer: suggest_float(&self.chi_buffer, trial)?,
             e: suggest_usize(&self.e, trial)?,
         }
         .quantize_for_search())
@@ -248,6 +254,8 @@ mod tests {
             target_sampling_rate: FloatSpec::Fixed(0.2),
             neutral_ratio: FloatSpec::Fixed(1.0),
             max_weight: FloatSpec::Fixed(2.0),
+            outlier_ref_ratio: FloatSpec::Fixed(5.0),
+            chi_buffer: FloatSpec::Fixed(1.0),
             e: UsizeSpec::Fixed(3),
         };
         // Score prefers larger zeta; TPE should find something above mid after a few trials.

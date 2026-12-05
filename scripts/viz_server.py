@@ -43,19 +43,23 @@ INT_FIELDS = {
 SPEC_FIELDS = (
     ("k", "k", True, True),
     ("x", "x", True, True),
-    ("t", "t", False, True),
-    ("chi", "chi", False, True),
-    ("zeta", "zeta", False, True),
     ("rho", "rho", False, True),
-    ("target_sampling_rate", "target-sampling-rate", False, True),
     ("neutral_ratio", "neutral-ratio", False, False),
     ("max_weight", "max-weight", False, False),
+    ("t", "t", False, True),
+    ("target_sampling_rate", "target-sampling-rate", False, True),
+    ("outlier_ref_ratio", "outlier-ref-ratio", False, False),
+    ("chi", "chi", False, True),
+    ("zeta", "zeta", False, True),
     ("e", "e", True, False),
+    ("chi_buffer", "chi-buffer", False, False),
 )
 BOOL_FIELDS = (
     "weighted_sampling",
     "weighted_observe",
     "reverse_warmup",
+    "label_outliers",
+    "weight_labels_by_fit",
     "no_viz",
     "viz",
     "overwrite",
@@ -167,6 +171,8 @@ SPEC_VALUE_KEYS = (
     "neutral_ratio",
     "max_weight",
     "e",
+    "outlier_ref_ratio",
+    "chi_buffer",
 )
 
 
@@ -248,6 +254,12 @@ def mean_summary_metrics(summary: Path) -> dict:
         "weighted_sampling",
         "weighted_observe",
         "ratio_agg",
+        "outlier_score",
+        "absolute_outlier_agg",
+        "relative_outlier_agg",
+        "label_outliers",
+        "weight_labels_by_fit",
+        "outlier_ref_prob",
         "reverse_warmup",
     ):
         if key in first:
@@ -316,11 +328,27 @@ def delete_trial(report_id: str, trial: str) -> None:
     if not path.is_dir():
         raise ValueError("Trial-Ordner nicht gefunden")
     shutil.rmtree(path)
+    drop_search_trial(folder, tid)
     active = read_active_trial(folder)
     if active == tid:
         marker = folder / ".active-trial"
         if marker.is_file():
             marker.unlink()
+
+
+def drop_search_trial(folder: Path, trial: str) -> None:
+    """Remove one trial id from the search tables. Einzel ids look like e3."""
+    want = str(trial).strip()
+    for name in ("search.csv", "search_detail.csv"):
+        path = folder / name
+        if not path.is_file():
+            continue
+        lines = path.read_text(encoding="utf-8").splitlines(keepends=True)
+        if not lines:
+            continue
+        kept = [lines[0]]
+        kept.extend(line for line in lines[1:] if line.split(",", 1)[0].strip() != want)
+        path.write_text("".join(kept), encoding="utf-8")
 
 
 def read_search_trial(report_id: str, trial: str | int) -> dict[str, str]:
@@ -333,10 +361,21 @@ def read_search_trial(report_id: str, trial: str | int) -> dict[str, str]:
         reader = csv.DictReader(handle)
         for row in reader:
             if str(row.get("trial", "")).strip() == want:
-                missing = [key for key in SPEC_VALUE_KEYS if key != "e" and not str(row.get(key, "")).strip()]
+                legacy = {
+                    "outlier_ref_ratio": "5",
+                    "chi_buffer": "1",
+                }
+                missing = [
+                    key
+                    for key in SPEC_VALUE_KEYS
+                    if key != "e" and key not in legacy and not str(row.get(key, "")).strip()
+                ]
                 if missing:
                     raise ValueError(f"Trial {want}: Spalten fehlen ({', '.join(missing)})")
-                out = {key: str(row.get(key, "")).strip() for key in SPEC_VALUE_KEYS}
+                out = {}
+                for key in SPEC_VALUE_KEYS:
+                    text = str(row.get(key, "")).strip()
+                    out[key] = text or legacy.get(key, "")
                 if not out["e"]:
                     out["e"] = "3"
                 return out
@@ -379,6 +418,12 @@ def apply_replay_trial(body: dict) -> dict:
     out["weighted_sampling"] = sampling
     out["weighted_observe"] = observe
     out["sample_repair"] = meta.get("sample_repair") or "full"
+    out["outlier_score"] = meta.get("outlier_score") or "both"
+    out["absolute_outlier_agg"] = meta.get("absolute_outlier_agg") or "median"
+    out["relative_outlier_agg"] = meta.get("relative_outlier_agg") or "geometric-mean"
+    out["label_outliers"] = meta.get("label_outliers", True) is not False
+    out["weight_labels_by_fit"] = meta.get("weight_labels_by_fit", True) is not False
+    out["outlier_ref_prob"] = meta.get("outlier_ref_prob") or "0.5"
     out["specs"] = {
         key: {
             "include": True,
@@ -426,6 +471,12 @@ def search_replay(folder: Path) -> dict | None:
         "weighted_observe": flag("weighted_observe", False),
         "sample_repair": _backtick(text, "sample_repair") or "full",
         "ratio_agg": ratio,
+        "outlier_score": _backtick(text, "outlier_score") or "both",
+        "absolute_outlier_agg": _backtick(text, "absolute_outlier_agg") or "median",
+        "relative_outlier_agg": _backtick(text, "relative_outlier_agg") or "geometric-mean",
+        "label_outliers": flag("label_outliers", True),
+        "weight_labels_by_fit": flag("weight_labels_by_fit", True),
+        "outlier_ref_prob": _backtick(text, "outlier_ref_prob") or "0.5",
         "reverse_warmup": flag("reverse_warmup", False),
     }
 
@@ -643,8 +694,8 @@ def parse_number(raw: object, name: str, *, integer: bool = False, bounds: tuple
     if not isinstance(raw, str) or not raw.strip():
         raise ValueError(f"{name} fehlt")
     text = raw.strip()
-    if "," in text and "." not in text:
-        text = text.replace(",", ".")
+    if "," in text:
+        raise ValueError(f"{name}: nur ein Punkt als Dezimaltrennzeichen")
     try:
         value = float(text)
     except ValueError as exc:
@@ -663,22 +714,47 @@ def parse_number(raw: object, name: str, *, integer: bool = False, bounds: tuple
 
 def check_float(name: str, text: str) -> None:
     value = float(text)
-    if name in ("t", "chi", "target_sampling_rate", "neutral_ratio", "max_weight") and value <= 0:
+    if name in ("t", "target_sampling_rate", "neutral_ratio", "outlier_ref_ratio") and value <= 0:
         raise ValueError(f"{name} muss > 0 sein")
+    if name == "max_weight" and value <= 1:
+        raise ValueError(f"{name} muss > 1 sein")
+    if name == "chi" and value <= 0:
+        raise ValueError("chi muss > 0 sein")
     if name == "zeta" and not 0.0 <= value <= 1.0:
         raise ValueError("zeta muss in [0, 1] liegen")
     if name == "rho" and not 0.0 <= value < 1.0:
         raise ValueError("rho muss in [0, 1) liegen")
+    if name == "chi_buffer" and not _chi_buffer_fixed_ok(value):
+        raise ValueError("chi_buffer muss in (0, 1) oder eine nichtnegative Ganzzahl sein")
+
+
+def _chi_buffer_fixed_ok(value: float) -> bool:
+    if not math.isfinite(value) or value < 0:
+        return False
+    fraction = 0.0 < value < 1.0
+    count = abs(value - round(value)) <= 1e-9
+    return fraction or count
+
+
+def spec_searchable(body: dict, key: str) -> bool:
+    sampling = body.get("weighted_sampling", True) is not False
+    observe = body.get("weighted_observe") is True
+    score = body.get("outlier_score") or "both"
+    labels = body.get("label_outliers", True) is not False
+    if key in ("neutral_ratio", "max_weight"):
+        return sampling or observe
+    if key == "outlier_ref_ratio":
+        return score in ("both", "relative") or labels
+    return True
 
 
 def parse_spec(key: str, flag: str, raw: object, *, integer: bool, core: bool, search_on: bool) -> dict:
     if not isinstance(raw, dict):
         raise ValueError(f"{key} fehlt")
-    include = True if core else raw.get("include", False)
+    include = raw.get("include", True if core else False)
     if not isinstance(include, bool):
         raise ValueError(f"{key}: include muss true oder false sein")
-    mode = raw.get("mode", "fixed")
-    ranged = search_on and include and mode == "range"
+    ranged = search_on and include
     if ranged:
         int_bounds = (1, 10_000) if key == "e" else (1, 100_000)
         lo = parse_number(raw.get("lo"), f"{key} von", integer=integer, bounds=int_bounds if integer else None)
@@ -694,6 +770,8 @@ def parse_spec(key: str, flag: str, raw: object, *, integer: bool, core: bool, s
             raise ValueError(f"{key}: log braucht Grenzen > 0")
         check_float(key, lo)
         check_float(key, hi)
+        if key == "chi_buffer" and not (0.0 < float(lo) < 1.0 and 0.0 < float(hi) < 1.0):
+            raise ValueError("chi_buffer: Suche muss in (0, 1) liegen")
         return {"flag": flag, "arg": f"{lo}:{hi}", "log": log, "range": True}
     value = parse_number(
         raw.get("value"),
@@ -724,7 +802,16 @@ def validate_params(body: dict) -> dict:
         raise ValueError("specs fehlt")
     parsed = []
     for key, flag, integer, core in SPEC_FIELDS:
-        parsed.append(parse_spec(key, flag, specs.get(key), integer=integer, core=core, search_on=search != "off"))
+        parsed.append(
+            parse_spec(
+                key,
+                flag,
+                specs.get(key),
+                integer=integer,
+                core=core,
+                search_on=search != "off" and spec_searchable(body, key),
+            )
+        )
     if search != "off" and not any(item["range"] for item in parsed):
         raise ValueError("mindestens ein Parameter braucht einen Bereich")
     params["specs"] = parsed
@@ -741,6 +828,22 @@ def validate_params(body: dict) -> dict:
     if ratio not in ("geometric-mean", "max", "min", "mean", "median"):
         raise ValueError("ratio-agg ist ungültig")
     params["ratio_agg"] = ratio
+    for name, default in (
+        ("outlier_score", "both"),
+        ("absolute_outlier_agg", "median"),
+        ("relative_outlier_agg", "geometric-mean"),
+    ):
+        value = body.get(name, default)
+        allowed = ("both", "absolute", "relative") if name == "outlier_score" else (
+            "geometric-mean", "max", "min", "mean", "median"
+        )
+        if value not in allowed:
+            raise ValueError(f"{name} ist ungültig")
+        params[name] = value
+    prob = parse_number(str(body.get("outlier_ref_prob", "0.5")), "outlier-ref-prob")
+    if not 0.0 < float(prob) < 1.0:
+        raise ValueError("outlier-ref-prob muss in (0, 1) liegen")
+    params["outlier_ref_prob"] = prob
     params["n_repeats"] = parse_number(
         body.get("n_repeats", "1"), "n-repeats", integer=True, bounds=INT_FIELDS["n_repeats"]
     )
@@ -753,7 +856,8 @@ def validate_params(body: dict) -> dict:
         params["viz_seed"] = None
     params["out_dir"] = clean_out_dir(body.get("out_dir"))
     for name in BOOL_FIELDS:
-        value = body.get(name, False)
+        default = name in ("label_outliers", "weight_labels_by_fit")
+        value = body.get(name, default)
         if not isinstance(value, bool):
             raise ValueError(f"{name} muss true oder false sein")
         params[name] = value
@@ -806,10 +910,17 @@ def flag_args(params: dict) -> list[str]:
     )
     if params.get("ratio_agg", "geometric-mean") != "geometric-mean":
         args.extend(["--ratio-agg", params["ratio_agg"]])
+    args.extend(["--outlier-score", params.get("outlier_score", "both")])
+    args.extend(["--outlier-ref-prob", params.get("outlier_ref_prob", "0.5")])
+    args.extend(["--absolute-outlier-agg", params.get("absolute_outlier_agg", "median")])
+    args.extend(["--relative-outlier-agg", params.get("relative_outlier_agg", "geometric-mean")])
+    args.extend(["--label-outliers", "true" if params.get("label_outliers", True) else "false"])
+    fit_weights = params.get("weight_labels_by_fit", True) and params.get("outlier_score", "both") != "absolute"
+    args.extend(["--weight-labels-by-fit", "true" if fit_weights else "false"])
     args.extend(["--weighted-sampling", "true" if params.get("weighted_sampling", True) else "false"])
     args.extend(["--weighted-observe", "true" if params.get("weighted_observe") else "false"])
     repair = params.get("sample_repair") or "full"
-    if repair != "full":
+    if params.get("weighted_sampling", True) and repair != "full":
         args.extend(["--sample-repair", repair])
     initial = (params.get("initial_points") or "").strip()
     if initial:
