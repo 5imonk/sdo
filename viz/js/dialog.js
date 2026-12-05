@@ -31,6 +31,37 @@ export function askSeedChoice() {
   });
 }
 
+/** Ask whether a single run should write a scatter. Resolves to "on", "off", or null. */
+export function askVizChoice() {
+  return new Promise((resolve) => {
+    const backdrop = el("div", { className: "modal-backdrop" });
+    const finish = (value) => {
+      backdrop.remove();
+      resolve(value);
+    };
+    const onBtn = el("button", { type: "button", className: "primary", text: "Mit Visualisierung" });
+    const offBtn = el("button", { type: "button", text: "Ohne Visualisierung" });
+    const cancelBtn = el("button", { type: "button", text: "Abbrechen" });
+    onBtn.addEventListener("click", () => finish("on"));
+    offBtn.addEventListener("click", () => finish("off"));
+    cancelBtn.addEventListener("click", () => finish(null));
+    backdrop.addEventListener("click", (event) => {
+      if (event.target === backdrop) finish(null);
+    });
+    backdrop.appendChild(
+      el("div", { className: "modal" }, [
+        el("h3", { text: "Visualisierung?" }),
+        el("p", {
+          text: "Mit Visualisierung schreibt den Scatter, ohne lässt ihn weg. Eine Suche schreibt keinen Scatter.",
+        }),
+        el("div", { className: "row-actions" }, [onBtn, offBtn, cancelBtn]),
+      ])
+    );
+    document.body.appendChild(backdrop);
+    onBtn.focus();
+  });
+}
+
 /** Ask archive / overwrite / cancel for an occupied slot. Resolves to "archive", "overwrite", or null. */
 export function askSlotAction(slotLabel) {
   return new Promise((resolve) => {

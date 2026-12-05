@@ -1,5 +1,5 @@
 import { el } from "../charts.js";
-import { askSeedChoice, askSlotAction } from "../dialog.js";
+import { askSeedChoice, askSlotAction, askVizChoice } from "../dialog.js";
 import { mountLogDock, unmountLogDock } from "../logdock.js";
 import {
   ADVANCED,
@@ -112,10 +112,12 @@ export async function mount(root) {
     text: "■",
     disabled: "disabled",
   });
+  const searchCount = el("span", { className: "meta" });
+  searchCount.hidden = true;
   root.appendChild(
     el("div", { className: "view-header" }, [
       el("h2", { text: "Ausführen" }),
-      el("div", { className: "header-actions" }, [startBtn, stopBtn]),
+      el("div", { className: "header-actions" }, [startBtn, stopBtn, searchCount]),
     ])
   );
 
@@ -408,22 +410,6 @@ export async function mount(root) {
       field,
     ]);
   }
-  const scatterMode = radioValue(
-    "scatter",
-    [
-      ["on", "viz"],
-      ["off", "no-viz"],
-    ],
-    state.params.no_viz ? "off" : "on",
-    (value) => {
-      scatterTouched = true;
-      state.params.no_viz = value === "off";
-      state.params.viz = value === "on" && selectionScatterClass() === "multi";
-      syncRepeatHint();
-      refreshPreview();
-      persist(true);
-    }
-  );
   const repeatHint = el("p", { className: "field-hint" });
   repeatHint.hidden = true;
   trialPanel.appendChild(repeatHint);
@@ -655,8 +641,7 @@ export async function mount(root) {
   );
   bindHelp(runKind.wrap, "run-kind");
   trialPanel.append(
-    heading("Auswertung", bindHelp(scatterMode.wrap, "viz")),
-    el("div", { className: "control" }, [paramLabel("Lauf", "run-kind"), runKind.wrap]),
+    heading("Auswertung", runKind.wrap),
     trialControls.n_repeats,
     trialControls.score_offset,
     repeatHint,
@@ -745,22 +730,16 @@ export async function mount(root) {
       }
       state.params.no_viz = true;
       state.params.viz = false;
-      scatterMode.value = "off";
-      scatterMode.setDisabled(true);
-    } else {
-      scatterMode.setDisabled(false);
-      if (prev !== "off" && savedScatter) {
-        if (savedScatter.touched) {
-          state.params.no_viz = savedScatter.no_viz;
-          state.params.viz = savedScatter.viz;
-          scatterMode.value = savedScatter.no_viz ? "off" : "on";
-          scatterTouched = true;
-        } else {
-          scatterTouched = false;
-          applyScatterDefault(true);
-        }
-        savedScatter = null;
+    } else if (prev !== "off" && savedScatter) {
+      if (savedScatter.touched) {
+        state.params.no_viz = savedScatter.no_viz;
+        state.params.viz = savedScatter.viz;
+        scatterTouched = true;
+      } else {
+        scatterTouched = false;
+        applyScatterDefault(true);
       }
+      savedScatter = null;
     }
     syncRepeatHint();
     if (searching) {
@@ -789,12 +768,27 @@ export async function mount(root) {
   root.appendChild(el("div", { className: "panel" }, [el("h3", { text: "Kommando" }), preview]));
   const logDock = mountLogDock(root);
 
+  function updateSearchCount() {
+    const searching = state.params.search !== "off";
+    const nSearch = [...CORE, ...ADVANCED].filter((field) => {
+      const spec = state.params.specs[field.key];
+      return spec && spec.include && fieldActive(state.params, field.key);
+    }).length;
+    searchCount.hidden = !searching;
+    searchCount.textContent = searching
+      ? nSearch === 1
+        ? "Suche über 1 Parameter"
+        : `Suche über ${nSearch} Parameter`
+      : "";
+  }
+
   function selectedTargets() {
     return catalog.targets.filter((t) => state.selected.has(t.id));
   }
 
   function refreshPreview() {
     syncDeps();
+    updateSearchCount();
     const targets = selectedTargets();
     if (targets.length === 0) {
       preview.textContent = "Keine Datensätze gewählt.";
@@ -840,7 +834,6 @@ export async function mount(root) {
     refProb.value = next.outlier_ref_prob || "0.5";
     labelOutliers.value = next.label_outliers ? "on" : "off";
     fitWeight.value = next.weight_labels_by_fit ? "on" : "off";
-    scatterMode.value = next.no_viz ? "off" : "on";
     syncSearch();
     refreshPreview();
   }
@@ -858,8 +851,6 @@ export async function mount(root) {
       scatterClass = next;
       state.params.no_viz = true;
       state.params.viz = false;
-      scatterMode.value = "off";
-      scatterMode.setDisabled(true);
       syncRepeatHint();
       return;
     }
@@ -872,7 +863,6 @@ export async function mount(root) {
     const wantNoViz = next === "multi";
     state.params.no_viz = wantNoViz;
     state.params.viz = false;
-    scatterMode.value = wantNoViz ? "off" : "on";
     syncRepeatHint();
   }
 
@@ -959,6 +949,15 @@ export async function mount(root) {
       state.statusHold = true;
       logDock.setStatus("Mindestens einen Datensatz wählen.", "warn");
       return;
+    }
+    if (state.params.search === "off") {
+      const vizChoice = await askVizChoice();
+      if (vizChoice == null) return;
+      scatterTouched = true;
+      state.params.no_viz = vizChoice === "off";
+      state.params.viz = vizChoice === "on" && selectionScatterClass() === "multi";
+      syncRepeatHint();
+      refreshPreview();
     }
     const seeds = await askSeedChoice();
     if (seeds == null) return;

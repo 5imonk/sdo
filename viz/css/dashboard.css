@@ -140,6 +140,7 @@ main:has(.viz-page) {
   display: flex;
   gap: 0.4rem;
   margin-left: auto;
+  align-items: center;
 }
 
 button.icon-btn {
