@@ -1,5 +1,7 @@
 use sdo::ObserverIndex;
 
+use crate::search::OutlierScores;
+
 /// Phase 1 output: kNN neighbors (`x`), no score.
 #[derive(Debug, Clone)]
 pub struct RowQuery {
@@ -9,7 +11,7 @@ pub struct RowQuery {
 /// Per-row result after the full pipeline (internal; may keep neighbor lists).
 #[derive(Debug, Clone)]
 pub struct RowOutcome {
-    pub score: f64,
+    pub scores: OutlierScores,
     pub nearest: Vec<(ObserverIndex, f64)>,
     pub sampled: bool,
 }
@@ -17,7 +19,7 @@ pub struct RowOutcome {
 /// Public per-step result: outlier score and whether an observer was replaced.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct StepOutcome {
-    pub score: f64,
+    pub scores: OutlierScores,
     pub sampled: bool,
 }
 

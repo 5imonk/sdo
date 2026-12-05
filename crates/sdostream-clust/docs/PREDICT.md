@@ -2,7 +2,14 @@
 
 Score und Punktlabel nach dem Cluster-Fit. Einordnung im Chunk: [PIPELINE.md](PIPELINE.md).
 
-Der Outlier-Score ist `sdostream::score`: Active-Filter und `m = ⌈x/2⌉` wie im Stream, siehe [PREDICT.md](../../sdostream/docs/PREDICT.md). Zusätzlich kommt ein semantisches Cluster-Label aus der L_ω-Historie.
+Die Outlier-Scores sind dieselben wie im Stream (`OutlierScores`), siehe [PREDICT.md](../../sdostream/docs/PREDICT.md). Zusätzlich kommt ein semantisches Cluster-Label aus der L_ω-Historie.
+
+Zwei Flags auf `SdoStreamClustConfig`:
+
+- `label_outliers`: wenn der relative Score `> 0.5`, wird das Label `OUTLIER_LABEL` (`-1`). Der relative Score wird dafür auch im Modus `Absolute` berechnet, aber nicht ausgegeben.
+- `weight_labels_by_fit`: Label-Masse jedes Beobachters mal Fit `1 - w_ω / outlier_max_weight`. Wirkt nur, wenn der Ausgabemodus nicht `Absolute` ist.
+
+Active-Cutoffs für Rang `x` (relativer Score) und `χ` (Graph) kommen aus einer Active-Nachbarschaft der Länge `max(x, χ)`.
 
 **Code:** `pipeline.rs` (`predict`), `model.rs` (`label_from_nearest`), `label.rs`.
 
@@ -14,10 +21,11 @@ Nur in `process` / `process_point`, nicht in `process_core`. Läuft nach `SdoStr
 
 ```text
 PREDICT(nearest, flags, skip_obs):
-  if fit_only: return (0, sampled, UNASSIGNED_LABEL)   # -1
-  score ← sdostream::score(nearest[i], stream, point[i])
-  label ← label_from_nearest(point, nearest[i], skip_obs[i])
-  return (score, sampled, label)
+  if fit_only: return (0, sampled, UNASSIGNED_LABEL)   # -2
+  scores ← sdostream::score_for(nearest[i], stream, point[i], label_outliers)
+  label ← label_from_nearest(...)   # optional mit Fit-Gewichten
+  if label_outliers and relative > 0.5: label ← OUTLIER_LABEL
+  return (scores masked by mode, sampled, label)
 ```
 
 `skip_obs[i]` ist der Observer, den diese Zeile gerade ersetzt hat (`None`, wenn kein Replace). Er zählt nicht als Nachbar für das eigene Label.
@@ -31,12 +39,12 @@ for (obs, _) in nearest:                 # Distanzordnung
     if obs == skip: continue
     if obs nicht active: continue
     for (c, w) in normalized L_ω(obs):   # Anteile, Summe 1
-        scores[c] += w
+        scores[c] += w * fit(obs)        # fit = 1, wenn Gewichtung aus ist
     used += 1
     if used >= x: break
 
 label ← argmax scores                    # Gleichstand: kleineres Label
-if best ≤ 0: label ← UNASSIGNED_LABEL    # -1
+if best ≤ 0: label ← UNASSIGNED_LABEL    # -2
 ```
 
 L_ω wird im Cluster-Fit gepflegt: [CLUSTER.md](CLUSTER.md). `nearest` und `sampled` kommen aus dem Stream-Sample ([SAMPLE.md](../../sdostream/docs/SAMPLE.md)).
@@ -49,4 +57,4 @@ L_ω wird im Cluster-Fit gepflegt: [CLUSTER.md](CLUSTER.md). `nearest` und `samp
 | --- | --- | --- |
 | Predict | nearest, flags, skip (gesampelter Observer) | `(score, sampled, label)` |
 
-`fit_only`: kein Score, kein Label, `(0, sampled, -1)`.
+`fit_only`: kein Score, kein Label, `(0, sampled, -2)`.

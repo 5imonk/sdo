@@ -16,9 +16,9 @@ pub fn learn_point(
     rng: &mut ChaCha8Rng,
     session: &mut StreamSession,
 ) -> StepOutcome {
-    let (score, sampled) = process_point(model, config, point, now, false, rng, *session);
+    let (scores, sampled) = process_point(model, config, point, now, false, rng, *session);
     session.advance_point(now);
-    StepOutcome { score, sampled }
+    StepOutcome { scores, sampled }
 }
 
 /// Learn a row-major batch in chunks.
@@ -38,7 +38,7 @@ pub fn learn(
 ) -> Vec<StepOutcome> {
     let mut out: Vec<StepOutcome> = vec![
         StepOutcome {
-            score: 0.0,
+            scores: crate::search::OutlierScores::EMPTY,
             sampled: false,
         };
         n_rows
@@ -71,9 +71,9 @@ pub fn learn(
             report.as_deref_mut(),
         );
 
-        for (i, (score, sampled)) in (row..chunk_end).zip(batch.iter()) {
+        for (i, (scores, sampled)) in (row..chunk_end).zip(batch.iter()) {
             out[i] = StepOutcome {
-                score: *score,
+                scores: *scores,
                 sampled: *sampled,
             };
         }

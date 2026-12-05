@@ -20,19 +20,40 @@ pub struct ObserverCutoff {
     pub density_cutoff: Option<f64>,
     /// Graph cutoff (`χ`-th active neighbor distance); `None` if unset / unknown.
     pub graph_cutoff: Option<f64>,
+    /// Active density cutoff (`x`-th active neighbor); relative outlier score.
+    pub active_x_cutoff: Option<f64>,
     /// `live_gen` when `density_cutoff` was computed.
     density_gen: u64,
-    /// `active_gen` when `graph_cutoff` was computed.
+    /// `active_gen` when active ranks (`graph_cutoff`, `active_x_cutoff`) were computed.
     graph_gen: u64,
 }
 
 /// Parameters for density / graph cutoff ranks.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CutoffConfig {
-    /// Density rank `x`.
+    /// Density rank `x` among live observers.
     pub x: usize,
-    /// Graph rank `χ`. `None` → density-only (no graph cutoff).
+    /// Graph rank `χ` among active observers. `None` → no graph cutoff.
     pub chi: Option<usize>,
+    /// Active-density rank for the relative outlier score. `None` → off.
+    ///
+    /// When both this and `chi` are set, one active kNN of length `max(x, χ)` fills both.
+    pub active_x: Option<usize>,
+}
+
+impl CutoffConfig {
+    /// Active-graph / active-kNN length covering χ and the relative-score rank.
+    pub fn active_knn_k(&self) -> Option<usize> {
+        match (
+            self.chi.filter(|c| *c > 0),
+            self.active_x.filter(|a| *a > 0),
+        ) {
+            (None, None) => None,
+            (Some(c), None) => Some(c),
+            (None, Some(a)) => Some(a),
+            (Some(c), Some(a)) => Some(c.max(a)),
+        }
+    }
 }
 
 /// Scalar cutoff cache for density and (optional) graph cutoffs.
@@ -68,6 +89,7 @@ impl CutoffCache {
         for entry in self.per_obs.values_mut() {
             entry.density_cutoff = None;
             entry.graph_cutoff = None;
+            entry.active_x_cutoff = None;
         }
     }
 
@@ -95,6 +117,7 @@ impl CutoffCache {
         for entry in self.per_obs.values_mut() {
             entry.density_cutoff = None;
             entry.graph_cutoff = None;
+            entry.active_x_cutoff = None;
         }
     }
 
@@ -113,6 +136,7 @@ impl CutoffCache {
             if let Some(entry) = self.per_obs.get_mut(&o) {
                 entry.density_cutoff = None;
                 entry.graph_cutoff = None;
+                entry.active_x_cutoff = None;
             }
         }
     }
@@ -125,6 +149,7 @@ impl CutoffCache {
         self.active_gen = epoch;
         for entry in self.per_obs.values_mut() {
             entry.graph_cutoff = None;
+            entry.active_x_cutoff = None;
         }
     }
 
@@ -133,6 +158,7 @@ impl CutoffCache {
         for &o in obs {
             if let Some(entry) = self.per_obs.get_mut(&o) {
                 entry.graph_cutoff = None;
+                entry.active_x_cutoff = None;
             }
         }
     }
@@ -169,11 +195,23 @@ impl CutoffCache {
         value.filter(|d| d.is_finite() && *d > 0.0)
     }
 
-    /// Graph cutoff if finite and `> 0` (requires `chi`; computes via M-Tree when missing / stale).
+    /// Graph cutoff if finite and `> 0` (requires `chi`; one shared active kNN with `active_x`).
     pub fn graph_cutoff(&mut self, model: &SdoStreamModel, obs: ObserverIndex) -> Option<f64> {
-        let Some(chi) = self.config.chi else {
+        self.ensure_active_ranks(model, obs)?;
+        self.cached_graph(obs)
+    }
+
+    /// `x`-th active-neighbor distance for the relative outlier score.
+    pub fn active_x_cutoff(&mut self, model: &SdoStreamModel, obs: ObserverIndex) -> Option<f64> {
+        self.ensure_active_ranks(model, obs)?;
+        self.cached_active_x(obs)
+    }
+
+    /// Fill graph and active-x cutoffs from one active neighborhood of length `max(χ, x)`.
+    fn ensure_active_ranks(&mut self, model: &SdoStreamModel, obs: ObserverIndex) -> Option<()> {
+        if self.config.active_knn_k().is_none() {
             return None;
-        };
+        }
         if !model.has_observer(obs) {
             self.per_obs.remove(&obs);
             return None;
@@ -183,14 +221,46 @@ impl CutoffCache {
             self.on_active_epoch(epoch);
         }
         let active_gen = self.active_gen;
+        let need_graph = self.config.chi.is_some();
+        let need_ax = self.config.active_x.is_some();
         let entry = self.per_obs.entry(obs).or_default();
-        if entry.graph_cutoff.is_some() && entry.graph_gen == active_gen {
-            return entry.graph_cutoff.filter(|d| d.is_finite() && *d > 0.0);
+        let graph_ok =
+            !need_graph || (entry.graph_cutoff.is_some() && entry.graph_gen == active_gen);
+        let ax_ok = !need_ax || (entry.active_x_cutoff.is_some() && entry.graph_gen == active_gen);
+        if graph_ok && ax_ok {
+            return Some(());
         }
-        let value = compute_graph(model, obs, chi);
-        entry.graph_cutoff = value;
+        let k = self.config.active_knn_k()?;
+        let graph_warm = model.core.active_graph_rank_distance(obs, k).is_some();
+        let hits = if graph_warm {
+            None
+        } else {
+            model.knn_active_from_observer(obs, k, false)
+        };
+        if need_graph {
+            let chi = self.config.chi.unwrap_or(0);
+            entry.graph_cutoff = if graph_warm {
+                model
+                    .core
+                    .active_graph_rank_distance(obs, chi)
+                    .filter(|d| d.is_finite() && *d > 0.0)
+            } else {
+                hits.as_ref().and_then(|h| rank_distance(h, chi))
+            };
+        }
+        if need_ax {
+            let ax = self.config.active_x.unwrap_or(0);
+            entry.active_x_cutoff = if graph_warm {
+                model
+                    .core
+                    .active_graph_rank_distance(obs, ax)
+                    .filter(|d| d.is_finite() && *d > 0.0)
+            } else {
+                hits.as_ref().and_then(|h| rank_distance(h, ax))
+            };
+        }
         entry.graph_gen = active_gen;
-        value.filter(|d| d.is_finite() && *d > 0.0)
+        Some(())
     }
 
     /// Cached density without recompute (`None` if missing / stale / invalid).
@@ -214,6 +284,18 @@ impl CutoffCache {
         entry.graph_cutoff.filter(|d| d.is_finite() && *d > 0.0)
     }
 
+    /// Cached active-x cutoff without recompute.
+    pub fn cached_active_x(&self, obs: ObserverIndex) -> Option<f64> {
+        if self.config.active_x.is_none() {
+            return None;
+        }
+        let entry = self.per_obs.get(&obs)?;
+        if entry.graph_gen != self.active_gen {
+            return None;
+        }
+        entry.active_x_cutoff.filter(|d| d.is_finite() && *d > 0.0)
+    }
+
     /// Ensure density cutoffs for every live observer.
     pub fn ensure_densities(&mut self, model: &SdoStreamModel) {
         self.drop_dead(model);
@@ -223,13 +305,13 @@ impl CutoffCache {
         }
     }
 
-    /// Ensure graph cutoffs for every currently active observer.
+    /// Ensure graph and active-x cutoffs for every currently active observer.
     pub fn ensure_active_graphs(&mut self, model: &SdoStreamModel) {
         self.drop_dead(model);
         self.on_active_epoch(model.active_epoch());
         let actives: Vec<_> = model.active_observer_indices();
         for obs in actives {
-            let _ = self.graph_cutoff(model, obs);
+            let _ = self.ensure_active_ranks(model, obs);
         }
     }
 }
@@ -243,17 +325,6 @@ fn compute_density(model: &SdoStreamModel, obs: ObserverIndex, x: usize) -> Opti
     }
     let hits = model.knn_from_observer(obs, x, false)?;
     rank_distance(&hits, x)
-}
-
-fn compute_graph(model: &SdoStreamModel, obs: ObserverIndex, chi: usize) -> Option<f64> {
-    if chi == 0 || !model.is_active_or_false(obs) {
-        return None;
-    }
-    if let Some(d) = model.core.active_graph_rank_distance(obs, chi) {
-        return Some(d);
-    }
-    let hits = model.knn_active_from_observer(obs, chi, false)?;
-    rank_distance(&hits, chi)
 }
 
 fn rank_distance(hits: &[(ObserverIndex, f64)], rank: usize) -> Option<f64> {
@@ -336,6 +407,7 @@ mod tests {
         let mut cache = CutoffCache::new(CutoffConfig {
             x: 2,
             chi: Some(3),
+            active_x: None,
         });
         let at0 = model
             .observer_indices()
@@ -362,7 +434,12 @@ mod tests {
         let far = model
             .observer_indices()
             .into_iter()
-            .find(|&o| model.coords(o).map(|c| (c[0] - 30.0).abs() < 1e-9).unwrap_or(false))
+            .find(|&o| {
+                model
+                    .coords(o)
+                    .map(|c| (c[0] - 30.0).abs() < 1e-9)
+                    .unwrap_or(false)
+            })
             .unwrap();
         let near = model
             .observer_indices()

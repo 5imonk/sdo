@@ -1,7 +1,38 @@
 use rayon::prelude::*;
 use sdo::ObserverIndex;
 
-use crate::model::{seed_from_nearest, SdoStreamModel};
+use crate::complementarity::{aggregate_ratios, ComplementarityRatioAgg};
+use crate::config::OutlierScoreMode;
+use crate::model::{seed_from_nearest, OutlierSettings, SdoStreamModel};
+
+/// Absolute and/or relative outlier score for one point.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct OutlierScores {
+    pub absolute: Option<f64>,
+    pub relative: Option<f64>,
+}
+
+impl OutlierScores {
+    pub const EMPTY: Self = Self {
+        absolute: None,
+        relative: None,
+    };
+
+    /// Drop the component the output mode does not expose.
+    pub fn masked(self, mode: OutlierScoreMode) -> Self {
+        match mode {
+            OutlierScoreMode::Both => self,
+            OutlierScoreMode::Absolute => Self {
+                absolute: self.absolute,
+                relative: None,
+            },
+            OutlierScoreMode::Relative => Self {
+                absolute: None,
+                relative: self.relative,
+            },
+        }
+    }
+}
 
 pub use sdo::search::{active_fraction, median_active_count};
 
@@ -137,84 +168,166 @@ fn count_active(nearest: &[(ObserverIndex, f64)], model: &SdoStreamModel, need: 
         .count()
 }
 
-/// Score from active neighbors in order: distance at index `m-1`.
-fn score_internal(
-    active: &[(ObserverIndex, f64)],
-    model: &SdoStreamModel,
-) -> Result<f64, sdo::SdoError> {
-    let m = median_active_count(model.x());
-    if active.len() < m {
-        return Err(sdo::SdoError::InsufficientActiveNeighbors {
-            needed: m,
-            found: active.len(),
-        });
-    }
-    Ok(active[m - 1].1)
-}
-
-/// Score with active `nearest(m)` when `>= m` actives; else farthest distance in `nearest`.
-fn score_or_fallback(nearest: &[(ObserverIndex, f64)], model: &SdoStreamModel, x: usize) -> f64 {
-    let m = median_active_count(x);
-    let active = active(nearest, model, m);
-    if active.len() >= m {
-        return score_internal(&active, model).expect("m active distances");
-    }
-
-    max(nearest).unwrap_or(0.0)
-}
-
-fn query_and_score_internal(
-    model: &SdoStreamModel,
-    point: &[f64],
-    seed: Option<ObserverIndex>,
+fn absolute_from_distances(
+    distances: &[f64],
+    agg: ComplementarityRatioAgg,
+    x: usize,
 ) -> Option<f64> {
-    let m = median_active_count(model.x());
-    let active = model.knn_active(point, m, seed);
-    if active.len() < m {
+    if distances.is_empty() {
         return None;
     }
-    Some(score_internal(&active, model).expect("m active distances"))
-}
-
-/// Phase 5: score from fresh `nearest` when it has `m` actives; else seeded active requery.
-pub fn score(nearest: &[(ObserverIndex, f64)], model: &SdoStreamModel, point: &[f64]) -> f64 {
-    let x = model.x();
-    let m = median_active_count(x);
-    let c = count_active(nearest, model, m);
-    let seed = seed_from_nearest(nearest, |obs| model.has_observer(obs));
-
-    let refreshed = if c < m {
-        model.knn_active(point, m, seed)
-    } else {
-        Vec::new()
-    };
-    let nearest = if c < m { refreshed.as_slice() } else { nearest };
-
-    if count_active(nearest, model, m) >= m {
-        let active = active(nearest, model, m);
-        return score_internal(&active, model).expect("m active distances");
+    if agg == ComplementarityRatioAgg::Median {
+        let m = median_active_count(x).min(distances.len());
+        return distances.get(m - 1).copied();
     }
-
-    query_and_score_seeded(model, point, seed)
+    aggregate_ratios(distances, agg)
 }
 
-/// Score one point via filtered live kNN for `m` active neighbors.
-pub fn query_and_score(model: &SdoStreamModel, point: &[f64]) -> f64 {
-    query_and_score_seeded(model, point, None)
+fn relative_from_neighbors(
+    neighbors: &[(ObserverIndex, f64)],
+    model: &SdoStreamModel,
+    settings: OutlierSettings,
+) -> Option<f64> {
+    let params = settings.relative;
+    let mut ratios = Vec::with_capacity(neighbors.len());
+    for &(obs, d) in neighbors {
+        if !d.is_finite() || d < 0.0 {
+            continue;
+        }
+        let Some(c) = model.model_active_x_cutoff(obs) else {
+            continue;
+        };
+        if c.is_finite() && c > 0.0 {
+            ratios.push(d / c);
+        }
+    }
+    let r = aggregate_ratios(&ratios, settings.relative_agg)?;
+    let w = params.max_weight * (params.scale * r).tanh();
+    (w.is_finite() && w > 0.0).then_some(w)
 }
 
-fn query_and_score_seeded(
+/// Per-observer fit `1 - w_ω / max_weight` for label weighting.
+pub fn observer_fits(
+    neighbors: &[(ObserverIndex, f64)],
+    model: &SdoStreamModel,
+) -> Vec<(ObserverIndex, f64)> {
+    let params = model.outlier_settings().relative;
+    let mut out = Vec::with_capacity(neighbors.len());
+    for &(obs, d) in neighbors {
+        let fit = match model.model_active_x_cutoff(obs) {
+            Some(c) if d.is_finite() && d >= 0.0 && c.is_finite() && c > 0.0 => {
+                let w = params.max_weight * (params.scale * (d / c)).tanh();
+                if w.is_finite() {
+                    (1.0 - w / params.max_weight).clamp(0.0, 1.0)
+                } else {
+                    1.0
+                }
+            }
+            _ => 1.0,
+        };
+        out.push((obs, fit));
+    }
+    out
+}
+
+fn scores_from_active(
+    active: &[(ObserverIndex, f64)],
+    model: &SdoStreamModel,
+    settings: OutlierSettings,
+    force_relative: bool,
+) -> OutlierScores {
+    let x = model.x();
+    let want_abs = settings.mode != OutlierScoreMode::Relative;
+    let want_rel = force_relative || settings.mode != OutlierScoreMode::Absolute;
+    let distances: Vec<f64> = active.iter().map(|(_, d)| *d).collect();
+    OutlierScores {
+        absolute: want_abs
+            .then(|| absolute_from_distances(&distances, settings.absolute_agg, x))
+            .flatten(),
+        relative: want_rel
+            .then(|| relative_from_neighbors(active, model, settings))
+            .flatten(),
+    }
+}
+
+fn fallback_scores(nearest: &[(ObserverIndex, f64)], settings: OutlierSettings) -> OutlierScores {
+    let d = max(nearest).unwrap_or(0.0);
+    OutlierScores {
+        absolute: (settings.mode != OutlierScoreMode::Relative).then_some(d),
+        relative: None,
+    }
+}
+
+fn gather_active<'a>(
+    nearest: &'a [(ObserverIndex, f64)],
     model: &SdoStreamModel,
     point: &[f64],
-    seed: Option<ObserverIndex>,
-) -> f64 {
-    if let Some(score) = query_and_score_internal(model, point, seed) {
-        return score;
+    need: usize,
+) -> Vec<(ObserverIndex, f64)> {
+    if count_active(nearest, model, need) >= need {
+        return active(nearest, model, need);
     }
-    // Rare: fewer than m actives in the tree — fall back to live neighbors.
-    log::warn!("fewer than m actives in the tree, falling back to live neighbors");
+    let seed = seed_from_nearest(nearest, |obs| model.has_observer(obs));
+    let fresh = model.knn_active(point, need, seed);
+    if fresh.len() >= need {
+        fresh
+    } else {
+        active(nearest, model, need)
+    }
+}
+
+/// Score from `nearest` when it already holds `need` actives; otherwise one active kNN.
+///
+/// `force_relative` computes the relative score even when the output mode is absolute
+/// (cluster outlier labels). The returned `relative` is then still set; callers mask it.
+pub fn score_for(
+    nearest: &[(ObserverIndex, f64)],
+    model: &SdoStreamModel,
+    point: &[f64],
+    force_relative: bool,
+) -> OutlierScores {
+    let settings = model.outlier_settings();
+    let need = if force_relative {
+        model.x()
+    } else {
+        settings.neighbor_need(model.x())
+    };
+    let got = gather_active(nearest, model, point, need);
+    if got.len() >= need
+        || (!got.is_empty() && settings.absolute_agg == ComplementarityRatioAgg::Median)
+    {
+        return scores_from_active(&got, model, settings, force_relative);
+    }
+    let seed = seed_from_nearest(nearest, |obs| model.has_observer(obs));
+    log::warn!("fewer than {need} actives in the tree, falling back to live neighbors");
     let fresh = model.knn(point, model.x(), seed);
-    score_or_fallback(&fresh, model, model.x())
+    fallback_scores(&fresh, settings)
+}
+
+/// Phase 5: score from fresh `nearest` when it has enough actives; else seeded active requery.
+pub fn score(
+    nearest: &[(ObserverIndex, f64)],
+    model: &SdoStreamModel,
+    point: &[f64],
+) -> OutlierScores {
+    let settings = model.outlier_settings();
+    let need = settings.neighbor_need(model.x());
+    let got = gather_active(nearest, model, point, need);
+    if got.len() >= need
+        || (!got.is_empty() && settings.absolute_agg == ComplementarityRatioAgg::Median)
+    {
+        scores_from_active(&got, model, settings, false)
+    } else {
+        let seed = seed_from_nearest(nearest, |obs| model.has_observer(obs));
+        log::warn!("fewer than {need} actives in the tree, falling back to live neighbors");
+        let fresh = model.knn(point, model.x(), seed);
+        fallback_scores(&fresh, settings)
+    }
+}
+
+/// Score one point via active kNN.
+pub fn query_and_score(model: &SdoStreamModel, point: &[f64]) -> OutlierScores {
+    score(&[], model, point)
 }
 
 /// Parallel read-only scores for a row-major batch.
@@ -224,8 +337,11 @@ pub fn score_chunk(
     n_rows: usize,
     n_cols: usize,
     now: f64,
-) -> Vec<f64> {
+) -> Vec<OutlierScores> {
     model.fit(now);
+    if model.outlier_settings().mode != OutlierScoreMode::Absolute {
+        model.ensure_active_outlier_cutoffs();
+    }
     let model = &*model;
     let score_row = |i: usize| {
         let start = i * n_cols;
@@ -281,7 +397,7 @@ mod tests {
         model.fit(0.0);
 
         for point in [[0.25], [1.5], [3.5], [-1.0]] {
-            let scored = query_and_score(&model, &point);
+            let scored = query_and_score(&model, &point).absolute.unwrap();
             let m = median_active_count(model.x());
             let manual = model.knn_active(&point, m, None)[m - 1].1;
             assert!(

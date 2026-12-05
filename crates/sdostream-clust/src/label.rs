@@ -124,6 +124,7 @@ impl ClusterLabelState {
         is_active: impl Fn(ObserverIndex) -> bool,
         x: usize,
         skip: Option<ObserverIndex>,
+        fit_of: impl Fn(ObserverIndex) -> f64,
     ) -> i64 {
         use crate::batch::UNASSIGNED_LABEL;
 
@@ -136,8 +137,9 @@ impl ClusterLabelState {
             if !is_active(obs) {
                 continue;
             }
+            let fit = fit_of(obs);
             for (c, w) in self.normalized_distribution(obs) {
-                *scores.entry(c).or_insert(0.0) += w;
+                *scores.entry(c).or_insert(0.0) += w * fit;
             }
             used += 1;
             if used >= x {

@@ -6,7 +6,9 @@ use sdo::{
     observer_gt, ActiveCutoff, DuplicateKey, ObserverHandle, ObserverIndex, SdoError, SdoModel,
 };
 
-use crate::config::SdoStreamConfig;
+use crate::complementarity::ComplementarityParams;
+use crate::complementarity::ComplementarityRatioAgg;
+use crate::config::{OutlierScoreMode, SdoStreamConfig};
 use crate::cutoff::CutoffCache;
 use crate::error::{Result, SdoStreamError};
 use crate::observer::{batch_age, faded_age, faded_obs_count, StreamMeta};
@@ -45,13 +47,48 @@ pub struct SdoStreamModel {
     /// Allocated when complementarity IPW is enabled, and/or when clustering enables graph
     /// ranks via [`Self::enable_cutoff_cache`] / [`Self::set_cutoff_config`].
     cutoff: Option<CutoffCache>,
+    outlier: OutlierSettings,
+}
+
+/// Copied scoring parameters so predict can run without the stream config object.
+#[derive(Debug, Clone, Copy)]
+pub struct OutlierSettings {
+    pub mode: OutlierScoreMode,
+    pub absolute_agg: ComplementarityRatioAgg,
+    pub relative_agg: ComplementarityRatioAgg,
+    pub relative: ComplementarityParams,
+}
+
+impl OutlierSettings {
+    pub fn from_config(config: &SdoStreamConfig) -> Self {
+        Self {
+            mode: config.outlier_score_mode,
+            absolute_agg: config.absolute_outlier_agg,
+            relative_agg: config.relative_outlier_agg,
+            relative: ComplementarityParams::new(
+                config.outlier_neutral_ratio.max(f64::MIN_POSITIVE),
+                config.outlier_max_weight.max(1.0 + f64::EPSILON),
+                config.relative_outlier_agg,
+            ),
+        }
+    }
+
+    /// Neighbors required: `ceil(x/2)` only for an absolute median with no relative score.
+    pub fn neighbor_need(&self, x: usize) -> usize {
+        if self.mode == OutlierScoreMode::Absolute
+            && self.absolute_agg == ComplementarityRatioAgg::Median
+        {
+            sdo::median_active_count(x)
+        } else {
+            x
+        }
+    }
 }
 
 impl SdoStreamModel {
     /// Empty model (no observers yet); hyperparameters from `config`.
     pub fn new(config: &SdoStreamConfig) -> Self {
-        let cutoff = config
-            .uses_complementarity()
+        let cutoff = (config.uses_complementarity() || config.uses_relative_outlier())
             .then(|| CutoffCache::new(config.density_cutoff_config()));
         Self {
             core: SdoModel::new(&config.base),
@@ -59,6 +96,7 @@ impl SdoStreamModel {
             fading: config.fading(),
             rank_cache: RwLock::new(RankCache::new()),
             cutoff,
+            outlier: OutlierSettings::from_config(config),
         }
     }
 
@@ -259,8 +297,7 @@ impl SdoStreamModel {
             self.core.set_active_cutoff(Some(cutoff));
             // Use faded stream actives, not batch raw-count [`SdoModel::is_active`].
             let actives = self.active_observer_indices();
-            self.core
-                .sync_active_knn_graph_members(actives.into_iter());
+            self.core.sync_active_knn_graph_members(actives.into_iter());
         }
     }
 
@@ -346,17 +383,25 @@ impl SdoStreamModel {
     }
 
     /// Allocate or replace the cutoff cache (used by clustering to enable `chi`).
+    pub fn outlier_settings(&self) -> OutlierSettings {
+        self.outlier
+    }
+
+    pub fn set_outlier_settings(&mut self, settings: OutlierSettings) {
+        self.outlier = settings;
+    }
+
     pub fn enable_cutoff_cache(&mut self, config: crate::cutoff::CutoffConfig) {
-        if let Some(chi) = config.chi {
-            self.core.enable_active_knn_graph(chi);
+        if let Some(k) = config.active_knn_k() {
+            self.core.enable_active_knn_graph(k);
         }
         self.cutoff = Some(CutoffCache::new(config));
     }
 
     /// Update cutoff config in place (e.g. set `chi` from clust).
     pub fn set_cutoff_config(&mut self, config: crate::cutoff::CutoffConfig) {
-        if let Some(chi) = config.chi {
-            self.core.enable_active_knn_graph(chi);
+        if let Some(k) = config.active_knn_k() {
+            self.core.enable_active_knn_graph(k);
         }
         match self.cutoff.as_mut() {
             Some(cache) => cache.set_config(config),
@@ -371,8 +416,8 @@ impl SdoStreamModel {
         if let Some(hits) = self.core.rknn_from_observer(removed, x) {
             affected.extend(hits.into_iter().map(|(o, _)| o));
         }
-        if let Some(chi) = self.cutoff.as_ref().and_then(|c| c.config().chi) {
-            if let Some(hits) = self.core.rknn_active_from_observer(removed, chi) {
+        if let Some(k) = self.cutoff.as_ref().and_then(|c| c.config().active_knn_k()) {
+            if let Some(hits) = self.core.rknn_active_from_observer(removed, k) {
                 for (o, _) in hits {
                     if !affected.contains(&o) {
                         affected.push(o);
@@ -395,8 +440,8 @@ impl SdoStreamModel {
                 }
             }
         }
-        if let Some(chi) = self.cutoff.as_ref().and_then(|c| c.config().chi) {
-            if let Some(hits) = self.core.rknn_active_from_observer(new_obs, chi) {
+        if let Some(k) = self.cutoff.as_ref().and_then(|c| c.config().active_knn_k()) {
+            if let Some(hits) = self.core.rknn_active_from_observer(new_obs, k) {
                 for (o, _) in hits {
                     if !affected.contains(&o) {
                         affected.push(o);
@@ -462,6 +507,27 @@ impl SdoStreamModel {
         let d = cache.graph_cutoff(self, obs);
         self.cutoff = Some(cache);
         d
+    }
+
+    /// Read-only active-x cutoff (cache, else one active kNN). `None` if the rank is off.
+    pub fn model_active_x_cutoff(&self, obs: ObserverIndex) -> Option<f64> {
+        if let Some(d) = self.cutoff.as_ref().and_then(|c| c.cached_active_x(obs)) {
+            return Some(d);
+        }
+        let ax = self.cutoff.as_ref()?.config().active_x?;
+        if ax == 0 || !self.is_active_or_false(obs) {
+            return None;
+        }
+        if let Some(d) = self.core.active_graph_rank_distance(obs, ax) {
+            return (d.is_finite() && d > 0.0).then_some(d);
+        }
+        let hits = self.knn_active_from_observer(obs, ax, false)?;
+        rank_distance(&hits, ax)
+    }
+
+    /// Fill active ranks (graph χ and active-x) for every active observer.
+    pub fn ensure_active_outlier_cutoffs(&mut self) {
+        self.ensure_active_graph_cutoffs();
     }
 
     /// Ensure graph cutoffs for all active observers (after [`Self::fit`]).
@@ -569,7 +635,9 @@ impl SdoStreamModel {
             .write()
             .expect("rank cache lock")
             .on_remove(worst);
-        let handle = self.core.insert_observer(coords.to_vec(), 1.0, &now.to_bits())?;
+        let handle = self
+            .core
+            .insert_observer(coords.to_vec(), 1.0, &now.to_bits())?;
         self.stream_meta.insert(
             handle.observer_index,
             StreamMeta {
@@ -716,7 +784,8 @@ mod tests {
 
         let plain = SdoStreamConfig::new(4, 2, 0.5, 0, 100.0, 2)
             .with_importance_weighted_sampling(false)
-            .with_importance_weighted_observe(false);
+            .with_importance_weighted_observe(false)
+            .with_outlier_score_mode(crate::config::OutlierScoreMode::Absolute);
         assert!(!plain.uses_complementarity());
         let mut model = SdoStreamModel::new(&plain);
         assert!(!model.has_density_cache());

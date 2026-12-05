@@ -25,7 +25,10 @@ impl SdoStream {
         let seed = config.seed();
         let t0 = config.initial.t0;
         let mut rng = ChaCha8Rng::seed_from_u64(seed);
-        let model = SdoStreamModel::from_initial(&config, &mut rng)?;
+        let mut model = SdoStreamModel::from_initial(&config, &mut rng)?;
+        if config.uses_relative_outlier() {
+            model.set_cutoff_config(config.density_cutoff_config());
+        }
         Ok(Self {
             model,
             config,
@@ -67,7 +70,7 @@ impl SdoStream {
     fn step(&mut self, point: &[f64], now: f64, fit_only: bool) -> Result<StepOutcome> {
         self.validate_point(point)?;
 
-        let (score, sampled) = process_point(
+        let (scores, sampled) = process_point(
             &mut self.model,
             &self.config,
             point,
@@ -78,7 +81,7 @@ impl SdoStream {
         );
 
         self.session.advance_point(now);
-        Ok(StepOutcome { score, sampled })
+        Ok(StepOutcome { scores, sampled })
     }
 
     /// Update the model and return the score for a single point.
@@ -241,14 +244,21 @@ impl SdoStream {
     }
 
     /// Read-only outlier score for a single point (no model update).
-    pub fn predict(&mut self, point: &[f64]) -> Result<f64> {
+    pub fn predict(&mut self, point: &[f64]) -> Result<crate::search::OutlierScores> {
         self.validate_point(point)?;
         self.model.fit(self.session.last_batch_end_time);
-        Ok(query_and_score(&self.model, point))
+        if self.model.outlier_settings().mode != crate::config::OutlierScoreMode::Absolute {
+            self.model.ensure_active_outlier_cutoffs();
+        }
+        Ok(query_and_score(&self.model, point).masked(self.model.outlier_settings().mode))
     }
 
     /// Read-only outlier scores for a row-major batch (parallel over rows).
-    pub fn score(&mut self, data: &[f64], n_rows: usize) -> Result<Vec<f64>> {
+    pub fn score(
+        &mut self,
+        data: &[f64],
+        n_rows: usize,
+    ) -> Result<Vec<crate::search::OutlierScores>> {
         if n_rows == 0 {
             return Ok(Vec::new());
         }

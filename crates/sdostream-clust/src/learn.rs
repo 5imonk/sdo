@@ -16,10 +16,10 @@ pub fn learn_point(
     rng: &mut ChaCha8Rng,
     session: &mut StreamSession,
 ) -> ClustStepOutcome {
-    let (score, sampled, label) = process_point(model, config, point, now, false, rng, *session);
+    let (scores, sampled, label) = process_point(model, config, point, now, false, rng, *session);
     session.advance_point(now);
     ClustStepOutcome {
-        score,
+        scores,
         sampled,
         label,
     }
@@ -42,7 +42,7 @@ pub fn learn(
 ) -> Vec<ClustStepOutcome> {
     let mut out: Vec<ClustStepOutcome> = vec![
         ClustStepOutcome {
-            score: 0.0,
+            scores: sdostream::OutlierScores::EMPTY,
             sampled: false,
             label: crate::batch::UNASSIGNED_LABEL,
         };
@@ -76,9 +76,9 @@ pub fn learn(
             report.as_deref_mut(),
         );
 
-        for (i, (score, sampled, label)) in (row..chunk_end).zip(batch.iter()) {
+        for (i, (scores, sampled, label)) in (row..chunk_end).zip(batch.iter()) {
             out[i] = ClustStepOutcome {
-                score: *score,
+                scores: *scores,
                 sampled: *sampled,
                 label: *label,
             };

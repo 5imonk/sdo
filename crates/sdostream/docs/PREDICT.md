@@ -30,20 +30,23 @@ PREDICT(nearest, flags, t_end):
   model.fit(t_end)                                # jetzt: ActiveCutoff + Active-Graph
                                                   # aus allen gesammelten obs_count
   for each row (Rayon wenn n > 1):
-      score ← score(nearest[i], model, point[i])
-        # Actives aus live-nearest filtern wenn ≥ m = ⌈x/2⌉
-        # sonst seeded knn_active(m); geometrisch äquivalent wenn genug Actives in live-x
+      scores ← score(nearest[i], model, point[i])
+        # need = ⌈x/2⌉ nur bei Modus Absolute und absolute_outlier_agg = Median
+        # sonst need = x (relativer Score oder anderer Absolut-Aggregator)
+        # Actives aus nearest, wenn ≥ need; sonst seeded knn_active(need)
 ```
 
-Score = Distanz des `m`-ten aktiven Nachbarn (Outlier-Score).
+`OutlierScores` hat `absolute` und `relative`. Der Ausgabemodus `outlier_score_mode` (`Both` default, `Absolute`, `Relative`) blendet die nicht verlangte Komponente aus. Beide werden berechnet, wenn der Modus sie verlangt.
 
 | | |
 | --- | --- |
-| `m` | `⌈x/2⌉` |
-| Active-Filter | Actives aus der live-`nearest`-Liste, wenn mindestens `m` davon active sind |
-| Fallback | seeded `knn_active(m)`, wenn weniger als `m` Actives in der live-Liste |
-| `fit_only` | Score-Pfad aus; Rückgabe `(0, sampled)` pro Zeile |
-| Parallel | `fit` einmal, danach Rayon-Score bei `n > 1` |
+| absolut | Aggregation der Abstände aktiver Nachbarn. Median = Distanz des `m`-ten, `m = ⌈x/2⌉`. Eigener Aggregator `absolute_outlier_agg` (Default Median) |
+| relativ | `w = outlier_max_weight · tanh(γ · agg(d / cutoff_x_active))`. Cutoff = Distanz zum `x`-ten **aktiven** Nachbarn. Parameter `outlier_neutral_ratio`, `outlier_max_weight`, `relative_outlier_agg` (Default GeometricMean), nicht die Sampling-IPW-Felder |
+| `need` | `⌈x/2⌉` nur für absoluten Median ohne relativen Score, sonst `x` |
+| Active-Filter | Actives aus `nearest`, wenn mindestens `need` davon active sind |
+| Fallback | seeded `knn_active(need)` |
+| `fit_only` | Score-Pfad aus; beide Scores `None` |
+| Parallel | `fit` einmal, Active-x-Cutoffs füllen wenn relativ an, danach Rayon |
 
 ---
 
@@ -61,7 +64,7 @@ Score = Distanz des `m`-ten aktiven Nachbarn (Outlier-Score).
 
 | Stufe | Funktion | Inputs | Outputs / Side-effects |
 | --- | --- | --- | --- |
-| Predict | `predict` → `fit` + `score` | nearest, flags, t_end | ActiveCutoff neu; `(score, sampled)[]` |
+| Predict | `predict` → `fit` + `score` | nearest, flags, t_end | ActiveCutoff neu; Active-x-Cutoffs wenn relativ; `(OutlierScores, sampled)[]` |
 
 `flags` kommen aus Sample (`sampled` im Outcome). `nearest` ist die Observe-Liste (Full aus Sample, sonst Requery).
 

@@ -14,6 +14,12 @@ pub struct SdoStreamClustConfig {
     pub zeta: f64,
     /// Minimum DFS component size (`e ≥ 1`) for a component to count as a cluster.
     pub e: usize,
+    /// Replace the cluster label with [`crate::OUTLIER_LABEL`] when the relative score exceeds 0.5.
+    pub label_outliers: bool,
+    /// Weight each observer's label mass by its relative-score fit.
+    ///
+    /// Ignored when [`SdoStreamConfig::outlier_score_mode`] is absolute.
+    pub weight_labels_by_fit: bool,
 }
 
 impl SdoStreamClustConfig {
@@ -32,7 +38,20 @@ impl SdoStreamClustConfig {
             chi,
             zeta,
             e: 3,
+            label_outliers: false,
+            weight_labels_by_fit: false,
         }
+    }
+
+    /// Relative score is computed (output mode and/or outlier labels).
+    pub fn needs_relative_score(&self) -> bool {
+        self.stream.uses_relative_outlier() || self.label_outliers
+    }
+
+    /// Fit weighting is on only when the output mode still produces per-observer weights.
+    pub fn fit_weighting_enabled(&self) -> bool {
+        self.weight_labels_by_fit
+            && self.stream.outlier_score_mode != sdostream::OutlierScoreMode::Absolute
     }
 
     pub fn effective_chi(&self) -> usize {
@@ -69,7 +88,18 @@ impl SdoStreamClustConfig {
         CutoffConfig {
             x: self.stream.x(),
             chi: Some(self.effective_chi()),
+            active_x: self.needs_relative_score().then(|| self.stream.x()),
         }
+    }
+
+    pub fn with_label_outliers(mut self, enabled: bool) -> Self {
+        self.label_outliers = enabled;
+        self
+    }
+
+    pub fn with_weight_labels_by_fit(mut self, enabled: bool) -> Self {
+        self.weight_labels_by_fit = enabled;
+        self
     }
 
     pub fn with_batch_mode(mut self, mode: sdostream::StreamBatchMode) -> Self {

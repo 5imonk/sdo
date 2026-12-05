@@ -31,7 +31,7 @@ fn two_blob_config() -> SdoStreamClustConfig {
 fn fit_predict_returns_semantic_label() {
     let mut clust = SdoStreamClust::new(config()).unwrap();
     let out = clust.fit_predict(&[0.5], 1.0).unwrap();
-    assert!(out.score.is_finite());
+    assert!(out.scores.absolute.unwrap().is_finite());
     assert!(out.label >= 1, "expected semantic label, got {}", out.label);
 }
 
@@ -54,7 +54,7 @@ fn fit_only_returns_unassigned_label() {
         session,
     );
     assert_eq!(label, UNASSIGNED_LABEL);
-    assert_eq!(score, 0.0);
+    assert_eq!(score, sdostream::OutlierScores::EMPTY);
 }
 
 #[test]
@@ -64,7 +64,7 @@ fn learn_returns_semantic_labels() {
     let outs = clust.learn(&data, 4, None).unwrap();
     assert_eq!(outs.len(), 4);
     for out in outs {
-        assert!(out.score.is_finite());
+        assert!(out.scores.absolute.unwrap().is_finite());
         assert!(out.label >= 1, "expected semantic label, got {}", out.label);
     }
 }
@@ -77,7 +77,7 @@ fn learn_parallel_returns_semantic_labels() {
     let outs = clust.learn(&data, 4, None).unwrap();
     assert_eq!(outs.len(), 4);
     for out in outs {
-        assert!(out.score.is_finite());
+        assert!(out.scores.absolute.unwrap().is_finite());
         assert!(out.label >= 1);
     }
 }
@@ -149,7 +149,7 @@ fn learn_without_importance_weights_skips_ipw_tracking() {
     let outs = clust.learn(&data, 4, Some(&times)).unwrap();
     assert_eq!(outs.len(), 4);
     for out in outs {
-        assert!(out.score.is_finite());
+        assert!(out.scores.absolute.unwrap().is_finite());
         assert!(out.label >= 1 || out.label == UNASSIGNED_LABEL);
     }
 }
@@ -175,7 +175,7 @@ fn learn_sampling_only_and_observe_only() {
     let outs = clust.learn(&data, 4, Some(&times)).unwrap();
     assert_eq!(outs.len(), 4);
     for out in outs {
-        assert!(out.score.is_finite());
+        assert!(out.scores.absolute.unwrap().is_finite());
     }
 }
 

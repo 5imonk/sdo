@@ -72,7 +72,7 @@ impl SdoStreamClust {
 
     fn step(&mut self, point: &[f64], now: f64, fit_only: bool) -> Result<ClustStepOutcome> {
         self.validate_point(point)?;
-        let (score, sampled, label) = process_point(
+        let (scores, sampled, label) = process_point(
             &mut self.model,
             &self.config,
             point,
@@ -83,7 +83,7 @@ impl SdoStreamClust {
         );
         self.session.advance_point(now);
         Ok(ClustStepOutcome {
-            score,
+            scores,
             sampled,
             label,
         })
@@ -345,7 +345,7 @@ impl SdoStreamClust {
             StreamBatchMode::Parallel { chunk_size } => {
                 let mut outcomes = vec![
                     ClustStepOutcome {
-                        score: 0.0,
+                        scores: sdostream::OutlierScores::EMPTY,
                         sampled: false,
                         label: crate::batch::UNASSIGNED_LABEL,
                     };
@@ -377,9 +377,9 @@ impl SdoStreamClust {
                         #[cfg(feature = "profile")]
                         None,
                     );
-                    for (idx, (score, sampled, label)) in indices.iter().zip(batch.iter()) {
+                    for (idx, (scores, sampled, label)) in indices.iter().zip(batch.iter()) {
                         outcomes[*idx] = ClustStepOutcome {
-                            score: *score,
+                            scores: *scores,
                             sampled: *sampled,
                             label: *label,
                         };
@@ -402,13 +402,17 @@ impl SdoStreamClust {
         Ok((outcomes, frames))
     }
 
-    pub fn predict(&mut self, point: &[f64]) -> Result<f64> {
+    pub fn predict(&mut self, point: &[f64]) -> Result<sdostream::OutlierScores> {
         self.validate_point(point)?;
         self.model.stream.fit(self.session.last_batch_end_time);
-        Ok(query_and_score(&self.model.stream, point))
+        if self.config.needs_relative_score() {
+            self.model.stream_mut().ensure_active_outlier_cutoffs();
+        }
+        let mode = self.config.stream.outlier_score_mode;
+        Ok(query_and_score(&self.model.stream, point).masked(mode))
     }
 
-    pub fn score(&mut self, data: &[f64], n_rows: usize) -> Result<Vec<f64>> {
+    pub fn score(&mut self, data: &[f64], n_rows: usize) -> Result<Vec<sdostream::OutlierScores>> {
         if n_rows == 0 {
             return Ok(Vec::new());
         }
