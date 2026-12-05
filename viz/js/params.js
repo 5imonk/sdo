@@ -48,6 +48,12 @@ export const DEFAULTS = {
   tpe_init: "random",
   tpe_random: "0.25",
   de_population: "20",
+  experiment: false,
+  val_fraction: "0.5",
+  test_continue: false,
+  test_score_offset: "",
+  test_metric: "ari",
+  arm_flags: {},
 };
 
 function field(key, label, integer, flag, core) {
@@ -191,7 +197,11 @@ export const HELP = {
   "batch-mode": "incremental verarbeitet einen Punkt, parallel einen Chunk der Größe chunk-size.",
   metric: "ARI, NMI, Purity, TS, ROC oder AP, nach der die Suche sortiert. Bei Wiederholungen der Median über die Dateien eines Seeds.",
   search: "Ziehung: random, tpe oder de. Ob gesucht wird, steht unter Lauf.",
-  "run-kind": "Einzellauf nutzt die festen Werte. Suche öffnet die Bereiche der markierten Parameter.",
+  "run-kind": "Einzellauf nutzt die festen Werte. Suche öffnet die Bereiche der markierten Parameter. Ein Experiment sucht auf dem vorderen Stromstück und bewertet das beste Set auf dem Rest.",
+  "val-fraction": "Anteil der vorderen Zeilen für die Hyperparameter-Suche. Der Rest ist der Test.",
+  "test-continue": "Das Testmodell lernt erst die Validation und läuft dann weiter. Sonst startet der Test frisch, nur mit den gefundenen Hyperparametern.",
+  "test-metric": "Kennzahl des Testschritts. Die Suche sortiert weiter nach der Validierungs-KPI.",
+  "test-score-offset": "Punkte am Anfang des Teststücks, die nicht in die Test-KPI eingehen. Leer übernimmt den Validierungs-Offset.",
   sample: "uniform zieht unabhängig, sobol legt die Punkte gleichmäßiger in den Suchraum.",
   "tpe-startup": "Abgeschlossene Trials, bevor TPE modellbasiert vorschlägt.",
   "tpe-gamma": "Anteil der besten Trials, den TPE als gut behandelt. Größer sucht breiter.",
@@ -217,7 +227,73 @@ export function specsFrom(values) {
 }
 
 export function cloneParams(values) {
-  return { ...values, specs: specsFrom(values) };
+  return {
+    ...values,
+    specs: specsFrom(values),
+    arm_flags: structuredClone(values.arm_flags || {}),
+  };
+}
+
+/** Discrete switches that can fan out into experiment arms. `short` names the arm. */
+export const ARM_FIELDS = [
+  { key: "weighted_sampling", short: "sampling", levels: [["true", "an"], ["false", "aus"]], bool: true },
+  { key: "weighted_observe", short: "observe", levels: [["true", "an"], ["false", "aus"]], bool: true },
+  { key: "sample_repair", short: "repair", levels: [["full", "full"], ["candidate", "candidate"], ["frozen", "frozen"]] },
+  { key: "ratio_agg", short: "ratio", levels: [["geometric-mean", "geometric-mean"], ["mean", "mean"], ["median", "median"], ["min", "min"], ["max", "max"]] },
+  { key: "absolute_outlier_agg", short: "abs", levels: [["geometric-mean", "geometric-mean"], ["mean", "mean"], ["median", "median"], ["min", "min"], ["max", "max"]] },
+  { key: "relative_outlier_agg", short: "rel", levels: [["geometric-mean", "geometric-mean"], ["mean", "mean"], ["median", "median"], ["min", "min"], ["max", "max"]] },
+  { key: "label_outliers", short: "labels", levels: [["true", "an"], ["false", "aus"]], bool: true },
+  { key: "weight_labels_by_fit", short: "fit", levels: [["true", "an"], ["false", "aus"]], bool: true },
+];
+
+function armValue(field, token) {
+  if (field.bool) return token === "true";
+  return token;
+}
+
+/** Cartesian product of forked switches. One arm when nothing is forked. */
+export function expandArms(params) {
+  const flags = params.arm_flags || {};
+    const factors = [];
+    const fixed = {};
+    for (const field of ARM_FIELDS) {
+      const flag = flags[field.key];
+      if (!flag || !flag.on) continue;
+      const allowed = field.levels.map((level) => level[0]);
+      const picked = Array.isArray(flag.values) ? flag.values : [];
+      const tokens = allowed.filter((token) => picked.includes(token));
+      if (tokens.length >= 2) factors.push({ field, tokens });
+      else if (tokens.length === 1) fixed[field.key] = { field, token: tokens[0] };
+    }
+    if (!factors.length) {
+      const only = { name: "sdo", algorithm: "sdo" };
+      for (const key of Object.keys(fixed)) only[key] = armValue(fixed[key].field, fixed[key].token);
+      return [only];
+    }
+  let combos = [{}];
+  for (const factor of factors) {
+    const next = [];
+    for (const combo of combos) {
+      for (const token of factor.tokens) {
+        const label = factor.field.levels.find((level) => level[0] === token)?.[1] || token;
+        next.push({
+          ...combo,
+          [factor.field.key]: armValue(factor.field, token),
+          __name: combo.__name ? `${combo.__name}_${factor.field.short}-${label}` : `${factor.field.short}-${label}`,
+        });
+      }
+    }
+    combos = next;
+  }
+    return combos.map((combo) => {
+      const name = combo.__name;
+      delete combo.__name;
+      const arm = { name, algorithm: "sdo", ...combo };
+      for (const key of Object.keys(fixed)) {
+        if (!(key in arm)) arm[key] = armValue(fixed[key].field, fixed[key].token);
+      }
+      return arm;
+    });
 }
 
 function specIsRanged(field, spec, searchOn, params) {
@@ -245,6 +321,17 @@ function specToken(field, spec, searchOn, params) {
 export function flagArgs(params) {
   const searchOn = params.search === "random" || params.search === "tpe" || params.search === "de";
   const args = [];
+  if (params.experiment) {
+    args.push("--experiment", "--val-fraction", params.val_fraction || "0.5");
+    if (params.test_continue) args.push("--test-continue");
+    if (String(params.test_score_offset || "").trim()) {
+      args.push("--test-score-offset", String(params.test_score_offset).trim());
+    }
+    if (params.test_metric) args.push("--test-metric", params.test_metric);
+    const arms = expandArms(params);
+    const custom = arms.length > 1 || arms.some((arm) => Object.keys(arm).length > 2);
+    if (custom) args.push("--experiment-spec", "out/.experiment-spec.json");
+  }
   if (searchOn) {
     args.push(
       "--search",

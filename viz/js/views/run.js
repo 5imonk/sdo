@@ -10,8 +10,10 @@ import {
   SDO_FIELDS,
   STREAM_FIELDS,
   TRIAL_FIELDS,
+  ARM_FIELDS,
   cloneParams,
   commandsFor,
+  expandArms,
   fieldActive,
   formatCommand,
   HELP,
@@ -64,7 +66,7 @@ export async function mount(root) {
     store.selected = [...state.selected].filter((id) => known.has(id));
     const ids =
       commitSlots === "all" ? store.selected : commitSlots && store.selected.length === 1 ? store.selected : [];
-    const slot = form.search === "off" ? "run" : "search";
+    const slot = form.experiment ? "experiment" : form.search === "off" ? "run" : "search";
     for (const id of ids) {
       if (!store.datasets[id]) store.datasets[id] = {};
       store.datasets[id][slot] = form;
@@ -629,13 +631,84 @@ export async function mount(root) {
       fitWrap,
     ]),
   ]);
+  const valFraction = el("input", { type: "text", id: "f-val-fraction", value: state.params.val_fraction || "0.5" });
+  const valOffset = el("input", { type: "text", id: "f-val-offset", value: state.params.score_offset });
+  const testOffset = el("input", { type: "text", id: "f-test-offset", value: state.params.test_score_offset || state.params.score_offset });
+  const metricOptions = [
+    ["ts", "ts"],
+    ["ari", "ari"],
+    ["nmi", "nmi"],
+    ["purity", "purity"],
+    ["outlier-roc-auc", "ROC"],
+    ["outlier-ap", "AP"],
+  ];
+  const valMetric = radioValue("val-metric", metricOptions, state.params.experiment ? state.params.metric : "ts", (value) => {
+    state.params.metric = value;
+    metric.value = value;
+    refreshPreview();
+    persist(true);
+  });
+  const testMetric = radioValue("test-metric", metricOptions, state.params.test_metric || "ari", (value) => {
+    state.params.test_metric = value;
+    refreshPreview();
+    persist(true);
+  });
+  const testContinue = radioValue(
+    "test-continue",
+    [
+      ["on", "an"],
+      ["off", "aus"],
+    ],
+    state.params.test_continue ? "on" : "off",
+    (value) => {
+      state.params.test_continue = value === "on";
+      refreshPreview();
+      persist(true);
+    }
+  );
+  const experimentPanel = el("details", { className: "panel stack", open: "" }, [
+    el("summary", { text: "Experiment" }),
+    el("div", { className: "control" }, [paramLabel("Validierungsanteil", "val-fraction", { for: "f-val-fraction" }), valFraction]),
+    el("div", { className: "control" }, [paramLabel("Fortsetzen", "test-continue"), testContinue.wrap]),
+    el("details", { className: "subpanel", open: "" }, [
+      el("summary", { text: "Validation" }),
+      el("div", { className: "control" }, [paramLabel("metric", "metric"), valMetric.wrap]),
+      el("div", { className: "control" }, [paramLabel("score-offset", "score-offset", { for: "f-val-offset" }), valOffset]),
+    ]),
+    el("details", { className: "subpanel", open: "" }, [
+      el("summary", { text: "Test" }),
+      el("div", { className: "control" }, [paramLabel("test-metric", "test-metric"), testMetric.wrap]),
+      el("div", { className: "control" }, [paramLabel("test-score-offset", "test-score-offset", { for: "f-test-offset" }), testOffset]),
+    ]),
+  ]);
+  valOffset.addEventListener("input", () => {
+    state.params.score_offset = valOffset.value.trim();
+    const trialOffset = trialControls.score_offset.querySelector("input");
+    if (trialOffset) trialOffset.value = state.params.score_offset;
+    refreshPreview();
+    persist(true);
+  });
+  inputs.score_offset.addEventListener("input", () => {
+    valOffset.value = state.params.score_offset;
+  });
+  valFraction.addEventListener("input", () => {
+    state.params.val_fraction = valFraction.value.trim();
+    refreshPreview();
+    persist(true);
+  });
+  testOffset.addEventListener("input", () => {
+    state.params.test_score_offset = testOffset.value.trim();
+    refreshPreview();
+    persist(true);
+  });
   const runKind = radioValue(
     "run-kind",
     [
       ["single", "trial"],
       ["search", "search"],
+      ["experiment", "experiment"],
     ],
-    state.params.search === "off" ? "single" : "search",
+    state.params.experiment ? "experiment" : state.params.search === "off" ? "single" : "search",
     () => {
       syncSearch({ swap: true });
       refreshPreview();
@@ -655,7 +728,85 @@ export async function mount(root) {
       el("div", { className: "control" }, [paramLabel("reverse-warmup", "reverse-warmup"), warmup.wrap]),
     ])
   );
-  root.append(trialPanel, searchBar, sdoPanel, streamPanel, outlierPanel, clusterPanel);
+  root.append(trialPanel, experimentPanel, searchBar, sdoPanel, streamPanel, outlierPanel, clusterPanel);
+
+  const forkWidgets = [];
+  const forkSvg =
+    '<svg viewBox="0 0 24 24" aria-hidden="true"><line x1="6" x2="6" y1="3" y2="15"/><circle cx="18" cy="6" r="3"/><circle cx="6" cy="18" r="3"/><path d="M18 9a9 9 0 0 1-9 9"/></svg>';
+  function attachFork(key) {
+    const field = ARM_FIELDS.find((item) => item.key === key);
+    const wrap = {
+      weighted_sampling: samplingMode.wrap,
+      weighted_observe: observeMode.wrap,
+      sample_repair: repairMode.wrap,
+      ratio_agg: ratioAgg.wrap,
+      absolute_outlier_agg: absoluteAgg.wrap,
+      relative_outlier_agg: relativeAgg.wrap,
+      label_outliers: labelOutliers.wrap,
+      weight_labels_by_fit: fitWeight.wrap,
+    }[key];
+    if (!field || !wrap || !wrap.parentElement) return;
+    const fork = el("button", {
+      type: "button",
+      className: "fork",
+      title: "Arme aus diesem Schalter",
+      "aria-label": "Arme aus diesem Schalter",
+    });
+    fork.innerHTML = forkSvg;
+    const parent = wrap.parentElement;
+    const name = [...parent.children].find(
+      (node) => node.tagName === "LABEL" || node.classList.contains("summary-label")
+    );
+    const line = el("span", { className: "fork-line" });
+    if (name) {
+      name.replaceWith(line);
+      line.append(fork, name);
+    } else {
+      parent.insertBefore(line, wrap);
+      line.append(fork);
+    }
+    let picks = el("div", { className: "radio-row fork-picks" });
+    for (const [value, label] of field.levels) {
+      const box = el("input", { type: "checkbox", value });
+      box.addEventListener("change", () => {
+        const flag = state.params.arm_flags[key] || { on: true, values: [] };
+        const values = new Set(flag.values || []);
+        if (box.checked) values.add(value);
+        else values.delete(value);
+        state.params.arm_flags[key] = { on: true, values: [...values] };
+        refreshPreview();
+        persist(true);
+      });
+      picks.appendChild(el("label", { className: "radio" }, [box, label]));
+    }
+    parent.insertBefore(picks, wrap);
+    fork.addEventListener("click", () => {
+      const flag = state.params.arm_flags[key] || { on: false, values: [] };
+      const on = !flag.on;
+      const values = on ? (flag.values && flag.values.length ? flag.values : field.levels.map((level) => level[0])) : flag.values || [];
+      state.params.arm_flags[key] = { on, values };
+      syncForks();
+      refreshPreview();
+      persist(true);
+    });
+    forkWidgets.push({ key, fork, picks, wrap, field });
+  }
+  for (const field of ARM_FIELDS) attachFork(field.key);
+
+  function syncForks() {
+    const show = state.params.experiment === true;
+    for (const widget of forkWidgets) {
+      const flag = state.params.arm_flags[widget.key] || {};
+      widget.fork.hidden = !show;
+      widget.fork.classList.toggle("on", !!flag.on);
+      widget.fork.setAttribute("aria-pressed", flag.on ? "true" : "false");
+      const picking = show && !!flag.on;
+      widget.wrap.hidden = picking;
+      widget.picks.hidden = !picking;
+      const picked = new Set(flag.values || []);
+      for (const box of widget.picks.querySelectorAll("input")) box.checked = picked.has(box.value);
+    }
+  }
 
   function syncDeps() {
     const score = state.params.outlier_score || "both";
@@ -673,10 +824,15 @@ export async function mount(root) {
   }
 
   function loadDatasetSlot(id) {
-    const slot = state.params.search === "off" ? "run" : "search";
+    const slot = state.params.experiment ? "experiment" : state.params.search === "off" ? "run" : "search";
     const saved = sanitizeParams(store.datasets[id]?.[slot]);
     if (!saved) return;
-    if (slot === "run") saved.search = "off";
+    if (slot === "run") {
+      saved.search = "off";
+      saved.experiment = false;
+    }
+    if (slot === "search") saved.experiment = false;
+    if (slot === "experiment") saved.experiment = true;
     restoring = true;
     applyStored(saved);
     restoring = false;
@@ -684,24 +840,36 @@ export async function mount(root) {
 
   function syncSearch(opts = {}) {
     const prev = state.params.search;
+    const prevExperiment = state.params.experiment === true;
     const method = searchMode.value;
-    const next = runKind.value === "single" ? "off" : method;
+    const kind = runKind.value;
+    const next = kind === "single" ? "off" : method;
     state.params.search_method = method;
-    const crossed = (prev === "off") !== (next === "off");
+    const slotFor = (mode, experiment) => (experiment ? "experiment" : mode === "off" ? "run" : "search");
+    const crossed = slotFor(prev, prevExperiment) !== slotFor(next, kind === "experiment");
     if (opts.swap && !restoring && crossed && state.selected.size === 1) {
       const id = [...state.selected][0];
-      const saved = sanitizeParams(store.datasets[id]?.[next === "off" ? "run" : "search"]);
+      const saved = sanitizeParams(store.datasets[id]?.[slotFor(next, kind === "experiment")]);
       if (saved) {
         if (next === "off") saved.search = "off";
+        saved.experiment = kind === "experiment";
         restoring = true;
         applyStored(saved);
-        if (next !== "off") {
+        if (kind === "experiment") {
+          runKind.value = "experiment";
+          searchMode.value = next;
+          state.params.search = next;
+          state.params.experiment = true;
+          state.params.search_method = next;
+        } else if (next !== "off") {
           runKind.value = "search";
           searchMode.value = next;
           state.params.search = next;
+          state.params.experiment = false;
           state.params.search_method = next;
         } else {
           runKind.value = "single";
+          state.params.experiment = false;
         }
         restoring = false;
         syncSearch();
@@ -709,6 +877,22 @@ export async function mount(root) {
       }
     }
     state.params.search = next;
+    state.params.experiment = kind === "experiment";
+    experimentPanel.hidden = kind !== "experiment";
+    metricWrap.hidden = kind === "experiment";
+    trialControls.score_offset.hidden = kind === "experiment";
+    if (kind === "experiment" && !prevExperiment) {
+      state.params.metric = "ts";
+      state.params.test_metric = state.params.test_metric || "ari";
+      if (!String(state.params.test_score_offset || "").trim()) {
+        state.params.test_score_offset = state.params.score_offset;
+        testOffset.value = state.params.score_offset;
+      }
+      metric.value = "ts";
+      valMetric.value = "ts";
+      testMetric.value = state.params.test_metric;
+    }
+    syncForks();
     state.params.n_trials = nTrials.value.trim();
     state.params.search_seed = searchSeed.value.trim();
     state.params.metric = metric.value;
@@ -777,6 +961,14 @@ export async function mount(root) {
       const spec = state.params.specs[field.key];
       return spec && spec.include && fieldActive(state.params, field.key);
     }).length;
+    if (state.params.experiment) {
+      const nArms = expandArms(state.params).length;
+      searchCount.hidden = false;
+      searchCount.textContent = nArms === 1 ? "1 Arm · SDO" : `${nArms} Arme · SDO`;
+      searchCount.classList.toggle("warn", nArms >= 9);
+      return;
+    }
+    searchCount.classList.remove("warn");
     searchCount.hidden = !searching;
     searchCount.textContent = searching
       ? nSearch === 1
@@ -803,8 +995,17 @@ export async function mount(root) {
 
   function applyStored(next) {
     state.params = next;
-    runKind.value = next.search === "off" ? "single" : "search";
+    if (!next.arm_flags || typeof next.arm_flags !== "object") next.arm_flags = {};
+    runKind.value = next.experiment ? "experiment" : next.search === "off" ? "single" : "search";
     searchMode.value = next.search === "off" ? next.search_method || "random" : next.search;
+    valFraction.value = next.val_fraction || "0.5";
+    valOffset.value = next.score_offset ?? "";
+    testOffset.value = next.test_score_offset || next.score_offset || "0";
+    testContinue.value = next.test_continue ? "on" : "off";
+    valMetric.value = next.metric || "ts";
+    testMetric.value = next.test_metric || "ari";
+    metric.value = next.metric || "ari";
+    syncForks();
     sampleMode.value = next.sample || "uniform";
     tpeInit.value = next.tpe_init || "random";
     tpeStartup.value = next.tpe_startup;
@@ -989,7 +1190,7 @@ export async function mount(root) {
       if (reportsRes.ok) {
         const reports = (await reportsRes.json()).reports || [];
         const byId = new Map(reports.map((report) => [report.id, report]));
-        const searching = payload.search !== "off";
+        const searching = payload.search !== "off" && !payload.experiment;
         // Einzellläufe landen unter trials/trial-eN — kein Eval-Slot-Dialog.
         if (searching) {
           const occupied = targets.some((id) => {
@@ -1169,6 +1370,8 @@ const TEXT_KEYS = [
   "tpe_random",
   "de_population",
   "initial_points",
+  "val_fraction",
+  "test_score_offset",
 ];
 
 const BOOL_KEYS = [
@@ -1178,6 +1381,8 @@ const BOOL_KEYS = [
   "label_outliers",
   "weight_labels_by_fit",
   "no_viz",
+  "experiment",
+  "test_continue",
 ];
 
 async function loadFormStore() {
@@ -1300,6 +1505,27 @@ function sanitizeParams(raw) {
     raw.metric === "outlier-ap"
   ) {
     base.metric = raw.metric;
+  }
+  if (raw.arm_flags && typeof raw.arm_flags === "object") {
+    const flags = {};
+    for (const field of ARM_FIELDS) {
+      const flag = raw.arm_flags[field.key];
+      if (!flag || typeof flag !== "object" || flag.on !== true) continue;
+      const allowed = new Set(field.levels.map((level) => level[0]));
+      const values = Array.isArray(flag.values) ? flag.values.filter((value) => allowed.has(value)) : [];
+      flags[field.key] = { on: true, values };
+    }
+    base.arm_flags = flags;
+  }
+  if (
+    raw.test_metric === "ari" ||
+    raw.test_metric === "nmi" ||
+    raw.test_metric === "purity" ||
+    raw.test_metric === "ts" ||
+    raw.test_metric === "outlier-roc-auc" ||
+    raw.test_metric === "outlier-ap"
+  ) {
+    base.test_metric = raw.test_metric;
   }
   if (raw.specs && typeof raw.specs === "object") {
     for (const field of [...CORE, ...ADVANCED]) {

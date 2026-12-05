@@ -639,6 +639,35 @@ def append_ui_log(report_id: str, text: str) -> str:
     return merged
 
 
+def list_experiments() -> list[dict]:
+    if not OUT_DIR.is_dir():
+        return []
+    found = []
+    for compare in OUT_DIR.rglob("compare.csv"):
+        folder = compare.parent
+        if folder.parent.name != "experiments":
+            continue
+        arms = []
+        for child in sorted(path for path in folder.iterdir() if path.is_dir()):
+            arm = {"name": child.name}
+            test = child / "test.csv"
+            search = child / "search.csv"
+            if test.is_file():
+                arm["test"] = test.relative_to(ROOT).as_posix()
+            if search.is_file():
+                arm["search"] = search.relative_to(ROOT).as_posix()
+            arms.append(arm)
+        found.append(
+            {
+                "id": folder.relative_to(OUT_DIR).as_posix(),
+                "compare": compare.relative_to(ROOT).as_posix(),
+                "arms": arms,
+            }
+        )
+    found.sort(key=lambda item: item["id"])
+    return found
+
+
 def list_reports() -> list[dict]:
     if not OUT_DIR.is_dir():
         return []
@@ -827,6 +856,7 @@ def validate_params(body: dict) -> dict:
     search = body.get("search", "off")
     if search not in ("off", "random", "tpe", "de"):
         raise ValueError("Suche muss aus, random, tpe oder de sein")
+    experiment = body.get("experiment") is True
     sample = body.get("sample", "uniform")
     if sample not in ("uniform", "sobol"):
         raise ValueError("sample muss uniform oder sobol sein")
@@ -865,6 +895,30 @@ def validate_params(body: dict) -> dict:
         if metric not in ("ari", "nmi", "purity", "ts", "outlier-roc-auc", "outlier-ap"):
             raise ValueError("metric muss ari, nmi, purity, ts, outlier-roc-auc oder outlier-ap sein")
         params["metric"] = metric
+    if experiment and search == "off":
+        raise ValueError("ein Experiment braucht eine Suche")
+    params["experiment"] = experiment
+    fraction = parse_number(body.get("val_fraction", "0.5"), "val-fraction")
+    if experiment and not 0.0 < float(fraction) < 1.0:
+        raise ValueError("val-fraction muss in (0, 1) liegen")
+    params["val_fraction"] = fraction
+    params["test_continue"] = body.get("test_continue") is True
+    raw_test_offset = body.get("test_score_offset")
+    if raw_test_offset not in (None, ""):
+        params["test_score_offset"] = parse_number(
+            raw_test_offset, "test-score-offset", integer=True, bounds=(0, 10**9)
+        )
+    else:
+        params["test_score_offset"] = None
+    if experiment:
+        params["arms"] = parse_arms(expand_arms(body.get("arm_flags")))
+        test_metric = body.get("test_metric") or "ari"
+        if test_metric not in ("ari", "nmi", "purity", "ts", "outlier-roc-auc", "outlier-ap"):
+            raise ValueError("test-metric muss ari, nmi, purity, ts, outlier-roc-auc oder outlier-ap sein")
+        params["test_metric"] = test_metric
+    else:
+        params["arms"] = []
+        params["test_metric"] = None
     specs = body.get("specs")
     if not isinstance(specs, dict):
         raise ValueError("specs fehlt")
@@ -941,8 +995,100 @@ def validate_params(body: dict) -> dict:
     return params
 
 
+ARM_FIELDS = [
+    ("weighted_sampling", "sampling", [("true", "an"), ("false", "aus")], True),
+    ("weighted_observe", "observe", [("true", "an"), ("false", "aus")], True),
+    ("sample_repair", "repair", [("full", "full"), ("candidate", "candidate"), ("frozen", "frozen")], False),
+    ("ratio_agg", "ratio", [("geometric-mean", "geometric-mean"), ("mean", "mean"), ("median", "median"), ("min", "min"), ("max", "max")], False),
+    ("absolute_outlier_agg", "abs", [("geometric-mean", "geometric-mean"), ("mean", "mean"), ("median", "median"), ("min", "min"), ("max", "max")], False),
+    ("relative_outlier_agg", "rel", [("geometric-mean", "geometric-mean"), ("mean", "mean"), ("median", "median"), ("min", "min"), ("max", "max")], False),
+    ("label_outliers", "labels", [("true", "an"), ("false", "aus")], True),
+    ("weight_labels_by_fit", "fit", [("true", "an"), ("false", "aus")], True),
+]
+
+
+def expand_arms(flags) -> list[dict]:
+    if not isinstance(flags, dict):
+        flags = {}
+    factors = []
+    fixed = {}
+    for key, short, levels, is_bool in ARM_FIELDS:
+        flag = flags.get(key) or {}
+        if not isinstance(flag, dict) or flag.get("on") is not True:
+            continue
+        allowed = [token for token, _label in levels]
+        picked = flag.get("values") if isinstance(flag.get("values"), list) else []
+        tokens = [token for token in allowed if token in picked]
+        if len(tokens) >= 2:
+            factors.append((key, short, dict(levels), is_bool, tokens))
+        elif len(tokens) == 1:
+            fixed[key] = (tokens[0] == "true" if is_bool else tokens[0])
+    if not factors:
+        arm = {"name": "sdo", "algorithm": "sdo"}
+        arm.update(fixed)
+        return [arm]
+    combos: list[dict] = [{}]
+    for key, short, labels, is_bool, tokens in factors:
+        nxt = []
+        for combo in combos:
+            for token in tokens:
+                arm = dict(combo)
+                arm[key] = token == "true" if is_bool else token
+                piece = f"{short}-{labels[token]}"
+                arm["name"] = f"{arm['name']}_{piece}" if arm.get("name") else piece
+                nxt.append(arm)
+        combos = nxt
+    for arm in combos:
+        arm["algorithm"] = "sdo"
+        for key, value in fixed.items():
+            arm.setdefault(key, value)
+    return combos
+
+
+def parse_arms(raw) -> list[dict]:
+    if raw in (None, ""):
+        return []
+    if not isinstance(raw, list):
+        raise ValueError("arms muss eine Liste sein")
+    allowed = {key: (levels, is_bool) for key, _short, levels, is_bool in ARM_FIELDS}
+    arms = []
+    for item in raw:
+        if not isinstance(item, dict):
+            raise ValueError("ein Arm muss ein Objekt sein")
+        name = str(item.get("name") or "").strip()
+        if not name:
+            raise ValueError("ein Arm braucht einen Namen")
+        arm = {"name": name, "algorithm": "sdo"}
+        for key, (levels, is_bool) in allowed.items():
+            if key not in item or item[key] is None:
+                continue
+            tokens = {token for token, _label in levels}
+            if is_bool:
+                if not isinstance(item[key], bool):
+                    raise ValueError(f"{key} muss true oder false sein")
+                arm[key] = item[key]
+            else:
+                if item[key] not in tokens:
+                    raise ValueError(f"{key} ist ungültig")
+                arm[key] = item[key]
+        arms.append(arm)
+    return arms
+
+
 def flag_args(params: dict) -> list[str]:
     args: list[str] = []
+    if params.get("experiment"):
+        args.extend(["--experiment", "--val-fraction", str(params.get("val_fraction", "0.5"))])
+        if params.get("test_continue"):
+            args.append("--test-continue")
+        if params.get("test_score_offset") not in (None, ""):
+            args.extend(["--test-score-offset", str(params["test_score_offset"])])
+        if params.get("test_metric"):
+            args.extend(["--test-metric", params["test_metric"]])
+        arms = params.get("arms") or []
+        custom = len(arms) > 1 or any(len(arm) > 2 for arm in arms)
+        if custom:
+            args.extend(["--experiment-spec", "out/.experiment-spec.json"])
     if params["search"] != "off":
         args.extend(
             [
@@ -1068,6 +1214,15 @@ def build_commands(target_ids: list[str], params: dict) -> list[list[str]]:
     unknown = [item for item in target_ids if item not in catalog]
     if unknown:
         raise ValueError("unbekannter Datensatz: " + ", ".join(unknown))
+    if params.get("experiment"):
+        arms = params.get("arms") or []
+        custom = len(arms) > 1 or any(len(arm) > 2 for arm in arms)
+        if custom:
+            OUT_DIR.mkdir(parents=True, exist_ok=True)
+            (OUT_DIR / ".experiment-spec.json").write_text(
+                json.dumps({"arms": arms}),
+                encoding="utf-8",
+            )
     head = [
         "cargo",
         "run",
@@ -1208,6 +1363,9 @@ class Handler(SimpleHTTPRequestHandler):
             return
         if path == "/api/reports":
             self.end_json(200, {"reports": list_reports()})
+            return
+        if path == "/api/experiments":
+            self.end_json(200, {"experiments": list_experiments()})
             return
         if path == "/api/run":
             self.end_json(200, STATE.snapshot())

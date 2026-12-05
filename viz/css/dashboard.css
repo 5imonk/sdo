@@ -536,6 +536,51 @@ button.star.on {
   color: #e2b341;
 }
 
+button.fork {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 1.15rem;
+  height: 1.15rem;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--muted);
+  cursor: pointer;
+  flex: 0 0 auto;
+}
+
+.fork-line {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.2rem;
+}
+
+button.fork svg {
+  width: 1.05rem;
+  height: 1.05rem;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.6;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+button.fork.on {
+  color: #7eb6e0;
+}
+
+.fork-picks {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.35rem 0.75rem;
+  grid-column: 1 / -1;
+}
+
+.meta.warn {
+  color: #e0a15a;
+}
+
 button.star.on svg {
   fill: currentColor;
   stroke: currentColor;

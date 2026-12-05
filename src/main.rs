@@ -1,4 +1,5 @@
 mod arff;
+mod experiment;
 mod grid;
 mod metrics;
 mod report;
@@ -20,7 +21,10 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
-use arff::{apply_unit_box, feature_span, load_arff, load_initial_arff, scale_features_unit_box};
+use arff::{
+    apply_unit_box, feature_span, feature_span_prefix, load_arff, load_initial_arff,
+    scale_features_unit_box,
+};
 use grid::{
     expand_grid, mean_std, median_min_max, pick_metric, sample_random, FloatSpec, HParams,
     RankMetric, SampleKind, SearchMode, SearchSpace, TpeInit, UsizeSpec,
@@ -126,7 +130,7 @@ impl SampleRepairArg {
     }
 }
 
-#[derive(Parser, Debug)]
+#[derive(Parser, Debug, Clone)]
 #[command(
     name = "sdostream-clust-eval",
     about = "Evaluate SDOstream-clust on ARFF stream datasets"
@@ -326,6 +330,101 @@ struct Args {
     /// (warmup hidden by default, toggle in the player).
     #[arg(long, default_value_t = false)]
     reverse_warmup: bool,
+    /// Validation search, then one test evaluation of the winning hyperparameters.
+    #[arg(long, default_value_t = false)]
+    experiment: bool,
+    /// Leading fraction of each stream used as the validation split. In `(0, 1)`.
+    #[arg(long)]
+    val_fraction: Option<f64>,
+    /// Test step keeps the model that just learned the validation prefix.
+    #[arg(long, default_value_t = false)]
+    test_continue: bool,
+    /// Score offset of the test step, relative to the first test row.
+    #[arg(long)]
+    test_score_offset: Option<usize>,
+    /// KPI reported for the test step. The search still ranks by `--metric`.
+    #[arg(long)]
+    test_metric: Option<RankMetric>,
+    /// Last-N window of the test step. Omitted values reuse the validation flags.
+    #[arg(long)]
+    test_window: Option<usize>,
+    /// Model seed of the test step.
+    #[arg(long)]
+    test_seed: Option<u64>,
+    /// `parallel` or `incremental` for the test step only.
+    #[arg(long)]
+    test_batch_mode: Option<String>,
+    #[arg(long)]
+    test_chunk_size: Option<usize>,
+    #[arg(long)]
+    test_ts_window: Option<usize>,
+    /// JSON list of arms. Each arm overrides fixed setup flags; the search sequence stays shared.
+    #[arg(long)]
+    experiment_spec: Option<PathBuf>,
+}
+
+/// Which rows a run learns, and which prefix of the original file sets the unit-box scale.
+#[derive(Clone, Copy, Debug)]
+struct StreamCut {
+    start: usize,
+    end: usize,
+    score_offset: usize,
+    /// Exclusive end row of the unscaled file used for min/max.
+    scale_end: usize,
+}
+
+/// Holdout phase. `None` is a normal full-stream run.
+#[derive(Clone, Copy, Debug)]
+enum Holdout {
+    Validation { fraction: f64, score_offset: usize },
+    Test {
+        fraction: f64,
+        continue_model: bool,
+        score_offset: usize,
+    },
+}
+
+fn holdout_cut(n_rows: usize, holdout: Holdout) -> Result<StreamCut> {
+    let fraction = match holdout {
+        Holdout::Validation { fraction, .. } | Holdout::Test { fraction, .. } => fraction,
+    };
+    if !(fraction > 0.0 && fraction < 1.0) {
+        bail!("--val-fraction must lie in (0, 1)");
+    }
+    if n_rows < 2 {
+        bail!("a stream needs at least 2 rows to split into validation and test");
+    }
+    let mut val_n = (n_rows as f64 * fraction).floor() as usize;
+    val_n = val_n.clamp(1, n_rows - 1);
+    Ok(match holdout {
+        Holdout::Validation { score_offset, .. } => StreamCut {
+            start: 0,
+            end: val_n,
+            score_offset,
+            scale_end: val_n,
+        },
+        Holdout::Test {
+            continue_model,
+            score_offset,
+            ..
+        } => {
+            if continue_model {
+                StreamCut {
+                    start: 0,
+                    end: n_rows,
+                    score_offset: val_n.saturating_add(score_offset),
+                    scale_end: val_n,
+                }
+            } else {
+                StreamCut {
+                    start: val_n,
+                    end: n_rows,
+                    score_offset,
+                    scale_end: val_n,
+                }
+            }
+        }
+    })
 }
 
 impl Args {
@@ -512,8 +611,14 @@ struct FileEval {
     warmup_n: usize,
 }
 
-fn eval_file(args: &Args, hp: &HParams, path: &Path, seed: u64) -> Result<PointEval> {
-    Ok(eval_file_with_preds(args, hp, path, seed, false)?.eval)
+fn eval_file(
+    args: &Args,
+    hp: &HParams,
+    path: &Path,
+    seed: u64,
+    holdout: Option<Holdout>,
+) -> Result<PointEval> {
+    Ok(eval_file_with_preds(args, hp, path, seed, false, holdout)?.eval)
 }
 
 fn eval_file_with_preds(
@@ -522,10 +627,25 @@ fn eval_file_with_preds(
     path: &Path,
     seed: u64,
     snapshot_observers: bool,
+    holdout: Option<Holdout>,
 ) -> Result<FileEval> {
     let mut table = load_arff(path)?;
-    let (col_min, col_max) = feature_span(&table);
-    scale_features_unit_box(&mut table);
+    let (col_min, col_max, score_offset) = if let Some(holdout) = holdout {
+        let cut = holdout_cut(table.n_rows, holdout)?;
+        let (col_min, col_max) = feature_span_prefix(&table, cut.scale_end);
+        let d = table.n_features;
+        if cut.start != 0 || cut.end != table.n_rows {
+            table.features = table.features[cut.start * d..cut.end * d].to_vec();
+            table.labels = table.labels[cut.start..cut.end].to_vec();
+            table.n_rows = cut.end - cut.start;
+        }
+        apply_unit_box(&mut table.features, d, &col_min, &col_max);
+        (col_min, col_max, cut.score_offset)
+    } else {
+        let (col_min, col_max) = feature_span(&table);
+        scale_features_unit_box(&mut table);
+        (col_min, col_max, args.score_offset)
+    };
     let n_features = table.n_features;
     let n_rows = table.n_rows;
     let mut config = SdoStreamClustConfig::new(
@@ -634,8 +754,8 @@ fn eval_file_with_preds(
         .collect();
     let n_unassigned = y_pred.iter().filter(|&&l| l == UNASSIGNED_LABEL).count();
     let n_noise_true = table.labels.iter().filter(|&&l| l == -1).count();
-    let mut sc = scores_after(&table.labels, &y_pred, args.score_offset);
-    let start = args.score_offset.min(n_rows);
+    let mut sc = scores_after(&table.labels, &y_pred, score_offset);
+    let start = score_offset.min(n_rows);
     let ts_times: Vec<f64> = (1..=n_rows - start).map(|i| i as f64).collect();
     sc.ts = temporal_silhouette(
         &table.features[start * n_features..],
@@ -649,7 +769,7 @@ fn eval_file_with_preds(
             sigma: args.ts_sigma,
         },
     );
-    let outliers = outlier_detection_after(&table.labels, &relative_scores, args.score_offset);
+    let outliers = outlier_detection_after(&table.labels, &relative_scores, score_offset);
     let win = if args.window > 0 {
         window_scores(&table.labels, &y_pred, args.window)
     } else {
@@ -711,7 +831,7 @@ fn run_one(
     write_root: &Path,
     no_viz: bool,
 ) -> Result<FileResult> {
-    let fe = eval_file_with_preds(args, hp, path, seed, !no_viz)?;
+    let fe = eval_file_with_preds(args, hp, path, seed, !no_viz, None)?;
     write_file_artifacts(args, fe, path, seed, write_root, no_viz)
 }
 
@@ -930,6 +1050,7 @@ fn eval_trial_across_files(
     n_hp: usize,
     hp: &HParams,
     details: &mut Vec<SearchDetailRow>,
+    holdout: Option<Holdout>,
 ) -> Option<SearchTrialRow> {
     let mut per_seed: Vec<Vec<PointEval>> = Vec::new();
     for seed in kpi_seeds(args.seed, args.n_repeats) {
@@ -940,7 +1061,7 @@ fn eval_trial_across_files(
                 hp,
                 rel_display(&args.data_dir, path)
             );
-            match eval_file(args, hp, path, seed) {
+            match eval_file(args, hp, path, seed, holdout) {
                 Ok(ev) => {
                     eprintln!(
                         "  ARI={} NMI={} purity={} TS={} ({:.2}s)",
@@ -1040,6 +1161,18 @@ fn eval_trial_across_files(
 }
 
 fn run_search(args: &Args, files: &[PathBuf], report_root: &Path) -> Result<()> {
+    run_search_into(args, files, report_root, None, None).map(|_| ())
+}
+
+/// Search on `holdout` (or the full stream). When `replay` is set, those hyperparameters
+/// are scored in order and the sampler does not draw a new sequence.
+fn run_search_into(
+    args: &Args,
+    files: &[PathBuf],
+    report_root: &Path,
+    holdout: Option<Holdout>,
+    replay: Option<&[HParams]>,
+) -> Result<Vec<HParams>> {
     if args.trial_out.is_some() {
         bail!("--trial-out cannot be combined with --search");
     }
@@ -1093,6 +1226,18 @@ fn run_search(args: &Args, files: &[PathBuf], report_root: &Path) -> Result<()> 
     let mut details = Vec::new();
     let n_hp;
 
+    if let Some(fixed) = replay {
+        n_hp = fixed.len();
+        trial_rows.reserve(n_hp);
+        for (i, hp) in fixed.iter().enumerate() {
+            let trial_no = i + 1;
+            if let Some(row) =
+                eval_trial_across_files(args, files, trial_no, n_hp, hp, &mut details, holdout)
+            {
+                trial_rows.push(row);
+            }
+        }
+    } else {
     match mode {
         SearchMode::Grid | SearchMode::Random => {
             let trials_hp = match mode {
@@ -1114,7 +1259,7 @@ fn run_search(args: &Args, files: &[PathBuf], report_root: &Path) -> Result<()> 
             for (i, hp) in trials_hp.iter().enumerate() {
                 let trial_no = i + 1;
                 if let Some(row) =
-                    eval_trial_across_files(args, files, trial_no, n_hp, hp, &mut details)
+                    eval_trial_across_files(args, files, trial_no, n_hp, hp, &mut details, holdout)
                 {
                     trial_rows.push(row);
                 }
@@ -1142,6 +1287,7 @@ fn run_search(args: &Args, files: &[PathBuf], report_root: &Path) -> Result<()> 
                     n_trials,
                     hp,
                     &mut details,
+                    holdout,
                 ) {
                     Some(row) => {
                         let score = pick_metric(
@@ -1177,6 +1323,7 @@ fn run_search(args: &Args, files: &[PathBuf], report_root: &Path) -> Result<()> 
                         n_trials,
                         hp,
                         &mut details,
+                        holdout,
                     ) {
                         Some(row) => {
                             let score = pick_metric(
@@ -1197,11 +1344,13 @@ fn run_search(args: &Args, files: &[PathBuf], report_root: &Path) -> Result<()> 
             )?;
         }
     }
+    }
 
     if trial_rows.is_empty() {
         bail!("search produced no completed trials");
     }
 
+    let ordered: Vec<HParams> = trial_rows.iter().map(|row| row.hparams).collect();
     trial_rows.sort_by(|a, b| {
         let va = pick_metric(
             args.metric,
@@ -1296,7 +1445,48 @@ fn run_search(args: &Args, files: &[PathBuf], report_root: &Path) -> Result<()> 
         "wrote {} (search.csv, search_detail.csv, search.md, search.html)",
         report_root.display()
     );
-    Ok(())
+    Ok(ordered)
+}
+
+#[cfg(test)]
+mod holdout_tests {
+    use super::*;
+
+    #[test]
+    fn validation_is_the_prefix_and_test_can_continue() {
+        let val = holdout_cut(
+            10,
+            Holdout::Validation {
+                fraction: 0.5,
+                score_offset: 2,
+            },
+        )
+        .unwrap();
+        assert_eq!(val.start, 0);
+        assert_eq!(val.end, 5);
+        assert_eq!(val.score_offset, 2);
+        assert_eq!(val.scale_end, 5);
+        let fresh = holdout_cut(
+            10,
+            Holdout::Test {
+                fraction: 0.5,
+                continue_model: false,
+                score_offset: 1,
+            },
+        )
+        .unwrap();
+        assert_eq!((fresh.start, fresh.end, fresh.score_offset), (5, 10, 1));
+        let cont = holdout_cut(
+            10,
+            Holdout::Test {
+                fraction: 0.5,
+                continue_model: true,
+                score_offset: 1,
+            },
+        )
+        .unwrap();
+        assert_eq!((cont.start, cont.end, cont.score_offset), (0, 10, 6));
+    }
 }
 
 fn hp_brief(h: &HParams) -> String {
@@ -1315,6 +1505,318 @@ fn hp_brief(h: &HParams) -> String {
         h.chi_buffer,
         h.e
     )
+}
+
+fn apply_arm(args: &Args, arm: &experiment::ArmSpec) -> Result<Args> {
+    if arm.algorithm != "sdo" {
+        bail!(
+            "arm {}: algorithm `{}` is not implemented",
+            arm.name, arm.algorithm
+        );
+    }
+    let mut out = args.clone();
+    if let Some(v) = arm.weighted_sampling {
+        out.weighted_sampling = v;
+    }
+    if let Some(v) = arm.weighted_observe {
+        out.weighted_observe = v;
+    }
+    if let Some(v) = &arm.sample_repair {
+        out.sample_repair = parse_repair(v)?;
+    }
+    if let Some(v) = &arm.batch_mode {
+        out.batch_mode = v.clone();
+    }
+    if let Some(v) = arm.chunk_size {
+        out.chunk_size = v;
+    }
+    if let Some(v) = &arm.ratio_agg {
+        out.ratio_agg = parse_ratio(v)?;
+    }
+    if let Some(v) = &arm.outlier_score {
+        out.outlier_score = parse_outlier_score(v)?;
+    }
+    if let Some(v) = &arm.absolute_outlier_agg {
+        out.absolute_outlier_agg = parse_ratio(v)?;
+    }
+    if let Some(v) = &arm.relative_outlier_agg {
+        out.relative_outlier_agg = parse_ratio(v)?;
+    }
+    if let Some(v) = arm.outlier_ref_prob {
+        out.outlier_ref_prob = v;
+    }
+    if let Some(v) = arm.label_outliers {
+        out.label_outliers = v;
+    }
+    if let Some(v) = arm.weight_labels_by_fit {
+        out.weight_labels_by_fit = v;
+    }
+    if let Some(v) = arm.test_continue {
+        out.test_continue = v;
+    }
+    if let Some(v) = arm.test_score_offset {
+        out.test_score_offset = Some(v);
+    }
+    if let Some(v) = arm.test_window {
+        out.test_window = Some(v);
+    }
+    if let Some(v) = arm.test_seed {
+        out.test_seed = Some(v);
+    }
+    if let Some(v) = &arm.test_batch_mode {
+        out.test_batch_mode = Some(v.clone());
+    }
+    if let Some(v) = arm.test_chunk_size {
+        out.test_chunk_size = Some(v);
+    }
+    if let Some(v) = arm.test_ts_window {
+        out.test_ts_window = Some(v);
+    }
+    Ok(out)
+}
+
+fn parse_ratio(s: &str) -> Result<RatioAgg> {
+    Ok(match s {
+        "max" => RatioAgg::Max,
+        "min" => RatioAgg::Min,
+        "mean" => RatioAgg::Mean,
+        "median" => RatioAgg::Median,
+        "geometric-mean" => RatioAgg::GeometricMean,
+        other => bail!("unknown aggregator {other}"),
+    })
+}
+
+fn parse_repair(s: &str) -> Result<SampleRepairArg> {
+    Ok(match s {
+        "full" => SampleRepairArg::Full,
+        "candidate" => SampleRepairArg::Candidate,
+        "frozen" => SampleRepairArg::Frozen,
+        other => bail!("unknown sample-repair {other}"),
+    })
+}
+
+fn parse_outlier_score(s: &str) -> Result<OutlierScoreArg> {
+    Ok(match s {
+        "both" => OutlierScoreArg::Both,
+        "absolute" => OutlierScoreArg::Absolute,
+        "relative" => OutlierScoreArg::Relative,
+        other => bail!("unknown outlier-score {other}"),
+    })
+}
+
+fn test_args(args: &Args) -> Args {
+    let mut out = args.clone();
+    if let Some(v) = args.test_window {
+        out.window = v;
+    }
+    if let Some(v) = args.test_seed {
+        out.seed = v;
+    }
+    if let Some(v) = &args.test_batch_mode {
+        out.batch_mode = v.clone();
+    }
+    if let Some(v) = args.test_chunk_size {
+        out.chunk_size = v;
+    }
+    if let Some(v) = args.test_ts_window {
+        out.ts_window = v;
+    }
+    out
+}
+
+fn run_experiment(args: &Args, files: &[PathBuf], report_root: &Path) -> Result<()> {
+    if args.search.is_none() {
+        bail!("--experiment requires --search");
+    }
+    let fraction = args
+        .val_fraction
+        .context("--experiment requires --val-fraction")?;
+    if !(fraction > 0.0 && fraction < 1.0) {
+        bail!("--val-fraction must lie in (0, 1)");
+    }
+    let arms = if let Some(path) = &args.experiment_spec {
+        experiment::load_spec(path)?
+    } else {
+        vec![experiment::ArmSpec {
+            name: "sdo".into(),
+            algorithm: "sdo".into(),
+            weighted_sampling: None,
+            weighted_observe: None,
+            sample_repair: None,
+            batch_mode: None,
+            chunk_size: None,
+            ratio_agg: None,
+            outlier_score: None,
+            absolute_outlier_agg: None,
+            relative_outlier_agg: None,
+            outlier_ref_prob: None,
+            label_outliers: None,
+            weight_labels_by_fit: None,
+            test_continue: None,
+            test_score_offset: None,
+            test_window: None,
+            test_seed: None,
+            test_batch_mode: None,
+            test_chunk_size: None,
+            test_ts_window: None,
+        }]
+    };
+    let exp_dir = experiment::next_experiment_dir(report_root)?;
+    fs::create_dir_all(&exp_dir)?;
+    let mut sequence: Option<Vec<HParams>> = None;
+    let mut compare = Vec::new();
+    for arm in &arms {
+        let arm_args = apply_arm(args, arm)?;
+        let dir = exp_dir.join(experiment::arm_slug(&arm.name));
+        fs::create_dir_all(&dir)?;
+        let holdout = Holdout::Validation {
+            fraction,
+            score_offset: arm_args.score_offset,
+        };
+        eprintln!("experiment arm {} validation", arm.name);
+        let ordered = run_search_into(
+            &arm_args,
+            files,
+            &dir,
+            Some(holdout),
+            sequence.as_deref(),
+        )?;
+        if sequence.is_none() {
+            sequence = Some(ordered);
+        }
+        let best_trial = best_trial_no(&dir)?;
+        let best_hp = best_hparams(&dir)?;
+        let tested = test_args(&arm_args);
+        let rel_offset = tested.test_score_offset.unwrap_or(tested.score_offset);
+        let phase = Holdout::Test {
+            fraction,
+            continue_model: tested.test_continue,
+            score_offset: rel_offset,
+        };
+        eprintln!(
+            "experiment arm {} test ({})",
+            arm.name,
+            if tested.test_continue {
+                "continue"
+            } else {
+                "fresh"
+            }
+        );
+        let mut per_seed = Vec::new();
+        for seed in kpi_seeds(tested.seed, tested.n_repeats) {
+            let mut evals = Vec::new();
+            for path in files {
+                let ev = eval_file(&tested, &best_hp, path, seed, Some(phase))?;
+                eprintln!(
+                    "  {} ARI={} ({:.2}s)",
+                    rel_display(&tested.data_dir, path),
+                    fmt_f(ev.scores.ari),
+                    ev.elapsed_s,
+                );
+                evals.push(ev);
+            }
+            per_seed.push(evals);
+        }
+        let (ari, nmi, purity, ts, roc, ap, _, _, _) = trial_spans(&per_seed);
+        let test_metric = tested.test_metric.unwrap_or(tested.metric);
+        let test_kpi = pick_metric(
+            test_metric,
+            ari.median,
+            nmi.median,
+            purity.median,
+            ts.median,
+            roc.median,
+            ap.median,
+        );
+        experiment::write_test_csv(
+            &dir,
+            tested.test_continue,
+            rel_offset,
+            best_trial,
+            test_metric.as_str(),
+            test_kpi,
+            ari.median,
+            nmi.median,
+            purity.median,
+            ts.median,
+            roc.median,
+            ap.median,
+        )?;
+        compare.push(experiment::CompareRow {
+            arm: arm.name.clone(),
+            algorithm: arm.algorithm.clone(),
+            weighted_sampling: tested.weighted_sampling,
+            weighted_observe: tested.weighted_observe,
+            sample_repair: tested.sample_repair.as_str().to_string(),
+            batch_mode: tested.batch_mode.clone(),
+            chunk_size: tested.chunk_size,
+            ratio_agg: tested.ratio_agg.as_str().to_string(),
+            test_continue: tested.test_continue,
+            test_metric: test_metric.as_str().to_string(),
+            test_kpi,
+            median_ari: ari.median,
+            median_nmi: nmi.median,
+            median_purity: purity.median,
+            median_ts: ts.median,
+            median_roc: roc.median,
+            median_ap: ap.median,
+            best_trial,
+        });
+    }
+    experiment::write_compare(&exp_dir, fraction, &compare)?;
+    eprintln!("wrote {}", exp_dir.display());
+    Ok(())
+}
+
+fn best_trial_no(dir: &Path) -> Result<usize> {
+    let text = fs::read_to_string(dir.join("search.csv")).context("search.csv")?;
+    let mut lines = text.lines();
+    let header = lines.next().context("search.csv header")?;
+    let col = header
+        .split(',')
+        .position(|name| name == "trial")
+        .context("trial column")?;
+    let first = lines.next().context("search.csv has no trials")?;
+    let trial = first
+        .split(',')
+        .nth(col)
+        .context("trial cell")?
+        .parse()
+        .context("trial number")?;
+    Ok(trial)
+}
+
+fn best_hparams(dir: &Path) -> Result<HParams> {
+    let text = fs::read_to_string(dir.join("search.csv")).context("search.csv")?;
+    let mut lines = text.lines();
+    let header: Vec<&str> = lines.next().context("header")?.split(',').collect();
+    let first: Vec<&str> = lines.next().context("row")?.split(',').collect();
+    let cell = |name: &str| -> Result<f64> {
+        let idx = header
+            .iter()
+            .position(|h| *h == name)
+            .with_context(|| format!("column {name}"))?;
+        first
+            .get(idx)
+            .context("cell")?
+            .parse()
+            .with_context(|| format!("parse {name}"))
+    };
+    let cell_usize = |name: &str| -> Result<usize> { Ok(cell(name)?.round() as usize) };
+    Ok(HParams {
+        k: cell_usize("k")?,
+        x: cell_usize("x")?,
+        t: cell("t")?,
+        chi: cell("chi")?,
+        zeta: cell("zeta")?,
+        rho: cell("rho")?,
+        target_sampling_rate: cell("target_sampling_rate")?,
+        neutral_ratio: cell("neutral_ratio")?,
+        max_weight: cell("max_weight")?,
+        outlier_ref_ratio: cell("outlier_ref_ratio")?,
+        chi_buffer: cell("chi_buffer")?,
+        e: cell_usize("e")?,
+    })
 }
 
 fn main() -> Result<()> {
@@ -1343,6 +1845,10 @@ fn main() -> Result<()> {
     let no_viz = resolve_no_viz(&args, files.len())?;
     let report_root = report_root(&args, &files);
     fs::create_dir_all(&report_root).with_context(|| format!("mkdir {}", report_root.display()))?;
+
+    if args.experiment {
+        return run_experiment(&args, &files, &report_root);
+    }
 
     if args.search.is_some() {
         return run_search(&args, &files, &report_root);
@@ -1459,7 +1965,7 @@ fn main() -> Result<()> {
                 rel_display(&args.data_dir, path)
             );
             if no_viz && rep == 0 {
-                let fe = eval_file_with_preds(&args, &hp, path, seed, false)?;
+                let fe = eval_file_with_preds(&args, &hp, path, seed, false, None)?;
                 eprintln!(
                     "  ARI={} NMI={} purity={} TS={} ({:.2}s)",
                     fmt_f(fe.eval.scores.ari),
@@ -1471,7 +1977,7 @@ fn main() -> Result<()> {
                 evals.push(fe.eval.clone());
                 first_preds.push(fe);
             } else {
-                let ev = eval_file(&args, &hp, path, seed)?;
+                let ev = eval_file(&args, &hp, path, seed, None)?;
                 eprintln!(
                     "  ARI={} NMI={} purity={} TS={} ({:.2}s)",
                     fmt_f(ev.scores.ari),

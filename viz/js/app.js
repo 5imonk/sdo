@@ -1,12 +1,14 @@
 import { mount as run, unmount as unmountRun } from "./views/run.js";
 import { mount as results, unmount as unmountResults } from "./views/results.js";
 import { mount as viz, unmount as unmountViz } from "./views/viz.js";
+import { mount as experiments, unmount as unmountExperiments } from "./views/experiments.js";
 
 const ROUTES = {
   "": run,
   run: run,
   results: results,
   viz: viz,
+  experiments: experiments,
 };
 
 const root = document.getElementById("view");
@@ -16,6 +18,7 @@ async function render() {
   unmountRun();
   unmountResults();
   unmountViz();
+  unmountExperiments();
   const hash = (location.hash || "#run").replace(/^#/, "");
   const mount = ROUTES[hash] || run;
   root.innerHTML = "";

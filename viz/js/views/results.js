@@ -63,7 +63,7 @@ export async function mount(root) {
 
   root.appendChild(
     el("div", { className: "view-header" }, [
-      el("h2", { text: "Berichte" }),
+      el("h2", { text: "Läufe" }),
       el("div", { className: "meta", text: "Volläufe unter trials/; Suche unter search.csv" }),
     ])
   );

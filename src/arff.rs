@@ -82,13 +82,19 @@ pub fn load_arff(path: &Path) -> Result<ArffTable> {
 
 /// Per-column min and max of an unscaled table.
 pub fn feature_span(table: &ArffTable) -> (Vec<f64>, Vec<f64>) {
+    feature_span_prefix(table, table.n_rows)
+}
+
+/// Min/max of the first `n_rows` rows. Used so a later test slice does not leak into the scale.
+pub fn feature_span_prefix(table: &ArffTable, n_rows: usize) -> (Vec<f64>, Vec<f64>) {
     let d = table.n_features;
     let mut min = vec![f64::INFINITY; d];
     let mut max = vec![f64::NEG_INFINITY; d];
     if d == 0 {
         return (min, max);
     }
-    for row in table.features.chunks_exact(d) {
+    let n = n_rows.min(table.n_rows);
+    for row in table.features[..n * d].chunks_exact(d) {
         for (j, &v) in row.iter().enumerate() {
             min[j] = min[j].min(v);
             max[j] = max[j].max(v);
