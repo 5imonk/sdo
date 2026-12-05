@@ -257,6 +257,7 @@ export async function mount(root) {
   const metric = radioValue("metric", metricOptions, state.params.metric, (value) => {
     state.params.metric = value;
     if (valMetric) valMetric.value = value;
+    syncTsPanel();
     syncSearch();
     refreshPreview();
     persist(true);
@@ -276,6 +277,26 @@ export async function mount(root) {
   bindHelp(searchMode.wrap, "search");
   bindHelp(metric.wrap, "metric");
   const metricWrap = el("div", { className: "control" }, [paramLabel("metric", "metric"), metric.wrap]);
+  const computeTs = radioValue(
+    "compute-ts",
+    [
+      ["on", "an"],
+      ["off", "aus"],
+    ],
+    state.params.compute_ts !== false ? "on" : "off",
+    (value) => {
+      state.params.compute_ts = value === "on";
+      if (valComputeTs) valComputeTs.value = value;
+      syncTsPanel();
+      refreshPreview();
+      persist(true);
+    }
+  );
+  bindHelp(computeTs.wrap, "compute-ts");
+  const computeTsWrap = el("div", { className: "control" }, [
+    paramLabel("compute-ts", "compute-ts"),
+    computeTs.wrap,
+  ]);
   const tpeStartup = el("input", { type: "text", id: "f-tpe-startup", value: state.params.tpe_startup });
   const tpeGamma = el("input", { type: "text", id: "f-tpe-gamma", value: state.params.tpe_gamma });
   const tpeRandom = el("input", { type: "text", id: "f-tpe-random", value: state.params.tpe_random });
@@ -638,14 +659,56 @@ export async function mount(root) {
   const valMetric = radioValue("val-metric", metricOptions, state.params.metric || "ari", (value) => {
     state.params.metric = value;
     metric.value = value;
+    syncTsPanel();
+    syncSearch();
     refreshPreview();
     persist(true);
   });
   const testMetric = radioValue("test-metric", metricOptions, state.params.test_metric || "ari", (value) => {
     state.params.test_metric = value;
+    syncTsPanel();
     refreshPreview();
     persist(true);
   });
+  const valComputeTs = radioValue(
+    "val-compute-ts",
+    [
+      ["on", "an"],
+      ["off", "aus"],
+    ],
+    state.params.compute_ts !== false ? "on" : "off",
+    (value) => {
+      state.params.compute_ts = value === "on";
+      computeTs.value = value;
+      syncTsPanel();
+      refreshPreview();
+      persist(true);
+    }
+  );
+  const testComputeTs = radioValue(
+    "test-compute-ts",
+    [
+      ["on", "an"],
+      ["off", "aus"],
+    ],
+    state.params.test_compute_ts !== false ? "on" : "off",
+    (value) => {
+      state.params.test_compute_ts = value === "on";
+      syncTsPanel();
+      refreshPreview();
+      persist(true);
+    }
+  );
+  bindHelp(valComputeTs.wrap, "compute-ts");
+  bindHelp(testComputeTs.wrap, "test-compute-ts");
+  const valComputeTsWrap = el("div", { className: "control" }, [
+    paramLabel("compute-ts", "compute-ts"),
+    valComputeTs.wrap,
+  ]);
+  const testComputeTsWrap = el("div", { className: "control" }, [
+    paramLabel("test-compute-ts", "test-compute-ts"),
+    testComputeTs.wrap,
+  ]);
   const repeatAgg = radioValue(
     "repeat-agg",
     REPEAT_AGGS,
@@ -768,6 +831,7 @@ export async function mount(root) {
     trialControls.n_repeats,
     trialControls.score_offset,
     metricWrap,
+    computeTsWrap,
     repeatAggWrap,
     repeatParamWrap,
     repeatHint,
@@ -778,7 +842,40 @@ export async function mount(root) {
       el("div", { className: "control" }, [paramLabel("reverse-warmup", "reverse-warmup"), warmup.wrap]),
     ])
   );
-  root.append(trialPanel, experimentPanel, searchBar, sdoPanel, streamPanel, outlierPanel, clusterPanel);
+  const tsInputs = {};
+  for (const [key, flag] of [
+    ["ts_window", "ts-window"],
+    ["ts_neighbors", "ts-neighbors"],
+    ["ts_sigma", "ts-sigma"],
+  ]) {
+    const input = el("input", { type: "text", value: state.params[key] ?? "", id: `f-${key}` });
+    input.addEventListener("input", () => {
+      state.params[key] = input.value.trim();
+      refreshPreview();
+      persist(true);
+    });
+    tsInputs[key] = input;
+    tsInputs[`${key}_wrap`] = el("div", { className: "control", "data-field": key }, [
+      paramLabel(flag, flag, { for: `f-${key}` }),
+      input,
+    ]);
+  }
+  const tsPanel = el("details", { className: "panel stack", open: "" }, [
+    el("summary", { text: "Temporal Silhouette" }),
+    tsInputs.ts_window_wrap,
+    tsInputs.ts_neighbors_wrap,
+    tsInputs.ts_sigma_wrap,
+  ]);
+  root.append(
+    trialPanel,
+    experimentPanel,
+    searchBar,
+    sdoPanel,
+    streamPanel,
+    outlierPanel,
+    clusterPanel,
+    tsPanel
+  );
 
   const forkWidgets = [];
   const forkSvg =
@@ -891,11 +988,60 @@ export async function mount(root) {
   function placeEvalRows(experiment) {
     trialControls.score_offset.hidden = experiment;
     metricWrap.hidden = experiment;
+    computeTsWrap.hidden = experiment;
     if (experiment) {
-      valFields.replaceChildren(valOffsetWrap, valMetricWrap, repeatAggWrap, repeatParamWrap);
-      testFields.replaceChildren(testOffsetWrap, testMetricWrap, testRepeatAggWrap, testRepeatParamWrap);
+      valFields.replaceChildren(
+        valOffsetWrap,
+        valMetricWrap,
+        valComputeTsWrap,
+        repeatAggWrap,
+        repeatParamWrap
+      );
+      testFields.replaceChildren(
+        testOffsetWrap,
+        testMetricWrap,
+        testComputeTsWrap,
+        testRepeatAggWrap,
+        testRepeatParamWrap
+      );
     } else {
-      trialControls.n_repeats.after(trialControls.score_offset, metricWrap, repeatAggWrap, repeatParamWrap);
+      trialControls.n_repeats.after(
+        trialControls.score_offset,
+        metricWrap,
+        computeTsWrap,
+        repeatAggWrap,
+        repeatParamWrap
+      );
+    }
+    syncTsPanel();
+  }
+
+  function ensureComputeTs(on) {
+    state.params.compute_ts = on;
+    computeTs.value = on ? "on" : "off";
+    valComputeTs.value = on ? "on" : "off";
+  }
+
+  function syncTsPanel() {
+    const metricIsTs = state.params.metric === "ts";
+    const testIsTs = state.params.test_metric === "ts";
+    if (metricIsTs && state.params.compute_ts === false) ensureComputeTs(true);
+    if (testIsTs && state.params.test_compute_ts === false) {
+      state.params.test_compute_ts = true;
+      testComputeTs.value = "on";
+    }
+    const computeOn = state.params.compute_ts !== false;
+    const testComputeOn = state.params.test_compute_ts !== false;
+    metric.setOptionDisabled("ts", !computeOn);
+    valMetric.setOptionDisabled("ts", !computeOn);
+    testMetric.setOptionDisabled("ts", !testComputeOn);
+    computeTs.setOptionDisabled("off", metricIsTs);
+    valComputeTs.setOptionDisabled("off", metricIsTs);
+    testComputeTs.setOptionDisabled("off", testIsTs);
+    const needed = computeOn || (state.params.experiment && testComputeOn);
+    tsPanel.classList.toggle("is-disabled", !needed);
+    for (const key of ["ts_window", "ts_neighbors", "ts_sigma"]) {
+      tsInputs[key].disabled = !needed;
     }
   }
 
@@ -944,6 +1090,7 @@ export async function mount(root) {
     if (kind === "experiment" && !prevExperiment) {
       state.params.metric = "ts";
       state.params.test_metric = state.params.test_metric || "ari";
+      ensureComputeTs(true);
       if (!String(state.params.test_score_offset || "").trim()) {
         state.params.test_score_offset = state.params.score_offset;
         testOffset.value = state.params.score_offset;
@@ -951,6 +1098,7 @@ export async function mount(root) {
       metric.value = "ts";
       valMetric.value = "ts";
       testMetric.value = state.params.test_metric;
+      syncTsPanel();
     }
     syncForks();
     state.params.n_trials = nTrials.value.trim();
@@ -1064,6 +1212,9 @@ export async function mount(root) {
     testContinue.value = next.test_continue ? "on" : "off";
     valMetric.value = next.metric || "ts";
     testMetric.value = next.test_metric || "ari";
+    computeTs.value = next.compute_ts !== false ? "on" : "off";
+    valComputeTs.value = next.compute_ts !== false ? "on" : "off";
+    testComputeTs.value = next.test_compute_ts !== false ? "on" : "off";
     repeatAgg.value = next.repeat_agg || "penalized-median";
     repeatParam.value = next.repeat_agg_param || "";
     repeatParam.placeholder = REPEAT_AGG_DEFAULTS[repeatAgg.value] || "0";
@@ -1091,6 +1242,9 @@ export async function mount(root) {
       widget.log.checked = spec.log;
     }
     for (const [key] of TRIAL_FIELDS) inputs[key].value = next[key];
+    for (const key of ["ts_window", "ts_neighbors", "ts_sigma"]) {
+      tsInputs[key].value = next[key] ?? "";
+    }
     inputs.chunk_size.value = next.chunk_size;
     batchMode.value = next.batch_mode;
     samplingMode.value = samplingChoice(next);
@@ -1105,6 +1259,7 @@ export async function mount(root) {
     labelOutliers.value = next.label_outliers ? "on" : "off";
     fitWeight.value = next.weight_labels_by_fit ? "on" : "off";
     syncSearch();
+    syncTsPanel();
     refreshPreview();
   }
 
@@ -1337,6 +1492,12 @@ function radioValue(name, options, current, onChange) {
     setDisabled(disabled) {
       for (const input of inputs) input.disabled = disabled;
     },
+    setOptionDisabled(value, disabled) {
+      const input = inputs.find((item) => item.value === value);
+      if (!input) return;
+      input.disabled = disabled;
+      input.closest("label")?.classList.toggle("is-disabled", disabled);
+    },
   };
   for (const [value, label] of options) {
     const input = el("input", { type: "radio", name, value });
@@ -1473,6 +1634,9 @@ const TEXT_KEYS = [
   "test_score_offset",
   "repeat_agg_param",
   "test_repeat_agg_param",
+  "ts_window",
+  "ts_neighbors",
+  "ts_sigma",
 ];
 
 const BOOL_KEYS = [
@@ -1484,6 +1648,8 @@ const BOOL_KEYS = [
   "no_viz",
   "experiment",
   "test_continue",
+  "compute_ts",
+  "test_compute_ts",
 ];
 
 async function loadFormStore() {

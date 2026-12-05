@@ -306,6 +306,9 @@ struct Args {
     /// Weight of the inter-arrival penalty in the Temporal Silhouette.
     #[arg(long, default_value_t = 1.0)]
     ts_sigma: f64,
+    /// Compute the Temporal Silhouette after each run. Off skips the expensive metric.
+    #[arg(long, default_value_t = true, action = ArgAction::Set)]
+    compute_ts: bool,
     /// Write per-point predictions.csv (large). Ignored with `--search`.
     #[arg(long, default_value_t = false)]
     write_predictions: bool,
@@ -393,6 +396,9 @@ struct Args {
     test_chunk_size: Option<usize>,
     #[arg(long)]
     test_ts_window: Option<usize>,
+    /// Temporal Silhouette on the test step. Omitted values reuse `--compute-ts`.
+    #[arg(long, action = ArgAction::Set)]
+    test_compute_ts: Option<bool>,
     /// JSON list of arms. Each arm overrides fixed setup flags; the search sequence stays shared.
     #[arg(long)]
     experiment_spec: Option<PathBuf>,
@@ -791,19 +797,23 @@ fn eval_file_with_preds(
     let n_noise_true = table.labels.iter().filter(|&&l| l == -1).count();
     let mut sc = scores_after(&table.labels, &y_pred, score_offset);
     let start = score_offset.min(n_rows);
-    let ts_times: Vec<f64> = (1..=n_rows - start).map(|i| i as f64).collect();
-    sc.ts = temporal_silhouette(
-        &table.features[start * n_features..],
-        n_features,
-        &ts_times,
-        &y_pred[start..],
-        UNASSIGNED_LABEL,
-        TsParams {
-            window: args.ts_window,
-            neighbors: args.ts_neighbors,
-            sigma: args.ts_sigma,
-        },
-    );
+    if args.compute_ts {
+        let ts_times: Vec<f64> = (1..=n_rows - start).map(|i| i as f64).collect();
+        sc.ts = temporal_silhouette(
+            &table.features[start * n_features..],
+            n_features,
+            &ts_times,
+            &y_pred[start..],
+            UNASSIGNED_LABEL,
+            TsParams {
+                window: args.ts_window,
+                neighbors: args.ts_neighbors,
+                sigma: args.ts_sigma,
+            },
+        );
+    } else {
+        sc.ts = f64::NAN;
+    }
     let outliers = outlier_detection_after(&table.labels, &relative_scores, score_offset);
     let win = if args.window > 0 {
         window_scores(&table.labels, &y_pred, args.window)
@@ -1493,6 +1503,10 @@ fn run_search_into(
             weight_labels_by_fit: args.weight_labels_by_fit,
             outlier_ref_prob: args.outlier_ref_prob,
             reverse_warmup: args.reverse_warmup,
+            compute_ts: args.compute_ts,
+            ts_window: args.ts_window,
+            ts_neighbors: args.ts_neighbors,
+            ts_sigma: args.ts_sigma,
             data_dir: args.data_dir.display().to_string(),
             out_dir: args.out_dir.display().to_string(),
             file: args
@@ -1670,6 +1684,12 @@ fn apply_arm(args: &Args, arm: &experiment::ArmSpec) -> Result<Args> {
     if let Some(v) = arm.test_ts_window {
         out.test_ts_window = Some(v);
     }
+    if let Some(v) = arm.test_compute_ts {
+        out.test_compute_ts = Some(v);
+    }
+    if let Some(v) = arm.compute_ts {
+        out.compute_ts = v;
+    }
     Ok(out)
 }
 
@@ -1729,6 +1749,9 @@ fn test_args(args: &Args) -> Args {
     if let Some(v) = args.test_ts_window {
         out.ts_window = v;
     }
+    if let Some(v) = args.test_compute_ts {
+        out.compute_ts = v;
+    }
     out
 }
 
@@ -1771,6 +1794,8 @@ fn run_experiment(args: &Args, files: &[PathBuf], report_root: &Path) -> Result<
             test_batch_mode: None,
             test_chunk_size: None,
             test_ts_window: None,
+            compute_ts: None,
+            test_compute_ts: None,
         }]
     };
     let exp_dir = experiment::next_experiment_dir(report_root)?;
@@ -1937,6 +1962,14 @@ fn main() -> Result<()> {
     let args = Args::parse();
     if args.n_repeats == 0 {
         bail!("--n-repeats must be > 0");
+    }
+    if args.metric == RankMetric::Ts && !args.compute_ts {
+        bail!("--metric ts requires --compute-ts true");
+    }
+    let test_metric = args.test_metric.unwrap_or(args.metric);
+    let test_compute_ts = args.test_compute_ts.unwrap_or(args.compute_ts);
+    if test_metric == RankMetric::Ts && !test_compute_ts {
+        bail!("--test-metric ts requires Temporal Silhouette on the test step (--test-compute-ts true or --compute-ts true)");
     }
     let (repeat_agg, repeat_param) = validation_repeat(&args);
     check_repeat("repeat-agg-param", repeat_agg, repeat_param)?;

@@ -35,6 +35,10 @@ export const DEFAULTS = {
   weight_labels_by_fit: true,
   initial_points: "",
   reverse_warmup: false,
+  compute_ts: true,
+  ts_window: "100",
+  ts_neighbors: "1000",
+  ts_sigma: "1",
   no_viz: false,
   viz: false,
   overwrite: false,
@@ -57,6 +61,7 @@ export const DEFAULTS = {
   test_continue: false,
   test_score_offset: "",
   test_metric: "ari",
+  test_compute_ts: true,
   arm_flags: {},
 };
 
@@ -181,8 +186,10 @@ export const HELP = {
   "n-repeats": "Wie oft dieselben Parameter laufen. Die Kennzahl des Trials ist der Median.",
   window: "Letzte so viele bewertete Punkte für die zusätzlichen ARI, NMI und Purity und für den Schwanz im Scatter. 0 schaltet das Fenster aus.",
   "score-offset": "So viele Punkte am Anfang zählen nicht in ARI, NMI, Purity und TS. Das Modell sieht sie.",
+  "compute-ts": "Berechnet den Temporal Silhouette nach jedem Lauf. Aus spart oft viel Zeit; TS bleibt dann leer. Mit Metrik ts muss das an sein.",
+  "test-compute-ts": "Temporal Silhouette im Testschritt. Leer bzw. aus wie bei Validation. Mit test-metric ts muss das an sein.",
   "ts-window": "Fenster des gleitenden zeitlichen Schwerpunkts für den Temporal Silhouette. Default 100.",
-  "ts-neighbors": "Zeitlich nächste Punkte anderer Cluster für den Temporal Silhouette. Default 1000.",
+  "ts-neighbors": "Zeitlich nächste Punkte anderer Cluster für den Temporal Silhouette. Default 1000. Größere Werte werden schnell teuer.",
   "ts-sigma": "Gewicht der Ankunftsstrafe im Temporal Silhouette. Default 1.",
   "chunk-size": "Punkte je Schritt bei batch-mode parallel. Die erste Abfrage eines Chunks sieht den Modellstand am Chunk-Anfang.",
   "n-trials": "Anzahl abgeschlossener Suchläufe.",
@@ -370,6 +377,7 @@ export function flagArgs(params) {
     if (String(params.test_repeat_agg_param || "").trim()) {
       args.push("--test-repeat-agg-param", String(params.test_repeat_agg_param).trim());
     }
+    args.push("--test-compute-ts", params.test_compute_ts !== false ? "true" : "false");
     const arms = expandArms(params);
     const custom = arms.length > 1 || arms.some((arm) => Object.keys(arm).length > 2);
     if (custom) args.push("--experiment-spec", "out/.experiment-spec.json");
@@ -429,6 +437,15 @@ export function flagArgs(params) {
   );
   if (String(params.repeat_agg_param || "").trim()) {
     args.push("--repeat-agg-param", String(params.repeat_agg_param).trim());
+  }
+  const computeTs = params.compute_ts !== false;
+  args.push("--compute-ts", computeTs ? "true" : "false");
+  if (computeTs || (params.experiment && params.test_compute_ts !== false)) {
+    if (String(params.ts_window || "").trim()) args.push("--ts-window", String(params.ts_window).trim());
+    if (String(params.ts_neighbors || "").trim()) {
+      args.push("--ts-neighbors", String(params.ts_neighbors).trim());
+    }
+    if (String(params.ts_sigma || "").trim()) args.push("--ts-sigma", String(params.ts_sigma).trim());
   }
   args.push("--weighted-sampling", params.weighted_sampling ? "true" : "false");
   args.push("--weighted-observe", params.weighted_observe ? "true" : "false");

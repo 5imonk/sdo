@@ -1,3 +1,4 @@
+use rayon::prelude::*;
 use std::collections::HashMap;
 
 /// Clustering scores against ground truth. `n_eval` is the number of points used
@@ -275,6 +276,11 @@ pub fn temporal_silhouette(
             .then(a.cmp(&b))
     });
 
+    let mut pos_of = vec![0usize; n];
+    for (pos, &idx) in order.iter().enumerate() {
+        pos_of[idx] = pos;
+    }
+
     let mut cluster_ids: Vec<i64> = Vec::new();
     let mut clusters: Vec<Vec<usize>> = Vec::new();
     for &idx in &order {
@@ -291,7 +297,16 @@ pub fn temporal_silhouette(
     let mut total = 0.0;
     for members in &clusters {
         let card = members.len() as f64;
-        let ts_a = cluster_ts(features, n_features, times, labels, members, &order, params);
+        let ts_a = cluster_ts(
+            features,
+            n_features,
+            times,
+            labels,
+            members,
+            &order,
+            &pos_of,
+            params,
+        );
         weighted += sgn(ts_a) * ts_a * ts_a * card;
         total += card;
     }
@@ -309,6 +324,7 @@ fn cluster_ts(
     labels: &[i64],
     members: &[usize],
     order: &[usize],
+    pos_of: &[usize],
     params: TsParams,
 ) -> f64 {
     if members.len() < 2 {
@@ -318,31 +334,33 @@ fn cluster_ts(
     let gamma = inter_arrival_penalty(times, members);
     let delta = centroid_jump_penalty(n_features, &centroids);
     let factor = (1.0 - delta) / (1.0 + params.sigma * gamma);
-    let mut sum = 0.0;
-    for (local, &idx) in members.iter().enumerate() {
-        let alpha = dist(features, n_features, idx, &centroids[local * n_features..]);
-        let ratio = match nearest_other_mean(
-            features,
-            n_features,
-            times,
-            labels,
-            idx,
-            labels[idx],
-            order,
-            params.neighbors.max(1),
-        ) {
-            Some(beta) => {
-                let denom = alpha.max(beta);
-                if denom > 0.0 {
-                    (beta - alpha) / denom
-                } else {
-                    0.0
+    let neighbors = params.neighbors.max(1);
+    let parts: Vec<f64> = members
+        .par_iter()
+        .enumerate()
+        .map(|(local, &idx)| {
+            let alpha = dist(features, n_features, idx, &centroids[local * n_features..]);
+            let ratio = match nearest_other_mean(
+                features,
+                n_features,
+                times,
+                labels,
+                idx,
+                labels[idx],
+                order,
+                pos_of[idx],
+                neighbors,
+            ) {
+                Some(beta) => {
+                    let denom = alpha.max(beta);
+                    if denom > 0.0 { (beta - alpha) / denom } else { 0.0 }
                 }
-            }
-            None => 0.0,
-        };
-        sum += (1.0 + ratio) * factor - 1.0;
-    }
+                None => 0.0,
+            };
+            (1.0 + ratio) * factor - 1.0
+        })
+        .collect();
+    let sum: f64 = parts.iter().sum();
     sum / members.len() as f64
 }
 
@@ -444,9 +462,9 @@ fn nearest_other_mean(
     idx: usize,
     own: i64,
     order: &[usize],
+    pos: usize,
     neighbors: usize,
 ) -> Option<f64> {
-    let pos = order.iter().position(|&i| i == idx)?;
     let mut left = pos;
     let mut right = pos + 1;
     let mut picked = Vec::with_capacity(neighbors);

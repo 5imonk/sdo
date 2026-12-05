@@ -156,6 +156,11 @@ pub struct SearchMeta {
     /// Relative score at `outlier_ref_ratio`. Not searched.
     pub outlier_ref_prob: f64,
     pub reverse_warmup: bool,
+    /// `--compute-ts`. When false, Temporal Silhouette is skipped.
+    pub compute_ts: bool,
+    pub ts_window: usize,
+    pub ts_neighbors: usize,
+    pub ts_sigma: f64,
     /// Display path for `--data-dir` in generated run commands.
     pub data_dir: String,
     /// Display path for `--out-dir` in generated run commands.
@@ -625,6 +630,19 @@ fn trial_run_command(meta: &SearchMeta, hp: &HParams) -> String {
     }
     if meta.reverse_warmup {
         cmd.push_str(" --reverse-warmup");
+    }
+    if !meta.compute_ts {
+        cmd.push_str(" --compute-ts false");
+    } else {
+        if meta.ts_window != 100 {
+            cmd.push_str(&format!(" --ts-window {}", meta.ts_window));
+        }
+        if meta.ts_neighbors != 1000 {
+            cmd.push_str(&format!(" --ts-neighbors {}", meta.ts_neighbors));
+        }
+        if meta.ts_sigma != 1.0 {
+            cmd.push_str(&format!(" --ts-sigma {}", meta.ts_sigma));
+        }
     }
     cmd.push_str(&format!(
         " --k {} --x {} --t {} --chi {} --zeta {} --rho {} --target-sampling-rate {} --neutral-ratio {} --max-weight {} --outlier-ref-ratio {} --chi-buffer {}",

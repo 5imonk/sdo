@@ -449,6 +449,16 @@ button:disabled {
   cursor: not-allowed;
 }
 
+label.radio.is-disabled {
+  opacity: 0.45;
+  pointer-events: none;
+}
+
+details.panel.is-disabled > :not(summary) {
+  opacity: 0.45;
+  pointer-events: none;
+}
+
 .check-grid {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(240px, 1fr));

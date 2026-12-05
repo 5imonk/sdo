@@ -33,6 +33,8 @@ pub struct ArmSpec {
     pub test_batch_mode: Option<String>,
     pub test_chunk_size: Option<usize>,
     pub test_ts_window: Option<usize>,
+    pub compute_ts: Option<bool>,
+    pub test_compute_ts: Option<bool>,
 }
 
 fn sdo_name() -> String {

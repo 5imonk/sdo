@@ -41,6 +41,8 @@ INT_FIELDS = {
     "search_seed": (0, 2**63 - 1),
     "tpe_startup": (0, 10_000),
     "de_population": (1, 10_000),
+    "ts_window": (1, 10_000_000),
+    "ts_neighbors": (1, 10_000_000),
 }
 SPEC_FIELDS = (
     ("k", "k", True, True),
@@ -62,6 +64,8 @@ BOOL_FIELDS = (
     "reverse_warmup",
     "label_outliers",
     "weight_labels_by_fit",
+    "compute_ts",
+    "test_compute_ts",
     "no_viz",
     "viz",
     "overwrite",
@@ -943,7 +947,9 @@ def validate_params(body: dict) -> dict:
     for name, bounds in INT_FIELDS.items():
         if name in ("n_trials", "search_seed", "n_repeats", "tpe_startup", "de_population"):
             continue
-        params[name] = parse_number(body.get(name), name, integer=True, bounds=bounds)
+        default = {"ts_window": "100", "ts_neighbors": "1000"}.get(name)
+        raw = body.get(name, default) if default is not None else body.get(name)
+        params[name] = parse_number(raw, name, integer=True, bounds=bounds)
     batch = body.get("batch_mode")
     if batch not in ("parallel", "incremental"):
         raise ValueError("batch-mode muss parallel oder incremental sein")
@@ -995,11 +1001,28 @@ def validate_params(body: dict) -> dict:
         params["viz_seed"] = None
     params["out_dir"] = clean_out_dir(body.get("out_dir"))
     for name in BOOL_FIELDS:
-        default = name in ("label_outliers", "weight_labels_by_fit")
+        default = name in (
+            "label_outliers",
+            "weight_labels_by_fit",
+            "compute_ts",
+            "test_compute_ts",
+        )
         value = body.get(name, default)
         if not isinstance(value, bool):
             raise ValueError(f"{name} muss true oder false sein")
         params[name] = value
+    ts_sigma = parse_number(str(body.get("ts_sigma", "1")), "ts-sigma")
+    if float(ts_sigma) < 0.0:
+        raise ValueError("ts-sigma muss ≥ 0 sein")
+    params["ts_sigma"] = ts_sigma
+    if params["metric"] == "ts" and not params["compute_ts"]:
+        raise ValueError("metric ts braucht compute-ts")
+    if (
+        params.get("experiment")
+        and params.get("test_metric") == "ts"
+        and not params["test_compute_ts"]
+    ):
+        raise ValueError("test-metric ts braucht test-compute-ts")
     if params["overwrite"] and params["archive"]:
         raise ValueError("overwrite und archive gehen nicht zusammen")
     if params["viz"] and params["no_viz"]:
@@ -1132,6 +1155,9 @@ def flag_args(params: dict) -> list[str]:
         args.extend(["--test-repeat-agg", params.get("test_repeat_agg") or "penalized-median"])
         if params.get("test_repeat_agg_param") is not None:
             args.extend(["--test-repeat-agg-param", str(params["test_repeat_agg_param"])])
+        args.extend(
+            ["--test-compute-ts", "true" if params.get("test_compute_ts", True) else "false"]
+        )
         arms = params.get("arms") or []
         custom = len(arms) > 1 or any(len(arm) > 2 for arm in arms)
         if custom:
@@ -1190,6 +1216,12 @@ def flag_args(params: dict) -> list[str]:
     )
     if params.get("repeat_agg_param") is not None:
         args.extend(["--repeat-agg-param", str(params["repeat_agg_param"])])
+    compute_ts = params.get("compute_ts", True)
+    args.extend(["--compute-ts", "true" if compute_ts else "false"])
+    if compute_ts or (params.get("experiment") and params.get("test_compute_ts", True)):
+        args.extend(["--ts-window", str(params.get("ts_window", "100"))])
+        args.extend(["--ts-neighbors", str(params.get("ts_neighbors", "1000"))])
+        args.extend(["--ts-sigma", str(params.get("ts_sigma", "1"))])
     if params.get("ratio_agg", "geometric-mean") != "geometric-mean":
         args.extend(["--ratio-agg", params["ratio_agg"]])
     args.extend(["--outlier-score", params.get("outlier_score", "both")])

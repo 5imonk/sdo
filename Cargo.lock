@@ -504,6 +504,7 @@ dependencies = [
  "plotters",
  "rand",
  "rand_chacha",
+ "rayon",
  "sdostream",
  "sdostream-clust",
  "serde",

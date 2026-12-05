@@ -146,7 +146,7 @@ Computed on points with **true class ≠ −1**:
 | `ari` | Adjusted Rand Index (sklearn-style) |
 | `nmi` | Normalized mutual information (arithmetic mean of entropies) |
 | `purity` | Majority-class fraction per predicted cluster |
-| `ts` | Temporal Silhouette of the predicted labels (internal; unassigned points dropped). Window `--ts-window` (100), neighbors `--ts-neighbors` (1000), arrival weight `--ts-sigma` (1) |
+| `ts` | Temporal Silhouette of the predicted labels (internal; unassigned points dropped). Window `--ts-window` (100), neighbors `--ts-neighbors` (1000), arrival weight `--ts-sigma` (1). Skip with `--compute-ts false` (then `--metric ts` is invalid); experiments can override the test step with `--test-compute-ts` |
 | `n_eval` | Points used after dropping true noise |
 | `n_pred_clusters` / `n_true_clusters` | Unique labels on those points |
 | `n_unassigned` | Predicted `UNASSIGNED_LABEL` (−1) from the model |
