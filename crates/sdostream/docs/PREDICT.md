@@ -36,12 +36,26 @@ PREDICT(nearest, flags, t_end):
         # Actives aus nearest, wenn ≥ need; sonst seeded knn_active(need)
 ```
 
-`OutlierScores` hat `absolute` und `relative`. Der Ausgabemodus `outlier_score_mode` (`Both` default, `Absolute`, `Relative`) blendet die nicht verlangte Komponente aus. Beide werden berechnet, wenn der Modus sie verlangt.
+`OutlierScores` hat `absolute` und `relative`. Der Ausgabemodus blendet die nicht verlangte Komponente aus. Beide werden berechnet, wenn der Modus sie verlangt.
+
+```text
+absolut = AGG(Abstände der aktiven Nachbarn)          # Median = Distanz des m-ten, m = ⌈x/2⌉
+relativ = tanh(γ · AGG(d / cutoff_x_active))          # in (0, 1); nahe 1 = hohe Outlier-Wahrscheinlichkeit
+γ       = artanh(outlier_ref_prob) / outlier_ref_ratio
+```
+
+Cutoff des relativen Scores ist die Distanz zum `x`-ten **aktiven** Nachbarn. Das ist nicht die Sampling-IPW-Kurve. `outlier_ref_prob` und `outlier_ref_ratio` legen nur `γ` fest: Paare mit gleichem `artanh(p) / ratio` sind dieselbe Kurve. In einer Suche `outlier_ref_prob` fest lassen und nur `outlier_ref_ratio` variieren.
+
+| Parameter | Default | Rolle |
+| --- | --- | --- |
+| `outlier_score_mode` | `Both` | `Both`, `Absolute` oder `Relative` |
+| `absolute_outlier_agg` | Median | Aggregation der Abstände |
+| `relative_outlier_agg` | GeometricMean | Aggregation der Ratios `d / cutoff` |
+| `outlier_ref_prob` | `0.5` | Relativer Score beim Vielfachen `outlier_ref_ratio` des Active-`x`-Cutoffs |
+| `outlier_ref_ratio` | `5.0` | Vielfaches des Active-`x`-Cutoffs, an dem der Score `outlier_ref_prob` ist |
 
 | | |
 | --- | --- |
-| absolut | Aggregation der Abstände aktiver Nachbarn. Median = Distanz des `m`-ten, `m = ⌈x/2⌉`. Eigener Aggregator `absolute_outlier_agg` (Default Median) |
-| relativ | Wahrscheinlichkeit `score = tanh(γ · agg(d / cutoff_x_active))` in `(0, 1)`, nahe 1 = hohe Outlier-Wahrscheinlichkeit. Cutoff = Distanz zum `x`-ten **aktiven** Nachbarn. `γ = artanh(outlier_ref_prob) / outlier_ref_ratio`. Defaults `outlier_ref_prob = 0.5`, `outlier_ref_ratio = 5` (Score 0,5 beim Fünffachen des Cutoffs). Aggregator `relative_outlier_agg` (Default GeometricMean). Nicht die Sampling-IPW-Felder. `outlier_ref_prob` und `outlier_ref_ratio` legen gemeinsam nur `γ` fest: Paare mit gleichem `artanh(p) / ratio` sind dieselbe Kurve. In einer Hyperparameter-Suche `outlier_ref_prob` fest lassen (üblich `0.5`) und nur `outlier_ref_ratio` variieren. |
 | `need` | `⌈x/2⌉` nur für absoluten Median ohne relativen Score, sonst `x` |
 | Active-Filter | Actives aus `nearest`, wenn mindestens `need` davon active sind |
 | Fallback | seeded `knn_active(need)` |

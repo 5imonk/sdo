@@ -74,31 +74,55 @@ let outcomes = stream.learn(&data, n_rows, times)?; // times: Option<&[f64]>
 let scores_only = stream.score(&data, n_rows)?;
 ```
 
-| Parameter | Meaning |
-|-----------|---------|
-| `k` | Number of observers (fixed; sampling replaces worst) |
-| `x` | Nearest observers for scoring / observe; Live-graph `k_max` |
-| `t` | Memory length `T`; fading `f = exp(-1/T)` |
-| `n_features` | Input dimension (required at construction) |
-| `t0` / `InitialModelSpec` | Initial observer time, points, counts |
-| `target_sampling_rate` | Target samples per time unit (default `2.0`) |
-| `rho` | Fraction of idle observers |
-| `importance_weighted_sampling` | Complementarity IPW for sample keys (default **true**) |
-| `sample_repair` | Mid-batch `w(p)` repair: `Full` (default), `Candidate`, or `Frozen` |
-| `importance_weighted_observe` | Weight observe increments by `w(o)` (default **false**) |
-| `neutral_ratio` / `max_weight` | IPW curve (`1.0` / `2.0`) |
-| `outlier_ref_prob` / `outlier_ref_ratio` | Relative score equals `outlier_ref_prob` at this multiple of the active-`x` cutoff (`0.5` / `5.0`). One scale `γ`; keep the probability fixed when tuning the ratio |
-| `complementarity_ratio_agg` | Aggregate for `r = agg(d/cutoff_x)` (default geometric mean) |
+| Parameter | Default | Meaning |
+|-----------|---------|---------|
+| `k` | required | Number of observers (fixed; sampling replaces the worst) |
+| `x` | required | Nearest observers for scoring and observe; live-graph `k_max` |
+| `rho` | required | Idle fraction: `k_idle = ⌊ρ·k⌋` |
+| `seed` | required | RNG for the initial model and sampling |
+| `t` | required | Memory length `T`; fading `f = exp(-1/T)` |
+| `n_features` | required | Input dimension |
+| `batch_mode` | `Incremental` | `Incremental`, or `Parallel { chunk_size }` |
+| `initial` | random in `[0, 1]^d` at `t0 = 0` | `InitialModelSpec`: time, points, counts |
+| `target_sampling_rate` | `2.0` | Target samples per time unit |
+| `importance_weighted_sampling` | `true` | Complementarity IPW for sample keys (`w(p)`) |
+| `sample_repair` | `Full` | Mid-batch `w(p)` repair: `Full`, `Candidate`, or `Frozen` |
+| `importance_weighted_observe` | `false` | Observe hits use `w(o)` instead of `+1` |
+| `neutral_ratio` | `1.0` | Density ratio `r` where the IPW weight is 1 |
+| `max_weight` | `2.0` | Asymptote of the IPW curve (`> 1`) |
+| `complementarity_ratio_agg` | geometric mean | Aggregate for `r = agg(d / cutoff_x)` |
+| `outlier_score_mode` | `Both` | `Both`, `Absolute`, or `Relative` |
+| `absolute_outlier_agg` | median | Aggregate of active-neighbor distances |
+| `relative_outlier_agg` | geometric mean | Aggregate of `d / cutoff` for the relative score |
+| `outlier_ref_prob` | `0.5` | Relative score at `outlier_ref_ratio` times the active-`x` cutoff. Together with that ratio this is one scale `γ`; keep the probability fixed when tuning |
+| `outlier_ref_ratio` | `5.0` | Multiple of the active-`x` cutoff at which the relative score equals `outlier_ref_prob` |
+
+Sampling and repair: [SAMPLE.md](crates/sdostream/docs/SAMPLE.md). Scores: [PREDICT.md](crates/sdostream/docs/PREDICT.md).
+
+### SDOstream-clust
+
+`SdoStreamClustConfig::new` takes the stream arguments plus `chi` and `zeta`. Stream defaults above apply unchanged.
+
+| Parameter | Default | Meaning |
+|-----------|---------|---------|
+| `chi` | required | Graph rank: proportion in `(0, 1]` → `max(3, ⌊chi·k⌋)`, or an integer `≥ 3` |
+| `zeta` | required | Mix in `[0, 1]`: `final = ζ · graph_cutoff + (1 − ζ) · neighbor median` |
+| `chi_buffer` | `1.0` | Extra active-graph ranks past `χ` (fraction in `(0, 1)` or an integer count `≥ 0`). Effective buffer is `0` when `ζ = 1` |
+| `e` | `3` | Minimum DFS component size for a cluster |
+| `label_outliers` | `true` | Replace the cluster label with `-1` when the relative score is `> 0.5` |
+| `weight_labels_by_fit` | `true` | Weight each observer's label mass by fit `1 − p`. Ignored when `outlier_score_mode` is `Absolute` (`validate` warns) |
+
+Graph: [CLUSTER.md](crates/sdostream-clust/docs/CLUSTER.md). Point labels: [PREDICT.md](crates/sdostream-clust/docs/PREDICT.md).
 
 ## Parameters (batch `sdo`)
 
-| Parameter | Meaning |
-|-----------|---------|
-| `k` | Number of observer points (random sample from training data) |
-| `x` | Neighbors for counting / scoring (typically 3–10); Live kNN-graph size |
-| `n_features` | Input dimension (`fit` / `score_samples` validate width) |
-| `rho` | Idle fraction: `k_idle = ⌊ρ·k⌋`, `n_active = k - k_idle` (≈ 0.3 in the paper) |
-| `seed` | Reproducible observer selection |
+| Parameter | Default | Meaning |
+|-----------|---------|---------|
+| `k` | required | Number of observer points (random sample from training data) |
+| `x` | required | Neighbors for counting and scoring (typically 3–10); live kNN-graph size |
+| `rho` | required | Idle fraction: `k_idle = ⌊ρ·k⌋`, `n_active = k - k_idle` (≈ 0.3 in the paper) |
+| `n_features` | required | Input dimension (`fit` / `score_samples` validate width) |
+| `seed` | required | Reproducible observer selection |
 
 After training, observers are sorted by observation count (descending), tie-break by smaller `observer_index`. An observer is **active** if it ranks above the first idle slot.
 

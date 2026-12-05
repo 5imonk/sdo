@@ -4,10 +4,10 @@ Score und Punktlabel nach dem Cluster-Fit. Einordnung im Chunk: [PIPELINE.md](PI
 
 Die Outlier-Scores sind dieselben wie im Stream (`OutlierScores`), siehe [PREDICT.md](../../sdostream/docs/PREDICT.md). Zusätzlich kommt ein semantisches Cluster-Label aus der L_ω-Historie.
 
-Zwei Flags auf `SdoStreamClustConfig`:
-
-- `label_outliers` (Default `true`): wenn der relative Score `> 0.5`, wird das Label `OUTLIER_LABEL` (`-1`). Der relative Score wird dafür auch im Modus `Absolute` berechnet, aber nicht ausgegeben.
-- `weight_labels_by_fit` (Default `true`): Label-Masse jedes Beobachters mal Fit `1 - p_ω`, wobei `p_ω` die relative Outlier-Wahrscheinlichkeit dieses Beobachters ist. Im Modus `Absolute` ist das nicht möglich; `validate` warnt und die Gewichte bleiben aus.
+| Parameter | Default | Rolle |
+| --- | --- | --- |
+| `label_outliers` | `true` | Label `OUTLIER_LABEL` (`-1`), wenn der relative Score `> 0.5` ist. Der relative Score wird dafür auch im Modus `Absolute` berechnet, aber nicht ausgegeben |
+| `weight_labels_by_fit` | `true` | Label-Masse jedes Beobachters mal Fit `1 - p_ω`. `p_ω` ist die relative Outlier-Wahrscheinlichkeit dieses Beobachters. Im Modus `Absolute` nicht möglich: `validate` warnt, die Gewichte bleiben aus |
 
 Active-Cutoffs für Rang `x` (relativer Score) und `χ` (Graph) kommen aus einer Active-Nachbarschaft der Länge `max(x, χ)`.
 

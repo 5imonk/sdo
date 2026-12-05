@@ -224,7 +224,7 @@ Config: `StreamBatchMode::{ Incremental | Parallel { chunk_size } }` (Default: I
 | `neutral_ratio` | `1.0` | `r` mit `w = 1` |
 | `max_weight` | `2.0` | Asymptote der tanh-Kurve (`> 1`) |
 | `complementarity_ratio_agg` | GeometricMean | Aggregation der Ratios |
-| `batch_mode` | Incremental | Incremental vs Parallel-Chunks |
+| `batch_mode` | `Incremental` | `Incremental` oder `Parallel { chunk_size }` |
 
 ---
 

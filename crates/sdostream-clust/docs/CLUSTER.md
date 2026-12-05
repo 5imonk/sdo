@@ -42,14 +42,12 @@ Kante a↔b     ⇔  Kandidat ∧ d(a,b) < final(a) ∧ d(a,b) < final(b)
 
 Iterative DFS über die Kanten. Eine Komponente zählt als Cluster, wenn ihre Größe ≥ `e` ist. Kleinere Komponenten fallen weg.
 
-| Parameter | Bedeutung |
-| --- | --- |
-| `chi` | Anteil in `(0, 1]` → `max(3, ⌊chi·k⌋)`, oder absolute Ganzzahl `≥ 3` |
-| `chi_buffer` | eine Zahl: `(0, 1)` → Anteil von χ, Ganzzahl `≥ 0` → absolute Extra-Ränge (Default `1`). Bei `ζ = 1` effektiv `0` |
-| `zeta` | Mix in `[0, 1]` |
-| `e` | Mindestgröße, Konstruktor setzt `3` |
-
-`chi` und `zeta` sind Konstruktor-Argumente, kein stiller Default im Typ.
+| Parameter | Default | Rolle |
+| --- | --- | --- |
+| `chi` | Pflicht | Anteil in `(0, 1]` → `max(3, ⌊chi·k⌋)`, oder absolute Ganzzahl `≥ 3` |
+| `zeta` | Pflicht | Mix in `[0, 1]`: `final = ζ · graph_cutoff + (1 − ζ) · Nachbar-Median` |
+| `chi_buffer` | `1.0` | Anteil in `(0, 1)` oder Ganzzahl `≥ 0` (Extra-Ränge über χ). Bei `ζ = 1` effektiv `0`; `validate` warnt, wenn der Buffer dann nicht 0 ist |
+| `e` | `3` | Mindestgröße einer DFS-Komponente |
 
 ---
 

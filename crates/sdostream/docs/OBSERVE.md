@@ -172,11 +172,13 @@ Observe selbst ist nie parallelisiert (mutiert `obs_count` / RankCache). Predict
 
 | Parameter | Default | Rolle |
 | --- | --- | --- |
-| `base.x` | (Caller) | Anzahl Observe-Hits / Query-Nachbarn |
-| `t` | (Caller) | Memory → `f = exp(-1/T)` |
+| `x` | Pflicht | Anzahl Observe-Hits und Query-Nachbarn |
+| `t` | Pflicht | Memory → `f = exp(-1/T)` |
 | `importance_weighted_observe` | `false` | `w(o)` statt `+1` |
-| `neutral_ratio` / `max_weight` / `complementarity_ratio_agg` | `1` / `2` / GeoMean | nur wenn Observe-IPW an |
-| `batch_mode` | Incremental | Chunk- vs Punkt-Observe/Age |
+| `neutral_ratio` | `1.0` | `r` mit Gewicht 1; nur wenn Observe-IPW an |
+| `max_weight` | `2.0` | Asymptote der tanh-Kurve; nur wenn Observe-IPW an |
+| `complementarity_ratio_agg` | GeometricMean | Aggregation der Ratios; nur wenn Observe-IPW an |
+| `batch_mode` | `Incremental` | Chunk- oder Punkt-Observe und Age |
 
 ---
 
