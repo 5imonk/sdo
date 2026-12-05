@@ -18,11 +18,11 @@ fn assert_outcomes_eq(a: &[StepOutcome], b: &[StepOutcome]) {
             oa.sampled, ob.sampled
         );
         assert_eq!(
-            oa.score.to_bits(),
-            ob.score.to_bits(),
-            "score mismatch at row {i}: {} vs {}",
-            oa.score,
-            ob.score
+            oa.scores.absolute.unwrap().to_bits(),
+            ob.scores.absolute.unwrap().to_bits(),
+            "score mismatch at row {i}: {:?} vs {:?}",
+            oa.scores,
+            ob.scores
         );
     }
 }
@@ -36,7 +36,7 @@ fn run_twice(config: SdoStreamConfig, data: &[f64], n_rows: usize, times: &[f64]
     assert_outcomes_eq(&o1, &o2);
     assert_eq!(s1.observer_count(), config.k());
     assert_eq!(s2.observer_count(), config.k());
-    assert!(o1.iter().all(|o| o.score.is_finite()));
+    assert!(o1.iter().all(|o| o.scores.absolute.unwrap().is_finite()));
 }
 
 /// Two slowly drifting clusters plus occasional outliers (data RNG ≠ model seed).

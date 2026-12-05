@@ -136,8 +136,7 @@ fn after_stream_graph_cutoff_is_chi_th_active_and_density_is_xth_live() {
     let rho = 0.15;
     let n_rows = 400usize;
     let mut clust = SdoStreamClust::new(
-        SdoStreamClustConfig::new(k, x, rho, 7, 500.0, 2, chi, 1.0)
-            .with_target_sampling_rate(1.0),
+        SdoStreamClustConfig::new(k, x, rho, 7, 500.0, 2, chi, 1.0).with_target_sampling_rate(1.0),
     )
     .unwrap();
     assert_eq!(clust.model().chi(), 13);

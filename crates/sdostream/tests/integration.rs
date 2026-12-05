@@ -16,7 +16,7 @@ fn starts_with_k_observers() {
 fn first_point_finite_score() {
     let mut s = SdoStream::new(config(5, 0, 2)).unwrap();
     let out = s.fit_predict(&[0.1, 0.2], 0.0).unwrap();
-    assert!(out.score.is_finite());
+    assert!(out.scores.absolute.unwrap().is_finite());
     assert_eq!(s.observer_count(), 5);
 }
 
@@ -36,7 +36,9 @@ fn learn_batch_finite_scores() {
     let data: Vec<f64> = (0..30 * 3).map(|i| (i as f64) * 0.01).collect();
     let outcomes = s.learn(&data, 30, None).unwrap();
     assert_eq!(outcomes.len(), 30);
-    assert!(outcomes.iter().all(|o| o.score.is_finite()));
+    assert!(outcomes
+        .iter()
+        .all(|o| o.scores.absolute.unwrap().is_finite()));
 }
 
 #[test]
@@ -46,7 +48,9 @@ fn learn_parallel_chunk_finite_scores() {
     let data: Vec<f64> = (0..40 * 3).map(|i| (i as f64) * 0.01).collect();
     let outcomes = s.learn(&data, 40, None).unwrap();
     assert_eq!(outcomes.len(), 40);
-    assert!(outcomes.iter().all(|o| o.score.is_finite()));
+    assert!(outcomes
+        .iter()
+        .all(|o| o.scores.absolute.unwrap().is_finite()));
     assert_eq!(s.observer_count(), 8);
 }
 
@@ -59,7 +63,7 @@ fn score_without_update() {
     let before = s.score(&[1.0, 1.0], 1).unwrap();
     let before2 = s.score(&[1.0, 1.0], 1).unwrap();
     assert_eq!(before, before2);
-    assert!(before[0].is_finite());
+    assert!(before[0].absolute.unwrap().is_finite());
 }
 
 #[test]
@@ -71,7 +75,7 @@ fn score_point_without_update() {
     let a = s.predict(&[1.0, 1.0]).unwrap();
     let b = s.predict(&[1.0, 1.0]).unwrap();
     assert_eq!(a, b);
-    assert!(a.is_finite());
+    assert!(a.absolute.unwrap().is_finite());
     assert_eq!(a, s.score(&[1.0, 1.0], 1).unwrap()[0]);
 }
 

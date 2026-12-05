@@ -260,15 +260,18 @@ impl SdoStreamClustModel {
     ) -> i64 {
         let x = self.stream.x();
         self.labels
-            .label_from_nearest(nearest, |obs| self.stream.is_active(obs), x, skip)
+            .label_from_nearest(nearest, |obs| self.stream.is_active(obs), x, skip, |_| 1.0)
     }
 
     /// Label a point from fresh `nearest` (up to `x` actives); fallback kNN if short.
+    ///
+    /// `fit_of` scales each observer's label mass (1 when fit weighting is off).
     pub fn label_from_nearest(
         &self,
         point: &[f64],
         nearest: &[(ObserverIndex, f64)],
         skip: Option<ObserverIndex>,
+        fit_of: impl Fn(ObserverIndex) -> f64,
     ) -> i64 {
         let x = self.stream.x();
         let mut usable = 0usize;
@@ -284,13 +287,23 @@ impl SdoStreamClustModel {
             }
         }
         if usable >= x {
-            self.labels
-                .label_from_nearest(nearest, |obs| self.stream.is_active(obs), x, skip)
+            self.labels.label_from_nearest(
+                nearest,
+                |obs| self.stream.is_active(obs),
+                x,
+                skip,
+                &fit_of,
+            )
         } else {
             let seed = sdostream::seed_from_nearest(nearest, |obs| self.stream.has_observer(obs));
             let fallback = self.stream.knn_active(point, x, seed);
-            self.labels
-                .label_from_nearest(&fallback, |obs| self.stream.is_active(obs), x, skip)
+            self.labels.label_from_nearest(
+                &fallback,
+                |obs| self.stream.is_active(obs),
+                x,
+                skip,
+                &fit_of,
+            )
         }
     }
 }
@@ -438,8 +451,12 @@ mod tests {
 
         let p0 = [5.0];
         let p1 = [5.05];
-        let w1_before =
-            model.point_complementarity_weight(&p1, 1.0, 2.0, ComplementarityRatioAgg::GeometricMean);
+        let w1_before = model.point_complementarity_weight(
+            &p1,
+            1.0,
+            2.0,
+            ComplementarityRatioAgg::GeometricMean,
+        );
 
         let worst = model.stream.worst_index(0.0).expect("live observers");
         model
@@ -448,8 +465,12 @@ mod tests {
             .expect("replace gap point");
         model.refresh_density(0.0);
 
-        let w1_after =
-            model.point_complementarity_weight(&p1, 1.0, 2.0, ComplementarityRatioAgg::GeometricMean);
+        let w1_after = model.point_complementarity_weight(
+            &p1,
+            1.0,
+            2.0,
+            ComplementarityRatioAgg::GeometricMean,
+        );
         assert!(
             w1_after < w1_before,
             "nearby gap should look less complementary after neighbor lands: before={w1_before} after={w1_after}"

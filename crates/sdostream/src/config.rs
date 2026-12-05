@@ -1,6 +1,18 @@
 use sdo::SdoConfig;
 
 use crate::complementarity::ComplementarityRatioAgg;
+
+/// Which outlier scores [`crate::search::score`] writes into the outcome.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum OutlierScoreMode {
+    /// Absolute distance aggregate and relative complementarity-style score.
+    #[default]
+    Both,
+    /// Only the absolute distance aggregate.
+    Absolute,
+    /// Only the relative score.
+    Relative,
+}
 use crate::cutoff::CutoffConfig;
 use crate::error::{Result, SdoStreamError};
 use crate::init::InitialModelSpec;
@@ -67,6 +79,16 @@ pub struct SdoStreamConfig {
     pub max_weight: f64,
     /// How neighbor ratios `d / cutoff_x` are aggregated into `r` (default: geometric mean).
     pub complementarity_ratio_agg: ComplementarityRatioAgg,
+    /// Which scores are returned. Both are computed when the mode asks for them.
+    pub outlier_score_mode: OutlierScoreMode,
+    /// Aggregator for the absolute outlier score (default: median = `m`-th distance).
+    pub absolute_outlier_agg: ComplementarityRatioAgg,
+    /// Aggregator for relative-score ratios `d / cutoff` (default: geometric mean).
+    pub relative_outlier_agg: ComplementarityRatioAgg,
+    /// Density ratio at which the relative outlier score is neutral (`w = 1`).
+    pub outlier_neutral_ratio: f64,
+    /// Asymptotic maximum of the relative outlier score.
+    pub outlier_max_weight: f64,
 }
 
 impl SdoStreamConfig {
@@ -83,14 +105,40 @@ impl SdoStreamConfig {
             neutral_ratio: 1.0,
             max_weight: 2.0,
             complementarity_ratio_agg: ComplementarityRatioAgg::GeometricMean,
+            outlier_score_mode: OutlierScoreMode::Both,
+            absolute_outlier_agg: ComplementarityRatioAgg::Median,
+            relative_outlier_agg: ComplementarityRatioAgg::GeometricMean,
+            outlier_neutral_ratio: 1.0,
+            outlier_max_weight: 2.0,
         }
     }
 
-    /// Cutoff config for pure stream / density (no graph ranks).
+    /// Relative score is part of the configured output.
+    pub fn uses_relative_outlier(&self) -> bool {
+        self.outlier_score_mode != OutlierScoreMode::Absolute
+    }
+
+    /// Active neighbors required to score one point.
+    ///
+    /// Median of sorted distances is the `m`-th neighbor (`m = ceil(x/2)`).
+    /// Every other absolute aggregator, and any relative score, needs all `x`.
+    pub fn outlier_neighbor_need(&self) -> usize {
+        let x = self.x();
+        if self.uses_relative_outlier()
+            || self.absolute_outlier_agg != ComplementarityRatioAgg::Median
+        {
+            x
+        } else {
+            sdo::search::median_active_count(x)
+        }
+    }
+
+    /// Cutoff config for pure stream: live density rank `x`, optional active-x rank.
     pub fn density_cutoff_config(&self) -> CutoffConfig {
         CutoffConfig {
             x: self.x(),
             chi: None,
+            active_x: self.uses_relative_outlier().then(|| self.x()),
         }
     }
 
@@ -142,6 +190,31 @@ impl SdoStreamConfig {
 
     pub fn with_complementarity_ratio_agg(mut self, agg: ComplementarityRatioAgg) -> Self {
         self.complementarity_ratio_agg = agg;
+        self
+    }
+
+    pub fn with_outlier_score_mode(mut self, mode: OutlierScoreMode) -> Self {
+        self.outlier_score_mode = mode;
+        self
+    }
+
+    pub fn with_absolute_outlier_agg(mut self, agg: ComplementarityRatioAgg) -> Self {
+        self.absolute_outlier_agg = agg;
+        self
+    }
+
+    pub fn with_relative_outlier_agg(mut self, agg: ComplementarityRatioAgg) -> Self {
+        self.relative_outlier_agg = agg;
+        self
+    }
+
+    pub fn with_outlier_neutral_ratio(mut self, outlier_neutral_ratio: f64) -> Self {
+        self.outlier_neutral_ratio = outlier_neutral_ratio;
+        self
+    }
+
+    pub fn with_outlier_max_weight(mut self, outlier_max_weight: f64) -> Self {
+        self.outlier_max_weight = outlier_max_weight;
         self
     }
 
@@ -197,6 +270,18 @@ impl SdoStreamConfig {
             if !self.max_weight.is_finite() || self.max_weight <= 1.0 {
                 return Err(SdoStreamError::InvalidMaxWeight {
                     max_weight: self.max_weight,
+                });
+            }
+        }
+        if self.uses_relative_outlier() {
+            if !self.outlier_neutral_ratio.is_finite() || self.outlier_neutral_ratio <= 0.0 {
+                return Err(SdoStreamError::InvalidNeutralRatio {
+                    neutral_ratio: self.outlier_neutral_ratio,
+                });
+            }
+            if !self.outlier_max_weight.is_finite() || self.outlier_max_weight <= 1.0 {
+                return Err(SdoStreamError::InvalidMaxWeight {
+                    max_weight: self.outlier_max_weight,
                 });
             }
         }

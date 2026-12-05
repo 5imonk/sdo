@@ -1,5 +1,8 @@
 //! Complementarity weights for sampling (`w(p)`) and observe hits (`w(o)`).
 //!
+//! The relative outlier score uses the same `tanh` shape with its own
+//! `outlier_neutral_ratio`, `outlier_max_weight` and `relative_outlier_agg`.
+//!
 //! ```text
 //! r = agg_j ( d(·, o_j) / cutoff_x(o_j) )
 //! γ = artanh(1 / max_weight) / neutral_ratio
@@ -52,7 +55,7 @@ impl ComplementarityParams {
     }
 }
 
-fn aggregate_ratios(ratios: &[f64], agg: ComplementarityRatioAgg) -> Option<f64> {
+pub fn aggregate_ratios(ratios: &[f64], agg: ComplementarityRatioAgg) -> Option<f64> {
     if ratios.is_empty() {
         return None;
     }
@@ -171,9 +174,7 @@ pub fn point_complementarity_weights_from_nearest(
     let params = ComplementarityParams::new(neutral_ratio, max_weight, agg);
     nearest
         .iter()
-        .map(|neighbors| {
-            complementarity_weight(neighbors, |obs| model.model_density(obs), params)
-        })
+        .map(|neighbors| complementarity_weight(neighbors, |obs| model.model_density(obs), params))
         .collect()
 }
 
@@ -228,7 +229,11 @@ mod tests {
         move |_| Some(c)
     }
 
-    fn params(neutral_ratio: f64, max_weight: f64, agg: ComplementarityRatioAgg) -> ComplementarityParams {
+    fn params(
+        neutral_ratio: f64,
+        max_weight: f64,
+        agg: ComplementarityRatioAgg,
+    ) -> ComplementarityParams {
         ComplementarityParams::new(neutral_ratio, max_weight, agg)
     }
 

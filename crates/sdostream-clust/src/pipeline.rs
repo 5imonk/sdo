@@ -5,7 +5,7 @@ use sdo::ObserverIndex;
 #[cfg(feature = "profile")]
 use sdo::{maybe_profile_scope, ProfileReport, ProfileSection};
 
-use crate::batch::UNASSIGNED_LABEL;
+use crate::batch::{OUTLIER_LABEL, UNASSIGNED_LABEL};
 use crate::config::SdoStreamClustConfig;
 use crate::model::SdoStreamClustModel;
 
@@ -30,21 +30,25 @@ fn row_sampled_observers(
 /// Score and cluster label per row from fresh `nearest`.
 fn predict(
     model: &SdoStreamClustModel,
+    config: &SdoStreamClustConfig,
     points: &[&[f64]],
     nearest: &[Vec<(ObserverIndex, f64)>],
     sampled_flags: &[bool],
     skip_obs: &[Option<ObserverIndex>],
     fit_only: bool,
     #[cfg(feature = "profile")] report: &mut Option<&mut ProfileReport>,
-) -> Vec<(f64, bool, i64)> {
+) -> Vec<(sdostream::OutlierScores, bool, i64)> {
     if fit_only {
         return sampled_flags
             .iter()
-            .map(|&sampled| (0.0, sampled, UNASSIGNED_LABEL))
+            .map(|&sampled| (sdostream::OutlierScores::EMPTY, sampled, UNASSIGNED_LABEL))
             .collect();
     }
 
     let run = || {
+        let mode = config.stream.outlier_score_mode;
+        let force_relative = config.label_outliers;
+        let weight = config.fit_weighting_enabled();
         points
             .iter()
             .zip(nearest.iter())
@@ -53,9 +57,22 @@ fn predict(
             .map(|(((&point, nearest_row), &sampled), &skip)| {
                 #[cfg(feature = "profile")]
                 let _guard = sdo::SectionGuard::new(ProfileSection::Predict);
-                let score = sdostream::score(nearest_row, &model.stream, point);
-                let label = model.label_from_nearest(point, nearest_row, skip);
-                (score, sampled, label)
+                let raw = sdostream::score_for(nearest_row, &model.stream, point, force_relative);
+                let fits = if weight {
+                    sdostream::observer_fits(nearest_row, &model.stream)
+                } else {
+                    Vec::new()
+                };
+                let mut label = model.label_from_nearest(point, nearest_row, skip, |obs| {
+                    fits.iter()
+                        .find(|(o, _)| *o == obs)
+                        .map(|(_, f)| *f)
+                        .unwrap_or(1.0)
+                });
+                if force_relative && raw.relative.unwrap_or(0.0) > 0.5 {
+                    label = OUTLIER_LABEL;
+                }
+                (raw.masked(mode), sampled, label)
             })
             .collect()
     };
@@ -79,7 +96,7 @@ pub fn process(
     rng: &mut ChaCha8Rng,
     last_batch_end_time: f64,
     #[cfg(feature = "profile")] mut report: Option<&mut ProfileReport>,
-) -> Vec<(f64, bool, i64)> {
+) -> Vec<(sdostream::OutlierScores, bool, i64)> {
     assert_eq!(points.len(), timestamps.len());
     let n = points.len();
     if n == 0 {
@@ -112,8 +129,12 @@ pub fn process(
 
     let row_new = row_sampled_observers(&core.sampled_flags, &core.sampled);
 
+    if !fit_only && config.needs_relative_score() {
+        model.stream_mut().ensure_active_outlier_cutoffs();
+    }
     let outcomes = predict(
         model,
+        config,
         points,
         &core.nearest,
         &core.sampled_flags,
@@ -144,7 +165,7 @@ pub fn process_point(
     fit_only: bool,
     rng: &mut ChaCha8Rng,
     session: StreamSession,
-) -> (f64, bool, i64) {
+) -> (sdostream::OutlierScores, bool, i64) {
     let outcomes = process(
         model,
         config,

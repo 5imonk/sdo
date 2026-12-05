@@ -166,9 +166,7 @@ mod tests {
             (model.observations_sum(2.0) - observations_sum_uncached(&model, 2.0)).abs() < 1e-9
         );
 
-        model
-            .replace(h1.observer_index, &[5.0, 5.0], 3.0)
-            .unwrap();
+        model.replace(h1.observer_index, &[5.0, 5.0], 3.0).unwrap();
         assert!(
             (model.observations_sum(3.0) - observations_sum_uncached(&model, 3.0)).abs() < 1e-9
         );

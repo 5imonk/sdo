@@ -16,7 +16,7 @@ use rand_chacha::ChaCha8Rng;
 use rayon::prelude::*;
 use sdo::ObserverIndex;
 #[cfg(feature = "profile")]
-use sdo::{maybe_profile_scope, SectionGuard, ProfileReport, ProfileSection};
+use sdo::{maybe_profile_scope, ProfileReport, ProfileSection, SectionGuard};
 
 use crate::complementarity::{
     complementarity_weight, observer_complementarity_weights, ComplementarityParams,
@@ -25,7 +25,8 @@ use crate::config::{SampleRepair, SdoStreamConfig};
 use crate::model::SdoStreamModel;
 use crate::sampler::{batch_time, sample_count, sample_keys, sample_mask, sample_rank_key};
 use crate::search::{
-    query_point, requery_point, requery_point_with_replaces, score, try_patch_nearest, ReplaceEvent,
+    query_point, requery_point, requery_point_with_replaces, score, try_patch_nearest,
+    OutlierScores, ReplaceEvent,
 };
 
 /// Session state for batch timing and row index.
@@ -315,11 +316,7 @@ pub fn sample(
     last_batch_end_time: f64,
     rng: &mut ChaCha8Rng,
     #[cfg(feature = "profile")] report: &mut Option<&mut ProfileReport>,
-) -> (
-    Vec<bool>,
-    Vec<ReplaceEvent>,
-    Vec<Vec<(ObserverIndex, f64)>>,
-) {
+) -> (Vec<bool>, Vec<ReplaceEvent>, Vec<Vec<(ObserverIndex, f64)>>) {
     let n = points.len();
     if n == 0 {
         return (Vec::new(), Vec::new(), Vec::new());
@@ -524,8 +521,7 @@ pub fn requery(
     #[cfg(feature = "profile")] report: &mut Option<&mut ProfileReport>,
 ) {
     let run_row = |nearest_row: &mut Vec<(ObserverIndex, f64)>, point: &[f64]| {
-        *nearest_row =
-            requery_point_with_replaces(model, point, fit_only, nearest_row, replaces);
+        *nearest_row = requery_point_with_replaces(model, point, fit_only, nearest_row, replaces);
     };
     #[cfg(feature = "profile")]
     {
@@ -646,16 +642,20 @@ pub fn predict(
     fit_only: bool,
     chunk_end_time: f64,
     #[cfg(feature = "profile")] report: &mut Option<&mut ProfileReport>,
-) -> Vec<(f64, bool)> {
+) -> Vec<(OutlierScores, bool)> {
     if fit_only {
         return sampled_flags
             .into_iter()
-            .map(|sampled| (0.0, sampled))
+            .map(|sampled| (OutlierScores::EMPTY, sampled))
             .collect();
     }
 
     let run = || {
         model.fit(chunk_end_time);
+        if model.outlier_settings().mode != crate::config::OutlierScoreMode::Absolute {
+            model.ensure_active_outlier_cutoffs();
+        }
+        let mode = model.outlier_settings().mode;
         if points.len() <= 1 {
             points
                 .iter()
@@ -664,7 +664,7 @@ pub fn predict(
                 .map(|((&point, nearest_row), sampled)| {
                     #[cfg(feature = "profile")]
                     let _guard = SectionGuard::new(ProfileSection::Predict);
-                    (score(nearest_row, model, point), sampled)
+                    (score(nearest_row, model, point).masked(mode), sampled)
                 })
                 .collect()
         } else {
@@ -675,7 +675,7 @@ pub fn predict(
                 .map(|((&point, nearest_row), sampled)| {
                     #[cfg(feature = "profile")]
                     let _guard = SectionGuard::new(ProfileSection::Predict);
-                    (score(nearest_row, model, point), sampled)
+                    (score(nearest_row, model, point).masked(mode), sampled)
                 })
                 .collect()
         }
@@ -790,11 +790,12 @@ pub fn process(
     rng: &mut ChaCha8Rng,
     last_batch_end_time: f64,
     #[cfg(feature = "profile")] mut report: Option<&mut ProfileReport>,
-) -> Vec<(f64, bool)> {
+) -> Vec<(OutlierScores, bool)> {
     let n = points.len();
     if n == 0 {
         return Vec::new();
     }
+    model.set_outlier_settings(crate::model::OutlierSettings::from_config(config));
     let core = process_core(
         model,
         config,
@@ -838,7 +839,7 @@ pub fn process_point(
     fit_only: bool,
     rng: &mut ChaCha8Rng,
     session: StreamSession,
-) -> (f64, bool) {
+) -> (OutlierScores, bool) {
     let mut outcomes = process(
         model,
         config,
@@ -850,7 +851,7 @@ pub fn process_point(
         #[cfg(feature = "profile")]
         None,
     );
-    outcomes.pop().unwrap_or((0.0, false))
+    outcomes.pop().unwrap_or((OutlierScores::EMPTY, false))
 }
 
 #[cfg(test)]
@@ -948,8 +949,7 @@ mod tests {
             assert_eq!(patched_far, nearest_far);
         }
 
-        let refreshed_near =
-            requery_point_with_replaces(&model, &near, true, &nearest_near, &[ev]);
+        let refreshed_near = requery_point_with_replaces(&model, &near, true, &nearest_near, &[ev]);
         assert!(refreshed_near.iter().all(|&(o, _)| model.has_observer(o)));
         assert!(!refreshed_near.iter().any(|&(o, _)| o == worst));
     }
@@ -1038,8 +1038,8 @@ mod tests {
         let garbage_nearest = vec![(999, 0.0), (998, 1.0)];
         let via_cached = score(&garbage_nearest, &model, &point);
         assert!(
-            (expected - via_cached).abs() < 1e-12,
-            "cached score must fall back to filtered knn: {expected} vs {via_cached}"
+            (expected.absolute.unwrap() - via_cached.absolute.unwrap()).abs() < 1e-12,
+            "cached score must fall back to filtered knn: {expected:?} vs {via_cached:?}"
         );
 
         let points: &[&[f64]] = &[&point];
@@ -1056,7 +1056,7 @@ mod tests {
             None,
         );
         assert_eq!(outcomes.len(), 1);
-        assert!(outcomes[0].0.is_finite());
+        assert!(outcomes[0].0.absolute.unwrap().is_finite());
     }
 
     #[test]
@@ -1112,7 +1112,10 @@ mod tests {
         assert!(replaces.len() <= points.len());
         for row in &nearest_w {
             for &(obs, _) in row {
-                assert!(model.has_observer(obs), "nearest_w must not keep removed obs");
+                assert!(
+                    model.has_observer(obs),
+                    "nearest_w must not keep removed obs"
+                );
             }
         }
         for ev in &replaces {
@@ -1200,7 +1203,10 @@ mod tests {
             "far nearest should not contain replaced blob obs"
         );
         let changed = apply_event_to_nearest_w(&mut nearest_far, &model, &far, &ev);
-        assert!(!changed, "density-only / unrelated row must not rewrite nearest_w");
+        assert!(
+            !changed,
+            "density-only / unrelated row must not rewrite nearest_w"
+        );
         assert_eq!(nearest_far, before);
     }
 
@@ -1261,7 +1267,11 @@ mod tests {
             .with_sample_repair(repair)
     }
 
-    fn replace_order(model: &SdoStreamModel, replaces: &[ReplaceEvent], points: &[&[f64]]) -> Vec<usize> {
+    fn replace_order(
+        model: &SdoStreamModel,
+        replaces: &[ReplaceEvent],
+        points: &[&[f64]],
+    ) -> Vec<usize> {
         replaces
             .iter()
             .map(|ev| {
@@ -1325,7 +1335,10 @@ mod tests {
                 #[cfg(feature = "profile")]
                 &mut None,
             );
-            assert_eq!(nearest_out, nearest, "candidate must not eager-patch nearest");
+            assert_eq!(
+                nearest_out, nearest,
+                "candidate must not eager-patch nearest"
+            );
             if replaces.len() < 2 {
                 continue;
             }
@@ -1359,7 +1372,10 @@ mod tests {
                 break;
             }
         }
-        assert!(demoted, "expected at least one seed where candidate re-ranks");
+        assert!(
+            demoted,
+            "expected at least one seed where candidate re-ranks"
+        );
     }
 
     #[test]
@@ -1410,7 +1426,10 @@ mod tests {
             &mut None,
         );
         assert_eq!(nearest_out, nearest);
-        assert!(replaces.len() >= 2, "high rate should replace more than once");
+        assert!(
+            replaces.len() >= 2,
+            "high rate should replace more than once"
+        );
         assert_eq!(replace_order(&model, &replaces, &points), expect);
     }
 
@@ -1471,7 +1490,10 @@ mod tests {
             "nearest len: got={got:?} expected={expected:?}"
         );
         for (i, (&(go, gd), &(eo, ed))) in got.iter().zip(expected.iter()).enumerate() {
-            assert_eq!(go, eo, "obs mismatch at {i}: got={got:?} expected={expected:?}");
+            assert_eq!(
+                go, eo,
+                "obs mismatch at {i}: got={got:?} expected={expected:?}"
+            );
             assert!(
                 (gd - ed).abs() < tol,
                 "dist mismatch at {i}: {gd} vs {ed} (tol={tol})"
@@ -1557,7 +1579,12 @@ mod tests {
         let far = model
             .observer_indices()
             .into_iter()
-            .find(|&o| model.coords(o).map(|c| (c[0] - 30.0).abs() < 1e-9).unwrap_or(false))
+            .find(|&o| {
+                model
+                    .coords(o)
+                    .map(|c| (c[0] - 30.0).abs() < 1e-9)
+                    .unwrap_or(false)
+            })
             .unwrap();
         let near = model
             .observer_indices()
@@ -1574,7 +1601,10 @@ mod tests {
         for &o in &affected {
             if model.has_observer(o) {
                 let cached = model.density_cache().unwrap().cached_density(o);
-                assert!(cached.is_none(), "affected {o} should be cold, got {cached:?}");
+                assert!(
+                    cached.is_none(),
+                    "affected {o} should be cold, got {cached:?}"
+                );
                 let warmed = model.ensure_model_density(o);
                 assert!(warmed.is_some());
                 assert!(model.density_cache().unwrap().cached_density(o).is_some());

@@ -15,7 +15,7 @@ mod model;
 pub mod pipeline;
 mod stream;
 
-pub use batch::{ClustStepOutcome, UNASSIGNED_LABEL};
+pub use batch::{ClustStepOutcome, OUTLIER_LABEL, UNASSIGNED_LABEL};
 pub use config::SdoStreamClustConfig;
 pub use error::{Result, SdoStreamClustError};
 pub use learn::{learn, learn_point};

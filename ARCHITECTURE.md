@@ -371,9 +371,10 @@ Pipeline: `process_core` → **cluster fit** (Active sync, Graph-Cutoffs, DFS, L
 | Begriff | Bedeutung |
 | ------- | --------- |
 | **ActiveCutoff** (`sdo`) | Schwelle Active vs. Idle (Count-Ranking) |
-| **CutoffCache** (`sdostream`) | Skalare Density-/Graph-Radien für IPW und Clustering |
+| **CutoffCache** (`sdostream`) | Density (x-ter liver Nachbar), Graph (χ-ter aktiver Nachbar), Active-x (x-ter aktiver Nachbar, relativer Outlier-Score). χ und Active-x aus einer Active-kNN der Länge `max(x, χ)` |
 | **Live-Graph** | Materialisierte kNN-Listen aller Tree-Observer (`k_max = x`) |
-| **Active-Graph** | Dasselbe nur über SDO-aktive Membership (`k_max = χ`) |
+| **Active-Graph** | Dasselbe nur über SDO-aktive Membership (`k_max = max(χ, active_x)`) |
+| **OutlierScores** | `absolute` (Distanz-Aggregat, Default Median) und `relative` (eigene Complementarity-Parameter, Default GeometricMean). Modus `Both` / `Absolute` / `Relative` |
 | **RkNN** | Reverse-kNN: wer hat den Query-Punkt / Observer in seiner Forward-kNN? |
 
 ---
