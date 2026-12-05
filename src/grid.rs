@@ -852,6 +852,80 @@ pub fn median_min_max(xs: &[f64]) -> (f64, f64, f64) {
     (median, min, max)
 }
 
+/// How repeated seeds collapse into one trial KPI. Higher scores are better.
+/// `PenalizedMedian` at `λ = 0` is the median. `MeanStd` at `λ = 0` and
+/// `LowerBound` at `t = 0` are the mean.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RepeatAgg {
+    PenalizedMedian,
+    MeanStd,
+    Cvar,
+    LowerBound,
+}
+
+impl RepeatAgg {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::PenalizedMedian => "penalized-median",
+            Self::MeanStd => "mean-std",
+            Self::Cvar => "cvar",
+            Self::LowerBound => "lower-bound",
+        }
+    }
+
+    /// Used when the matching CLI parameter is omitted.
+    pub fn default_param(self) -> f64 {
+        match self {
+            Self::PenalizedMedian => 0.0,
+            Self::MeanStd => 0.5,
+            Self::Cvar => 0.25,
+            Self::LowerBound => 1.0,
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<Self> {
+        match s {
+            "penalized-median" => Some(Self::PenalizedMedian),
+            "mean-std" => Some(Self::MeanStd),
+            "cvar" => Some(Self::Cvar),
+            "lower-bound" => Some(Self::LowerBound),
+            _ => None,
+        }
+    }
+}
+
+/// Collapse finite seed scores. One value is returned unchanged. Empty input is NaN.
+/// `Cvar` averages the lowest `ceil(param * n)` scores (at least one).
+pub fn repeat_reduce(xs: &[f64], agg: RepeatAgg, param: f64) -> f64 {
+    let mut finite: Vec<f64> = xs.iter().copied().filter(|v| v.is_finite()).collect();
+    if finite.is_empty() {
+        return f64::NAN;
+    }
+    if finite.len() == 1 {
+        return finite[0];
+    }
+    match agg {
+        RepeatAgg::PenalizedMedian => {
+            let (median, min, _) = median_min_max(&finite);
+            median - param * (median - min)
+        }
+        RepeatAgg::MeanStd => {
+            let (mean, std) = mean_std(&finite);
+            mean - param * std
+        }
+        RepeatAgg::Cvar => {
+            finite.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+            let n = finite.len();
+            let k = ((param * n as f64).ceil() as usize).clamp(1, n);
+            finite[..k].iter().sum::<f64>() / k as f64
+        }
+        RepeatAgg::LowerBound => {
+            let (mean, std) = mean_std(&finite);
+            mean - param * std / (finite.len() as f64).sqrt()
+        }
+    }
+}
+
 pub fn pick_metric(
     metric: RankMetric,
     ari: f64,
@@ -1123,6 +1197,22 @@ mod tests {
         assert_eq!((med, min, max), (5.0, 5.0, 5.0));
         let (med, min, max) = median_min_max(&[f64::NAN]);
         assert!(med.is_nan() && min.is_nan() && max.is_nan());
+    }
+
+    #[test]
+    fn repeat_reduce_matches_the_named_operators() {
+        let xs = [0.2, 0.4, 0.6, 0.8, 1.0];
+        assert_eq!(repeat_reduce(&xs, RepeatAgg::PenalizedMedian, 0.0), 0.6);
+        assert!((repeat_reduce(&xs, RepeatAgg::PenalizedMedian, 0.25) - 0.5).abs() < 1e-12);
+        let (mean, std) = mean_std(&xs);
+        assert!((repeat_reduce(&xs, RepeatAgg::MeanStd, 0.0) - mean).abs() < 1e-12);
+        assert!((repeat_reduce(&xs, RepeatAgg::MeanStd, 0.5) - (mean - 0.5 * std)).abs() < 1e-12);
+        assert!((repeat_reduce(&xs, RepeatAgg::Cvar, 0.25) - 0.3).abs() < 1e-12);
+        assert!((repeat_reduce(&xs, RepeatAgg::LowerBound, 0.0) - mean).abs() < 1e-12);
+        let bound = mean - std / (5.0_f64).sqrt();
+        assert!((repeat_reduce(&xs, RepeatAgg::LowerBound, 1.0) - bound).abs() < 1e-12);
+        assert_eq!(repeat_reduce(&[0.4], RepeatAgg::Cvar, 0.25), 0.4);
+        assert!(repeat_reduce(&[f64::NAN], RepeatAgg::MeanStd, 0.5).is_nan());
     }
 
     #[test]

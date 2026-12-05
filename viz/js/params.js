@@ -13,6 +13,10 @@ export const DEFAULTS = {
   e: "3",
   seed: "0",
   n_repeats: "1",
+  repeat_agg: "penalized-median",
+  repeat_agg_param: "",
+  test_repeat_agg: "penalized-median",
+  test_repeat_agg_param: "",
   window: "1000",
   score_offset: "0",
   chunk_size: "16",
@@ -201,6 +205,10 @@ export const HELP = {
   "val-fraction": "Anteil der vorderen Zeilen für die Hyperparameter-Suche. Der Rest ist der Test.",
   "test-continue": "Das Testmodell lernt erst die Validation und läuft dann weiter. Sonst startet der Test frisch, nur mit den gefundenen Hyperparametern.",
   "test-metric": "Kennzahl des Testschritts. Die Suche sortiert weiter nach der Validierungs-KPI.",
+  "repeat-agg": "Wie die Wiederholungen zur KPI werden.",
+  "repeat-agg-param": "Stärke des gewählten Operators. Leer lässt seinen Default.",
+  "test-repeat-agg": "Wie die Test-Wiederholungen zur KPI werden.",
+  "test-repeat-agg-param": "Stärke des Test-Operators. Leer lässt seinen Default.",
   "test-score-offset": "Punkte am Anfang des Teststücks, die nicht in die Test-KPI eingehen. Leer übernimmt den Validierungs-Offset.",
   sample: "uniform zieht unabhängig, sobol legt die Punkte gleichmäßiger in den Suchraum.",
   "tpe-startup": "Abgeschlossene Trials, bevor TPE modellbasiert vorschlägt.",
@@ -225,6 +233,28 @@ export function specsFrom(values) {
   }
   return specs;
 }
+
+export const REPEAT_AGGS = [
+  ["penalized-median", "penalized-median"],
+  ["mean-std", "mean-std"],
+  ["cvar", "cvar"],
+  ["lower-bound", "lower-bound"],
+];
+
+/** Shown when the scalar is left empty. */
+export const REPEAT_AGG_DEFAULTS = {
+  "penalized-median": "0",
+  "mean-std": "0.5",
+  cvar: "0.25",
+  "lower-bound": "1",
+};
+
+export const REPEAT_AGG_HELP = {
+  "penalized-median": "Median minus λ mal der Lücke zum schlechtesten Seed. λ = 0 ist der Median, Default 0.",
+  "mean-std": "Mittelwert minus λ mal der Stichproben-Standardabweichung. λ = 0 ist der Mittelwert, Default 0.5.",
+  cvar: "Mittel der schlechtesten ceil(α · n) Seeds. Default α = 0.25.",
+  "lower-bound": "Mittelwert minus t · s / sqrt(n). t = 0 ist der Mittelwert, Default 1.",
+};
 
 export function cloneParams(values) {
   return {
@@ -251,6 +281,14 @@ function armValue(field, token) {
   return token;
 }
 
+function stampRepeat(params, arm) {
+  const param = String(params.repeat_agg_param || "").trim();
+  const testParam = String(params.test_repeat_agg_param || "").trim();
+  if (param) arm.repeat_agg_param = Number(param);
+  if (testParam) arm.test_repeat_agg_param = Number(testParam);
+  return arm;
+}
+
 /** Cartesian product of forked switches. One arm when nothing is forked. */
 export function expandArms(params) {
   const flags = params.arm_flags || {};
@@ -268,7 +306,7 @@ export function expandArms(params) {
     if (!factors.length) {
       const only = { name: "sdo", algorithm: "sdo" };
       for (const key of Object.keys(fixed)) only[key] = armValue(fixed[key].field, fixed[key].token);
-      return [only];
+      return [stampRepeat(params, only)];
     }
   let combos = [{}];
   for (const factor of factors) {
@@ -292,7 +330,7 @@ export function expandArms(params) {
       for (const key of Object.keys(fixed)) {
         if (!(key in arm)) arm[key] = armValue(fixed[key].field, fixed[key].token);
       }
-      return arm;
+      return stampRepeat(params, arm);
     });
 }
 
@@ -328,6 +366,10 @@ export function flagArgs(params) {
       args.push("--test-score-offset", String(params.test_score_offset).trim());
     }
     if (params.test_metric) args.push("--test-metric", params.test_metric);
+    args.push("--test-repeat-agg", params.test_repeat_agg || "penalized-median");
+    if (String(params.test_repeat_agg_param || "").trim()) {
+      args.push("--test-repeat-agg-param", String(params.test_repeat_agg_param).trim());
+    }
     const arms = expandArms(params);
     const custom = arms.length > 1 || arms.some((arm) => Object.keys(arm).length > 2);
     if (custom) args.push("--experiment-spec", "out/.experiment-spec.json");
@@ -374,6 +416,8 @@ export function flagArgs(params) {
     params.seed,
     "--n-repeats",
     params.n_repeats,
+    "--repeat-agg",
+    params.repeat_agg || "penalized-median",
     "--window",
     params.window,
     "--score-offset",
@@ -383,6 +427,9 @@ export function flagArgs(params) {
     "--chunk-size",
     params.chunk_size
   );
+  if (String(params.repeat_agg_param || "").trim()) {
+    args.push("--repeat-agg-param", String(params.repeat_agg_param).trim());
+  }
   args.push("--weighted-sampling", params.weighted_sampling ? "true" : "false");
   args.push("--weighted-observe", params.weighted_observe ? "true" : "false");
   if (params.weighted_sampling !== false && params.sample_repair && params.sample_repair !== "full") {

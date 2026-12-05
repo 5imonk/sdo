@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use crate::grid::{mean_std, HParams, RankMetric, SearchMode};
+use crate::grid::{mean_std, repeat_reduce, HParams, RankMetric, RepeatAgg, SearchMode};
 use crate::metrics::ClusterScores;
 
 #[derive(Clone)]
@@ -31,12 +31,14 @@ pub struct FileResult {
     pub scatter_html: Option<PathBuf>,
 }
 
-/// Median and the min/max of the same series (seed-level scores).
+/// Median, min/max, and the repeat-aggregator KPI of the same series.
 #[derive(Clone, Copy)]
 pub struct ScoreSpan {
     pub median: f64,
     pub min: f64,
     pub max: f64,
+    /// Repeat aggregator. Equals `median` when that aggregator is the plain median.
+    pub kpi: f64,
 }
 
 /// One dataset row in `summary.csv`: plots plus the per-file score span.
@@ -92,6 +94,13 @@ pub struct SearchTrialRow {
     /// Median across seeds of each seed's mean-across-files outlier score.
     pub median_outlier_roc_auc: f64,
     pub median_outlier_ap: f64,
+    /// Repeat-aggregator KPI of the same per-seed means. Search ranks by these.
+    pub kpi_ari: f64,
+    pub kpi_nmi: f64,
+    pub kpi_purity: f64,
+    pub kpi_ts: f64,
+    pub kpi_outlier_roc_auc: f64,
+    pub kpi_outlier_ap: f64,
     pub mean_n_unassigned: f64,
     /// Mean of the per-seed mean file times.
     pub elapsed_s: f64,
@@ -126,6 +135,9 @@ pub struct SearchMeta {
     /// KPI repeats use `seed`, `seed+1`, … (`n_repeats` times).
     pub seed: u64,
     pub n_repeats: usize,
+    /// `--repeat-agg` and its scalar. `penalized-median` at `0` is the median.
+    pub repeat_agg: String,
+    pub repeat_agg_param: f64,
     pub batch_mode: String,
     pub chunk_size: usize,
     pub weighted_sampling: bool,
@@ -572,6 +584,17 @@ fn trial_run_command(meta: &SearchMeta, hp: &HParams) -> String {
     if meta.n_repeats != 1 {
         cmd.push_str(&format!(" --n-repeats {}", meta.n_repeats));
     }
+    if meta.repeat_agg != "penalized-median" {
+        cmd.push_str(" --repeat-agg ");
+        cmd.push_str(&meta.repeat_agg);
+    }
+    let emit_param = match RepeatAgg::parse(&meta.repeat_agg) {
+        Some(agg) => meta.repeat_agg_param != agg.default_param(),
+        None => true,
+    };
+    if emit_param {
+        cmd.push_str(&format!(" --repeat-agg-param {}", meta.repeat_agg_param));
+    }
     if hp.e != 3 {
         cmd.push_str(&format!(" --e {}", hp.e));
     }
@@ -627,11 +650,11 @@ pub fn write_search_reports(
     meta: &SearchMeta,
 ) -> Result<()> {
     let mut csv = String::from(
-        "trial,k,x,t,chi,zeta,rho,target_sampling_rate,neutral_ratio,max_weight,outlier_ref_ratio,chi_buffer,e,n_files,mean_ari,std_ari,mean_nmi,std_nmi,mean_purity,std_purity,median_ari,min_ari,max_ari,median_nmi,min_nmi,max_nmi,median_purity,min_purity,max_purity,mean_ts,std_ts,median_ts,min_ts,max_ts,mean_n_unassigned,elapsed_s,elapsed_min,elapsed_max\n",
+        "trial,k,x,t,chi,zeta,rho,target_sampling_rate,neutral_ratio,max_weight,outlier_ref_ratio,chi_buffer,e,n_files,mean_ari,std_ari,mean_nmi,std_nmi,mean_purity,std_purity,median_ari,min_ari,max_ari,median_nmi,min_nmi,max_nmi,median_purity,min_purity,max_purity,mean_ts,std_ts,median_ts,min_ts,max_ts,mean_n_unassigned,elapsed_s,elapsed_min,elapsed_max,kpi_ari,kpi_nmi,kpi_purity,kpi_ts,kpi_outlier_roc_auc,kpi_outlier_ap\n",
     );
     let mut md = String::from("# SDOstream-clust hyperparameter search\n\n");
     md.push_str(&format!(
-        "Mode: `{}` · metric: `{}` · trials: `{}` · search-seed: `{}` · log-scale: `{}` · window: `{}` · score-offset: `{}` · seed: `{}` · n-repeats: `{}` · batch-mode: `{}` · chunk-size: `{}` · weighted_sampling: `{}` · weighted_observe: `{}` · sample_repair: `{}` · ratio_agg: `{}` · outlier_score: `{}` · absolute_outlier_agg: `{}` · relative_outlier_agg: `{}` · outlier_ref_prob: `{}` · label_outliers: `{}` · weight_labels_by_fit: `{}` · reverse_warmup: `{}`\n\n",
+        "Mode: `{}` · metric: `{}` · trials: `{}` · search-seed: `{}` · log-scale: `{}` · window: `{}` · score-offset: `{}` · seed: `{}` · n-repeats: `{}` · batch-mode: `{}` · chunk-size: `{}` · weighted_sampling: `{}` · weighted_observe: `{}` · sample_repair: `{}` · ratio_agg: `{}` · outlier_score: `{}` · absolute_outlier_agg: `{}` · relative_outlier_agg: `{}` · outlier_ref_prob: `{}` · label_outliers: `{}` · weight_labels_by_fit: `{}` · reverse_warmup: `{}` · repeat_agg: `{}` · repeat_agg_param: `{}`\n\n",
         meta.mode.as_str(),
         meta.metric.as_str(),
         meta.n_trials,
@@ -654,6 +677,8 @@ pub fn write_search_reports(
         meta.label_outliers,
         meta.weight_labels_by_fit,
         meta.reverse_warmup,
+        meta.repeat_agg,
+        meta.repeat_agg_param,
     ));
     md.push_str(&format!(
         "sample: `{}` · tpe-startup: `{}` · tpe-gamma: `{}` · tpe-init: `{}` · tpe-random: `{}` · de-population: `{}`\n\n",
@@ -704,7 +729,7 @@ small { color: #666; }
 
     for t in trials {
         csv.push_str(&format!(
-            "{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{}\n",
+            "{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{}\n",
             t.trial,
             hparam_csv(&t.hparams),
             t.hparams.e,
@@ -733,6 +758,12 @@ small { color: #666; }
             format!("{:.4}", t.elapsed_s),
             format!("{:.4}", t.elapsed_min),
             format!("{:.4}", t.elapsed_max),
+            fmt_score(t.kpi_ari),
+            fmt_score(t.kpi_nmi),
+            fmt_score(t.kpi_purity),
+            fmt_score(t.kpi_ts),
+            fmt_score(t.kpi_outlier_roc_auc),
+            fmt_score(t.kpi_outlier_ap),
         ));
         md.push_str(&format!(
             "| {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} |\n",
@@ -751,21 +782,25 @@ small { color: #666; }
                 median: t.median_ari,
                 min: t.min_ari,
                 max: t.max_ari,
+                kpi: t.kpi_ari,
             }),
             fmt_span_text(ScoreSpan {
                 median: t.median_nmi,
                 min: t.min_nmi,
                 max: t.max_nmi,
+                kpi: t.kpi_nmi,
             }),
             fmt_span_text(ScoreSpan {
                 median: t.median_purity,
                 min: t.min_purity,
                 max: t.max_purity,
+                kpi: t.kpi_purity,
             }),
             fmt_span_text(ScoreSpan {
                 median: t.median_ts,
                 min: t.min_ts,
                 max: t.max_ts,
+                kpi: t.kpi_ts,
             }),
         ));
         html.push_str(&format!(
@@ -785,21 +820,25 @@ small { color: #666; }
                 median: t.median_ari,
                 min: t.min_ari,
                 max: t.max_ari,
+                kpi: t.kpi_ari,
             }),
             fmt_span_html(ScoreSpan {
                 median: t.median_nmi,
                 min: t.min_nmi,
                 max: t.max_nmi,
+                kpi: t.kpi_nmi,
             }),
             fmt_span_html(ScoreSpan {
                 median: t.median_purity,
                 min: t.min_purity,
                 max: t.max_purity,
+                kpi: t.kpi_purity,
             }),
             fmt_span_html(ScoreSpan {
                 median: t.median_ts,
                 min: t.min_ts,
                 max: t.max_ts,
+                kpi: t.kpi_ts,
             }),
         ));
     }
@@ -884,7 +923,7 @@ small { color: #666; }
     Ok(())
 }
 
-const SEARCH_CSV_HEADER: &str = "trial,k,x,t,chi,zeta,rho,target_sampling_rate,neutral_ratio,max_weight,outlier_ref_ratio,chi_buffer,e,n_files,mean_ari,std_ari,mean_nmi,std_nmi,mean_purity,std_purity,median_ari,min_ari,max_ari,median_nmi,min_nmi,max_nmi,median_purity,min_purity,max_purity,mean_ts,std_ts,median_ts,min_ts,max_ts,mean_n_unassigned,elapsed_s,elapsed_min,elapsed_max\n";
+const SEARCH_CSV_HEADER: &str = "trial,k,x,t,chi,zeta,rho,target_sampling_rate,neutral_ratio,max_weight,outlier_ref_ratio,chi_buffer,e,n_files,mean_ari,std_ari,mean_nmi,std_nmi,mean_purity,std_purity,median_ari,min_ari,max_ari,median_nmi,min_nmi,max_nmi,median_purity,min_purity,max_purity,mean_ts,std_ts,median_ts,min_ts,max_ts,mean_n_unassigned,elapsed_s,elapsed_min,elapsed_max,kpi_ari,kpi_nmi,kpi_purity,kpi_ts,kpi_outlier_roc_auc,kpi_outlier_ap\n";
 const SEARCH_DETAIL_HEADER: &str = "trial,seed,k,x,t,chi,zeta,rho,target_sampling_rate,neutral_ratio,max_weight,outlier_ref_ratio,chi_buffer,e,file,n_rows,n_features,n_eval,n_noise_true,n_unassigned,n_true_clusters,n_pred_clusters,ari,nmi,purity,ts,outlier_roc_auc,outlier_ap,window_ari,window_nmi,window_purity,elapsed_s\n";
 
 /// KPI einzel run (`eN`) joins `search.csv` / `search_detail.csv` so the box plot can use the same rows.
@@ -895,6 +934,8 @@ pub fn record_einzel_search(
     hp: &HParams,
     seeds: &[u64],
     per_seed: &[Vec<PointEval>],
+    repeat_agg: RepeatAgg,
+    repeat_param: f64,
 ) -> Result<()> {
     if !trial.starts_with('e') || per_seed.is_empty() {
         return Ok(());
@@ -940,6 +981,8 @@ pub fn record_einzel_search(
     let mut seed_nmi = Vec::new();
     let mut seed_purity = Vec::new();
     let mut seed_ts = Vec::new();
+    let mut seed_roc = Vec::new();
+    let mut seed_ap = Vec::new();
     let mut seed_elapsed = Vec::new();
     for files in per_seed {
         if files.is_empty() {
@@ -949,18 +992,22 @@ pub fn record_einzel_search(
         let (nmi, _) = mean_std(&files.iter().map(|e| e.scores.nmi).collect::<Vec<_>>());
         let (purity, _) = mean_std(&files.iter().map(|e| e.scores.purity).collect::<Vec<_>>());
         let (ts, _) = mean_std(&files.iter().map(|e| e.scores.ts).collect::<Vec<_>>());
+        let (roc, _) = mean_std(&files.iter().map(|e| e.outlier_roc_auc).collect::<Vec<_>>());
+        let (ap, _) = mean_std(&files.iter().map(|e| e.outlier_ap).collect::<Vec<_>>());
         let (elapsed, _) = mean_std(&files.iter().map(|e| e.elapsed_s).collect::<Vec<_>>());
         seed_ari.push(ari);
         seed_nmi.push(nmi);
         seed_purity.push(purity);
         seed_ts.push(ts);
+        seed_roc.push(roc);
+        seed_ap.push(ap);
         seed_elapsed.push(elapsed);
     }
     let (elapsed_s, _) = mean_std(&seed_elapsed);
     let elapsed_min = seed_elapsed.iter().copied().fold(f64::INFINITY, f64::min);
     let elapsed_max = seed_elapsed.iter().copied().fold(f64::NEG_INFINITY, f64::max);
     let summary = format!(
-        "{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{}\n",
+        "{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{}\n",
         trial,
         hparam_csv(hp),
         hp.e,
@@ -989,6 +1036,12 @@ pub fn record_einzel_search(
         format!("{elapsed_s:.4}"),
         format!("{elapsed_min:.4}"),
         format!("{elapsed_max:.4}"),
+        fmt_score(repeat_reduce(&seed_ari, repeat_agg, repeat_param)),
+        fmt_score(repeat_reduce(&seed_nmi, repeat_agg, repeat_param)),
+        fmt_score(repeat_reduce(&seed_purity, repeat_agg, repeat_param)),
+        fmt_score(repeat_reduce(&seed_ts, repeat_agg, repeat_param)),
+        fmt_score(repeat_reduce(&seed_roc, repeat_agg, repeat_param)),
+        fmt_score(repeat_reduce(&seed_ap, repeat_agg, repeat_param)),
     );
 
     let mut detail_lines = Vec::new();

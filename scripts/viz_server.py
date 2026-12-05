@@ -492,6 +492,8 @@ def search_replay(folder: Path) -> dict | None:
     return {
         "seed": num("seed", "0"),
         "n_repeats": num("n-repeats", "1"),
+        "repeat_agg": _backtick(text, "repeat_agg") or "penalized-median",
+        "repeat_agg_param": _backtick(text, "repeat_agg_param") or "",
         "window": num("window", "1000"),
         "score_offset": num("score-offset", "0"),
         "chunk_size": num("chunk-size", "16"),
@@ -950,6 +952,21 @@ def validate_params(body: dict) -> dict:
     if ratio not in ("geometric-mean", "max", "min", "mean", "median"):
         raise ValueError("ratio-agg ist ungültig")
     params["ratio_agg"] = ratio
+    repeat = body.get("repeat_agg", "penalized-median")
+    if repeat not in REPEAT_AGG_DEFAULTS:
+        raise ValueError("repeat-agg ist ungültig")
+    params["repeat_agg"] = repeat
+    params["repeat_agg_param"] = _repeat_param(body.get("repeat_agg_param"), repeat, "repeat-agg-param")
+    test_repeat = body.get("test_repeat_agg") or "penalized-median"
+    if test_repeat not in REPEAT_AGG_DEFAULTS:
+        raise ValueError("test-repeat-agg ist ungültig")
+    params["test_repeat_agg"] = test_repeat
+    test_base = test_repeat or repeat
+    params["test_repeat_agg_param"] = _repeat_param(
+        body.get("test_repeat_agg_param"), test_base, "test-repeat-agg-param"
+    )
+    if params.get("arms"):
+        _stamp_repeat(params)
     for name, default in (
         ("outlier_score", "both"),
         ("absolute_outlier_agg", "median"),
@@ -1006,6 +1023,13 @@ ARM_FIELDS = [
     ("weight_labels_by_fit", "fit", [("true", "an"), ("false", "aus")], True),
 ]
 
+REPEAT_AGG_DEFAULTS = {
+    "penalized-median": 0.0,
+    "mean-std": 0.5,
+    "cvar": 0.25,
+    "lower-bound": 1.0,
+}
+
 
 def expand_arms(flags) -> list[dict]:
     if not isinstance(flags, dict):
@@ -1043,6 +1067,26 @@ def expand_arms(flags) -> list[dict]:
         for key, value in fixed.items():
             arm.setdefault(key, value)
     return combos
+
+
+def _repeat_param(raw, agg, name):
+    if raw in (None, ""):
+        return None
+    value = float(parse_number(str(raw), name))
+    if agg == "cvar":
+        if not 0.0 < value <= 1.0:
+            raise ValueError(f"{name} für cvar muss in (0, 1] liegen")
+    elif value < 0.0:
+        raise ValueError(f"{name} muss ≥ 0 sein")
+    return value
+
+
+def _stamp_repeat(params):
+    for arm in params["arms"]:
+        if params.get("repeat_agg_param") is not None:
+            arm["repeat_agg_param"] = params["repeat_agg_param"]
+        if params.get("test_repeat_agg_param") is not None:
+            arm["test_repeat_agg_param"] = params["test_repeat_agg_param"]
 
 
 def parse_arms(raw) -> list[dict]:
@@ -1085,6 +1129,9 @@ def flag_args(params: dict) -> list[str]:
             args.extend(["--test-score-offset", str(params["test_score_offset"])])
         if params.get("test_metric"):
             args.extend(["--test-metric", params["test_metric"]])
+        args.extend(["--test-repeat-agg", params.get("test_repeat_agg") or "penalized-median"])
+        if params.get("test_repeat_agg_param") is not None:
+            args.extend(["--test-repeat-agg-param", str(params["test_repeat_agg_param"])])
         arms = params.get("arms") or []
         custom = len(arms) > 1 or any(len(arm) > 2 for arm in arms)
         if custom:
@@ -1129,6 +1176,8 @@ def flag_args(params: dict) -> list[str]:
             params["seed"],
             "--n-repeats",
             params["n_repeats"],
+            "--repeat-agg",
+            params.get("repeat_agg", "penalized-median"),
             "--window",
             params["window"],
             "--score-offset",
@@ -1139,6 +1188,8 @@ def flag_args(params: dict) -> list[str]:
             params["chunk_size"],
         ]
     )
+    if params.get("repeat_agg_param") is not None:
+        args.extend(["--repeat-agg-param", str(params["repeat_agg_param"])])
     if params.get("ratio_agg", "geometric-mean") != "geometric-mean":
         args.extend(["--ratio-agg", params["ratio_agg"]])
     args.extend(["--outlier-score", params.get("outlier_score", "both")])

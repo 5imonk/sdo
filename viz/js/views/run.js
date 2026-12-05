@@ -11,6 +11,9 @@ import {
   STREAM_FIELDS,
   TRIAL_FIELDS,
   ARM_FIELDS,
+  REPEAT_AGGS,
+  REPEAT_AGG_DEFAULTS,
+  REPEAT_AGG_HELP,
   cloneParams,
   commandsFor,
   expandArms,
@@ -243,23 +246,21 @@ export async function mount(root) {
   );
   const nTrials = el("input", { type: "text", id: "f-trials", value: state.params.n_trials });
   const searchSeed = el("input", { type: "text", id: "f-search-seed", value: state.params.search_seed });
-  const metric = radioValue(
-    "metric",
-    [
-      ["ari", "ari"],
-      ["nmi", "nmi"],
-      ["purity", "purity"],
-      ["ts", "ts"],
-      ["outlier-roc-auc", "ROC"],
-      ["outlier-ap", "AP"],
-    ],
-    state.params.metric,
-    () => {
-      syncSearch();
-      refreshPreview();
-      persist(true);
-    }
-  );
+  const metricOptions = [
+    ["ari", "ari"],
+    ["nmi", "nmi"],
+    ["purity", "purity"],
+    ["ts", "ts"],
+    ["outlier-roc-auc", "ROC"],
+    ["outlier-ap", "AP"],
+  ];
+  const metric = radioValue("metric", metricOptions, state.params.metric, (value) => {
+    state.params.metric = value;
+    if (valMetric) valMetric.value = value;
+    syncSearch();
+    refreshPreview();
+    persist(true);
+  });
   const trialsWrap = el("div", { className: "control", "data-field": "n-trials" }, [
     paramLabel("n-trials", "n-trials", { for: "f-trials" }),
     nTrials,
@@ -315,7 +316,7 @@ export async function mount(root) {
     el("summary", { text: "Differential Evolution" }),
     dePopWrap,
   ]);
-  searchBar.append(heading("Suche", searchMode.wrap), trialsWrap, metricWrap, tpePanel, dePanel, searchMore);
+  searchBar.append(heading("Suche", searchMode.wrap), trialsWrap, tpePanel, dePanel, searchMore);
 
   const specWidgets = {};
 
@@ -634,15 +635,7 @@ export async function mount(root) {
   const valFraction = el("input", { type: "text", id: "f-val-fraction", value: state.params.val_fraction || "0.5" });
   const valOffset = el("input", { type: "text", id: "f-val-offset", value: state.params.score_offset });
   const testOffset = el("input", { type: "text", id: "f-test-offset", value: state.params.test_score_offset || state.params.score_offset });
-  const metricOptions = [
-    ["ts", "ts"],
-    ["ari", "ari"],
-    ["nmi", "nmi"],
-    ["purity", "purity"],
-    ["outlier-roc-auc", "ROC"],
-    ["outlier-ap", "AP"],
-  ];
-  const valMetric = radioValue("val-metric", metricOptions, state.params.experiment ? state.params.metric : "ts", (value) => {
+  const valMetric = radioValue("val-metric", metricOptions, state.params.metric || "ari", (value) => {
     state.params.metric = value;
     metric.value = value;
     refreshPreview();
@@ -650,6 +643,50 @@ export async function mount(root) {
   });
   const testMetric = radioValue("test-metric", metricOptions, state.params.test_metric || "ari", (value) => {
     state.params.test_metric = value;
+    refreshPreview();
+    persist(true);
+  });
+  const repeatAgg = radioValue(
+    "repeat-agg",
+    REPEAT_AGGS,
+    state.params.repeat_agg || "penalized-median",
+    (value) => {
+      state.params.repeat_agg = value;
+      repeatParam.placeholder = REPEAT_AGG_DEFAULTS[value] || "";
+      refreshPreview();
+      persist(true);
+    }
+  );
+  const repeatParam = el("input", {
+    type: "text",
+    id: "f-repeat-param",
+    value: state.params.repeat_agg_param || "",
+    placeholder: REPEAT_AGG_DEFAULTS[state.params.repeat_agg || "penalized-median"] || "0",
+  });
+  repeatParam.addEventListener("input", () => {
+    state.params.repeat_agg_param = repeatParam.value.trim();
+    refreshPreview();
+    persist(true);
+  });
+  const testRepeatAgg = radioValue(
+    "test-repeat-agg",
+    REPEAT_AGGS,
+    state.params.test_repeat_agg || "penalized-median",
+    (value) => {
+      state.params.test_repeat_agg = value;
+      testRepeatParam.placeholder = REPEAT_AGG_DEFAULTS[value] || "";
+      refreshPreview();
+      persist(true);
+    }
+  );
+  const testRepeatParam = el("input", {
+    type: "text",
+    id: "f-test-repeat-param",
+    value: state.params.test_repeat_agg_param || "",
+    placeholder: REPEAT_AGG_DEFAULTS[state.params.test_repeat_agg || "penalized-median"] || "0",
+  });
+  testRepeatParam.addEventListener("input", () => {
+    state.params.test_repeat_agg_param = testRepeatParam.value.trim();
     refreshPreview();
     persist(true);
   });
@@ -666,19 +703,29 @@ export async function mount(root) {
       persist(true);
     }
   );
+  const repeatHelp = () => REPEAT_AGG_HELP[state.params.repeat_agg || "penalized-median"] || "";
+  const testRepeatHelp = () => REPEAT_AGG_HELP[state.params.test_repeat_agg || "penalized-median"] || "";
+  const valOffsetWrap = el("div", { className: "control" }, [paramLabel("score-offset", "score-offset", { for: "f-val-offset" }), valOffset]);
+  const valMetricWrap = el("div", { className: "control" }, [paramLabel("metric", "metric"), valMetric.wrap]);
+  const repeatAggWrap = el("div", { className: "control" }, [liveLabel("repeat-agg", repeatHelp), repeatAgg.wrap]);
+  const repeatParamWrap = el("div", { className: "control" }, [liveLabel("repeat-agg-param", repeatHelp, { for: "f-repeat-param" }), repeatParam]);
+  const testOffsetWrap = el("div", { className: "control" }, [paramLabel("test-score-offset", "test-score-offset", { for: "f-test-offset" }), testOffset]);
+  const testMetricWrap = el("div", { className: "control" }, [paramLabel("test-metric", "test-metric"), testMetric.wrap]);
+  const testRepeatAggWrap = el("div", { className: "control" }, [liveLabel("test-repeat-agg", testRepeatHelp), testRepeatAgg.wrap]);
+  const testRepeatParamWrap = el("div", { className: "control" }, [liveLabel("test-repeat-agg-param", testRepeatHelp, { for: "f-test-repeat-param" }), testRepeatParam]);
+  const valFields = el("div", { className: "stack" });
+  const testFields = el("div", { className: "stack" });
   const experimentPanel = el("details", { className: "panel stack", open: "" }, [
     el("summary", { text: "Experiment" }),
     el("div", { className: "control" }, [paramLabel("Validierungsanteil", "val-fraction", { for: "f-val-fraction" }), valFraction]),
     el("div", { className: "control" }, [paramLabel("Fortsetzen", "test-continue"), testContinue.wrap]),
     el("details", { className: "subpanel", open: "" }, [
       el("summary", { text: "Validation" }),
-      el("div", { className: "control" }, [paramLabel("metric", "metric"), valMetric.wrap]),
-      el("div", { className: "control" }, [paramLabel("score-offset", "score-offset", { for: "f-val-offset" }), valOffset]),
+      valFields,
     ]),
     el("details", { className: "subpanel", open: "" }, [
       el("summary", { text: "Test" }),
-      el("div", { className: "control" }, [paramLabel("test-metric", "test-metric"), testMetric.wrap]),
-      el("div", { className: "control" }, [paramLabel("test-score-offset", "test-score-offset", { for: "f-test-offset" }), testOffset]),
+      testFields,
     ]),
   ]);
   valOffset.addEventListener("input", () => {
@@ -720,6 +767,9 @@ export async function mount(root) {
     heading("Auswertung", runKind.wrap),
     trialControls.n_repeats,
     trialControls.score_offset,
+    metricWrap,
+    repeatAggWrap,
+    repeatParamWrap,
     repeatHint,
     el("details", { className: "subpanel" }, [
       el("summary", { text: "Mehr" }),
@@ -838,6 +888,17 @@ export async function mount(root) {
     restoring = false;
   }
 
+  function placeEvalRows(experiment) {
+    trialControls.score_offset.hidden = experiment;
+    metricWrap.hidden = experiment;
+    if (experiment) {
+      valFields.replaceChildren(valOffsetWrap, valMetricWrap, repeatAggWrap, repeatParamWrap);
+      testFields.replaceChildren(testOffsetWrap, testMetricWrap, testRepeatAggWrap, testRepeatParamWrap);
+    } else {
+      trialControls.n_repeats.after(trialControls.score_offset, metricWrap, repeatAggWrap, repeatParamWrap);
+    }
+  }
+
   function syncSearch(opts = {}) {
     const prev = state.params.search;
     const prevExperiment = state.params.experiment === true;
@@ -879,8 +940,7 @@ export async function mount(root) {
     state.params.search = next;
     state.params.experiment = kind === "experiment";
     experimentPanel.hidden = kind !== "experiment";
-    metricWrap.hidden = kind === "experiment";
-    trialControls.score_offset.hidden = kind === "experiment";
+    placeEvalRows(kind === "experiment");
     if (kind === "experiment" && !prevExperiment) {
       state.params.metric = "ts";
       state.params.test_metric = state.params.test_metric || "ari";
@@ -1004,6 +1064,12 @@ export async function mount(root) {
     testContinue.value = next.test_continue ? "on" : "off";
     valMetric.value = next.metric || "ts";
     testMetric.value = next.test_metric || "ari";
+    repeatAgg.value = next.repeat_agg || "penalized-median";
+    repeatParam.value = next.repeat_agg_param || "";
+    repeatParam.placeholder = REPEAT_AGG_DEFAULTS[repeatAgg.value] || "0";
+    testRepeatAgg.value = next.test_repeat_agg || "penalized-median";
+    testRepeatParam.value = next.test_repeat_agg_param || "";
+    testRepeatParam.placeholder = REPEAT_AGG_DEFAULTS[testRepeatAgg.value] || "0";
     metric.value = next.metric || "ari";
     syncForks();
     sampleMode.value = next.sample || "uniform";
@@ -1286,6 +1352,39 @@ function radioValue(name, options, current, onChange) {
 
 let paramTip = null;
 
+function bindLiveHelp(node, read) {
+  const show = () => {
+    const text = read();
+    if (!text) return;
+    if (!paramTip) {
+      paramTip = document.createElement("div");
+      paramTip.className = "param-tip";
+      paramTip.setAttribute("role", "tooltip");
+      document.body.appendChild(paramTip);
+    }
+    paramTip.textContent = text;
+    paramTip.hidden = false;
+    const rect = node.getBoundingClientRect();
+    const width = 260;
+    const left = Math.max(8, Math.min(rect.left, window.innerWidth - width - 8));
+    paramTip.style.width = `${width}px`;
+    paramTip.style.left = `${left}px`;
+    paramTip.style.top = `${rect.bottom + 6}px`;
+  };
+  const hide = () => {
+    if (paramTip) paramTip.hidden = true;
+  };
+  node.addEventListener("mouseenter", show);
+  node.addEventListener("mouseleave", hide);
+  node.addEventListener("focus", show);
+  node.addEventListener("blur", hide);
+  return node;
+}
+
+function liveLabel(text, read, attrs = {}) {
+  return bindLiveHelp(el("label", { ...attrs, text, tabindex: "0" }), read);
+}
+
 function bindHelp(node, key) {
   const text = HELP[key];
   if (!text) return node;
@@ -1372,6 +1471,8 @@ const TEXT_KEYS = [
   "initial_points",
   "val_fraction",
   "test_score_offset",
+  "repeat_agg_param",
+  "test_repeat_agg_param",
 ];
 
 const BOOL_KEYS = [
@@ -1489,6 +1590,8 @@ function sanitizeParams(raw) {
   ) {
     base.ratio_agg = raw.ratio_agg;
   }
+  if (REPEAT_AGGS.some(([token]) => token === raw.repeat_agg)) base.repeat_agg = raw.repeat_agg;
+  if (REPEAT_AGGS.some(([token]) => token === raw.test_repeat_agg)) base.test_repeat_agg = raw.test_repeat_agg;
   for (const key of ["absolute_outlier_agg", "relative_outlier_agg"]) {
     if (["geometric-mean", "mean", "median", "min", "max"].includes(raw[key])) base[key] = raw[key];
   }

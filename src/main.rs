@@ -26,8 +26,8 @@ use arff::{
     scale_features_unit_box,
 };
 use grid::{
-    expand_grid, mean_std, median_min_max, pick_metric, sample_random, FloatSpec, HParams,
-    RankMetric, SampleKind, SearchMode, SearchSpace, TpeInit, UsizeSpec,
+    expand_grid, mean_std, median_min_max, pick_metric, repeat_reduce, sample_random, FloatSpec,
+    HParams, RankMetric, RepeatAgg, SampleKind, SearchMode, SearchSpace, TpeInit, UsizeSpec,
 };
 use metrics::{
     outlier_detection_after, scores_after, temporal_silhouette, unique_pred_over_time,
@@ -54,6 +54,26 @@ enum RatioAgg {
     Mean,
     Median,
     GeometricMean,
+}
+
+/// CLI form of [`RepeatAgg`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+enum RepeatAggArg {
+    PenalizedMedian,
+    MeanStd,
+    Cvar,
+    LowerBound,
+}
+
+impl RepeatAggArg {
+    fn to_grid(self) -> RepeatAgg {
+        match self {
+            Self::PenalizedMedian => RepeatAgg::PenalizedMedian,
+            Self::MeanStd => RepeatAgg::MeanStd,
+            Self::Cvar => RepeatAgg::Cvar,
+            Self::LowerBound => RepeatAgg::LowerBound,
+        }
+    }
 }
 
 impl RatioAgg {
@@ -217,9 +237,17 @@ struct Args {
     #[arg(long, default_value_t = 0)]
     seed: u64,
     /// Repeated evaluations of the same parameters. Seeds are `seed`, `seed+1`, …
-    /// The trial KPI is the median of those runs.
+    /// The trial KPI reduces those runs with `--repeat-agg`.
     #[arg(long, default_value_t = 1)]
     n_repeats: usize,
+    /// How the per-seed scores collapse into the trial KPI.
+    /// `penalized-median` at `0` is the median. `mean-std` at `0` is the mean.
+    #[arg(long, value_enum, default_value = "penalized-median")]
+    repeat_agg: RepeatAggArg,
+    /// Scalar of `--repeat-agg`. Omitted values use the operator default:
+    /// `0` penalized-median, `0.5` mean-std, `0.25` cvar, `1` lower-bound.
+    #[arg(long)]
+    repeat_agg_param: Option<f64>,
     /// Model seed for the extra scatter run. Drawn at random when omitted.
     /// Not included in the KPI median.
     #[arg(long)]
@@ -345,6 +373,13 @@ struct Args {
     /// KPI reported for the test step. The search still ranks by `--metric`.
     #[arg(long)]
     test_metric: Option<RankMetric>,
+    /// Repeat aggregator of the test step. Omitted values reuse `--repeat-agg`.
+    #[arg(long, value_enum)]
+    test_repeat_agg: Option<RepeatAggArg>,
+    /// Scalar of `--test-repeat-agg`. Omitted values use that operator's default,
+    /// or `--repeat-agg-param` when the test operator itself is omitted.
+    #[arg(long)]
+    test_repeat_agg_param: Option<f64>,
     /// Last-N window of the test step. Omitted values reuse the validation flags.
     #[arg(long)]
     test_window: Option<usize>,
@@ -949,7 +984,44 @@ fn draw_viz_seed(explicit: Option<u64>) -> u64 {
 
 fn span_from(xs: &[f64]) -> ScoreSpan {
     let (median, min, max) = median_min_max(xs);
-    ScoreSpan { median, min, max }
+    ScoreSpan {
+        median,
+        min,
+        max,
+        kpi: median,
+    }
+}
+
+fn span_reduced(xs: &[f64], agg: RepeatAgg, param: f64) -> ScoreSpan {
+    let mut span = span_from(xs);
+    span.kpi = repeat_reduce(xs, agg, param);
+    span
+}
+
+fn resolved_repeat(agg: RepeatAggArg, param: Option<f64>) -> (RepeatAgg, f64) {
+    let grid = agg.to_grid();
+    (grid, param.unwrap_or_else(|| grid.default_param()))
+}
+
+fn validation_repeat(args: &Args) -> (RepeatAgg, f64) {
+    resolved_repeat(args.repeat_agg, args.repeat_agg_param)
+}
+
+fn test_repeat(args: &Args) -> (RepeatAgg, f64) {
+    match args.test_repeat_agg {
+        Some(agg) => resolved_repeat(agg, args.test_repeat_agg_param),
+        None => validation_repeat(args),
+    }
+}
+
+fn check_repeat(flag: &str, agg: RepeatAgg, param: f64) -> Result<()> {
+    if !param.is_finite() || param < 0.0 {
+        bail!("--{flag} must be finite and ≥ 0");
+    }
+    if agg == RepeatAgg::Cvar && (param <= 0.0 || param > 1.0) {
+        bail!("--{flag} for cvar must lie in (0, 1]");
+    }
+    Ok(())
 }
 
 fn median_usize(vals: &[usize]) -> usize {
@@ -1004,6 +1076,8 @@ fn aggregate_file(
 /// Elapsed time is the mean of those per-seed mean file times (scatter excluded).
 fn trial_spans(
     per_seed: &[Vec<PointEval>],
+    agg: RepeatAgg,
+    param: f64,
 ) -> (ScoreSpan, ScoreSpan, ScoreSpan, ScoreSpan, ScoreSpan, ScoreSpan, f64, f64, f64) {
     let mut ari = Vec::with_capacity(per_seed.len());
     let mut nmi = Vec::with_capacity(per_seed.len());
@@ -1031,12 +1105,12 @@ fn trial_spans(
     let (elapsed_s, _) = mean_std(&elapsed);
     let elapsed_span = span_from(&elapsed);
     (
-        span_from(&ari),
-        span_from(&nmi),
-        span_from(&purity),
-        span_from(&ts),
-        span_from(&roc),
-        span_from(&ap),
+        span_reduced(&ari, agg, param),
+        span_reduced(&nmi, agg, param),
+        span_reduced(&purity, agg, param),
+        span_reduced(&ts, agg, param),
+        span_reduced(&roc, agg, param),
+        span_reduced(&ap, agg, param),
         elapsed_s,
         elapsed_span.min,
         elapsed_span.max,
@@ -1094,7 +1168,9 @@ fn eval_trial_across_files(
         eprintln!("skip trial {trial_no}: no successful dataset runs");
         return None;
     }
-    let (ari, nmi, purity, ts, roc, ap, elapsed_s, elapsed_min, elapsed_max) = trial_spans(&per_seed);
+    let (repeat_agg, repeat_param) = validation_repeat(args);
+    let (ari, nmi, purity, ts, roc, ap, elapsed_s, elapsed_min, elapsed_max) =
+        trial_spans(&per_seed, repeat_agg, repeat_param);
     let mut file_order: Vec<String> = Vec::new();
     for files_one_seed in &per_seed {
         for ev in files_one_seed {
@@ -1153,6 +1229,12 @@ fn eval_trial_across_files(
         max_ts: ts.max,
         median_outlier_roc_auc: roc.median,
         median_outlier_ap: ap.median,
+        kpi_ari: ari.kpi,
+        kpi_nmi: nmi.kpi,
+        kpi_purity: purity.kpi,
+        kpi_ts: ts.kpi,
+        kpi_outlier_roc_auc: roc.kpi,
+        kpi_outlier_ap: ap.kpi,
         mean_n_unassigned,
         elapsed_s,
         elapsed_min,
@@ -1292,12 +1374,12 @@ fn run_search_into(
                     Some(row) => {
                         let score = pick_metric(
                             args.metric,
-                            row.median_ari,
-                            row.median_nmi,
-                            row.median_purity,
-                            row.median_ts,
-                            row.median_outlier_roc_auc,
-                            row.median_outlier_ap,
+                            row.kpi_ari,
+                            row.kpi_nmi,
+                            row.kpi_purity,
+                            row.kpi_ts,
+                            row.kpi_outlier_roc_auc,
+                            row.kpi_outlier_ap,
                         );
                         trial_rows.push(row);
                         Ok(Some(score))
@@ -1328,12 +1410,12 @@ fn run_search_into(
                         Some(row) => {
                             let score = pick_metric(
                                 args.metric,
-                                row.median_ari,
-                                row.median_nmi,
-                                row.median_purity,
-                                row.median_ts,
-                                row.median_outlier_roc_auc,
-                                row.median_outlier_ap,
+                                row.kpi_ari,
+                                row.kpi_nmi,
+                                row.kpi_purity,
+                                row.kpi_ts,
+                                row.kpi_outlier_roc_auc,
+                                row.kpi_outlier_ap,
                             );
                             trial_rows.push(row);
                             Ok(Some(score))
@@ -1354,26 +1436,27 @@ fn run_search_into(
     trial_rows.sort_by(|a, b| {
         let va = pick_metric(
             args.metric,
-            a.median_ari,
-            a.median_nmi,
-            a.median_purity,
-            a.median_ts,
-            a.median_outlier_roc_auc,
-            a.median_outlier_ap,
+            a.kpi_ari,
+            a.kpi_nmi,
+            a.kpi_purity,
+            a.kpi_ts,
+            a.kpi_outlier_roc_auc,
+            a.kpi_outlier_ap,
         );
         let vb = pick_metric(
             args.metric,
-            b.median_ari,
-            b.median_nmi,
-            b.median_purity,
-            b.median_ts,
-            b.median_outlier_roc_auc,
-            b.median_outlier_ap,
+            b.kpi_ari,
+            b.kpi_nmi,
+            b.kpi_purity,
+            b.kpi_ts,
+            b.kpi_outlier_roc_auc,
+            b.kpi_outlier_ap,
         );
         better_metric(va, vb)
     });
 
     let (weighted_sampling, weighted_observe) = args.ipw_flags();
+    let (repeat_agg, repeat_param) = validation_repeat(args);
     write_search_reports(
         report_root,
         &trial_rows,
@@ -1394,6 +1477,8 @@ fn run_search_into(
             score_offset: args.score_offset,
             seed: args.seed,
             n_repeats: args.n_repeats,
+            repeat_agg: repeat_agg.as_str().to_string(),
+            repeat_agg_param: repeat_param,
             batch_mode: args.batch_mode.clone(),
             chunk_size: args.chunk_size,
             weighted_sampling,
@@ -1427,18 +1512,19 @@ fn run_search_into(
 
     let best = &trial_rows[0];
     eprintln!(
-        "best trial {}: {} median_{}={}",
+        "best trial {}: {} {}_{}={}",
         best.trial,
         hp_brief(&best.hparams),
+        repeat_agg.as_str(),
         args.metric.as_str(),
         fmt_f(pick_metric(
             args.metric,
-            best.median_ari,
-            best.median_nmi,
-            best.median_purity,
-            best.median_ts,
-            best.median_outlier_roc_auc,
-            best.median_outlier_ap,
+            best.kpi_ari,
+            best.kpi_nmi,
+            best.kpi_purity,
+            best.kpi_ts,
+            best.kpi_outlier_roc_auc,
+            best.kpi_outlier_ap,
         )),
     );
     eprintln!(
@@ -1545,6 +1631,18 @@ fn apply_arm(args: &Args, arm: &experiment::ArmSpec) -> Result<Args> {
     if let Some(v) = arm.outlier_ref_prob {
         out.outlier_ref_prob = v;
     }
+    if let Some(v) = &arm.repeat_agg {
+        out.repeat_agg = parse_repeat(v)?;
+    }
+    if let Some(v) = arm.repeat_agg_param {
+        out.repeat_agg_param = Some(v);
+    }
+    if let Some(v) = &arm.test_repeat_agg {
+        out.test_repeat_agg = Some(parse_repeat(v)?);
+    }
+    if let Some(v) = arm.test_repeat_agg_param {
+        out.test_repeat_agg_param = Some(v);
+    }
     if let Some(v) = arm.label_outliers {
         out.label_outliers = v;
     }
@@ -1573,6 +1671,16 @@ fn apply_arm(args: &Args, arm: &experiment::ArmSpec) -> Result<Args> {
         out.test_ts_window = Some(v);
     }
     Ok(out)
+}
+
+fn parse_repeat(s: &str) -> Result<RepeatAggArg> {
+    Ok(match s {
+        "penalized-median" => RepeatAggArg::PenalizedMedian,
+        "mean-std" => RepeatAggArg::MeanStd,
+        "cvar" => RepeatAggArg::Cvar,
+        "lower-bound" => RepeatAggArg::LowerBound,
+        other => bail!("unknown repeat aggregator {other}"),
+    })
 }
 
 fn parse_ratio(s: &str) -> Result<RatioAgg> {
@@ -1652,6 +1760,10 @@ fn run_experiment(args: &Args, files: &[PathBuf], report_root: &Path) -> Result<
             outlier_ref_prob: None,
             label_outliers: None,
             weight_labels_by_fit: None,
+            repeat_agg: None,
+            repeat_agg_param: None,
+            test_repeat_agg: None,
+            test_repeat_agg_param: None,
             test_continue: None,
             test_score_offset: None,
             test_window: None,
@@ -1717,16 +1829,18 @@ fn run_experiment(args: &Args, files: &[PathBuf], report_root: &Path) -> Result<
             }
             per_seed.push(evals);
         }
-        let (ari, nmi, purity, ts, roc, ap, _, _, _) = trial_spans(&per_seed);
+        let (test_agg, test_param) = test_repeat(&tested);
+        let (ari, nmi, purity, ts, roc, ap, _, _, _) =
+            trial_spans(&per_seed, test_agg, test_param);
         let test_metric = tested.test_metric.unwrap_or(tested.metric);
         let test_kpi = pick_metric(
             test_metric,
-            ari.median,
-            nmi.median,
-            purity.median,
-            ts.median,
-            roc.median,
-            ap.median,
+            ari.kpi,
+            nmi.kpi,
+            purity.kpi,
+            ts.kpi,
+            roc.kpi,
+            ap.kpi,
         );
         experiment::write_test_csv(
             &dir,
@@ -1824,6 +1938,10 @@ fn main() -> Result<()> {
     if args.n_repeats == 0 {
         bail!("--n-repeats must be > 0");
     }
+    let (repeat_agg, repeat_param) = validation_repeat(&args);
+    check_repeat("repeat-agg-param", repeat_agg, repeat_param)?;
+    let (test_agg, test_param) = test_repeat(&args);
+    check_repeat("test-repeat-agg-param", test_agg, test_param)?;
     if !args.outlier_ref_prob.is_finite()
         || args.outlier_ref_prob <= 0.0
         || args.outlier_ref_prob >= 1.0
@@ -1879,6 +1997,7 @@ fn main() -> Result<()> {
             median: f64::NAN,
             min: f64::NAN,
             max: f64::NAN,
+            kpi: f64::NAN,
         };
         let mut summaries = Vec::with_capacity(files.len());
         let mut times = Vec::with_capacity(files.len());
@@ -1888,6 +2007,7 @@ fn main() -> Result<()> {
                 median: v,
                 min: v,
                 max: v,
+                kpi: v,
             };
             times.push(result.eval.elapsed_s);
             summaries.push(SummaryFile {
@@ -2014,7 +2134,9 @@ fn main() -> Result<()> {
         }
     }
 
-    let (ari, nmi, purity, ts, _, _, elapsed_s, elapsed_min, elapsed_max) = trial_spans(&per_seed);
+    let (repeat_agg, repeat_param) = validation_repeat(&args);
+    let (ari, nmi, purity, ts, _, _, elapsed_s, elapsed_min, elapsed_max) =
+        trial_spans(&per_seed, repeat_agg, repeat_param);
     let mut summaries = Vec::with_capacity(results.len());
     for (i, mut result) in results.into_iter().enumerate() {
         let (eval, file_ari, file_nmi, file_purity, file_ts) = aggregate_file(&per_seed, i);
@@ -2028,16 +2150,21 @@ fn main() -> Result<()> {
         });
     }
     eprintln!(
-        "KPI median ARI={} ({}–{}) NMI={} ({}–{}) purity={} ({}–{}) TS={} ({}–{}) over {} repeats ({:.2}s)",
+        "KPI {} ARI={} median={} ({}–{}) NMI={} median={} ({}–{}) purity={} median={} ({}–{}) TS={} median={} ({}–{}) over {} repeats ({:.2}s)",
+        repeat_agg.as_str(),
+        fmt_f(ari.kpi),
         fmt_f(ari.median),
         fmt_f(ari.min),
         fmt_f(ari.max),
+        fmt_f(nmi.kpi),
         fmt_f(nmi.median),
         fmt_f(nmi.min),
         fmt_f(nmi.max),
+        fmt_f(purity.kpi),
         fmt_f(purity.median),
         fmt_f(purity.min),
         fmt_f(purity.max),
+        fmt_f(ts.kpi),
         fmt_f(ts.median),
         fmt_f(ts.min),
         fmt_f(ts.max),
@@ -2077,7 +2204,15 @@ fn main() -> Result<()> {
         args.reverse_warmup,
     )?;
     if trial.is_einzel() {
-        record_einzel_search(&report_root, trial.as_str(), &hp, &seeds, &per_seed)?;
+        record_einzel_search(
+            &report_root,
+            trial.as_str(),
+            &hp,
+            &seeds,
+            &per_seed,
+            repeat_agg,
+            repeat_param,
+        )?;
     }
     let become_active = trial.is_einzel() || args.activate;
     if become_active {
