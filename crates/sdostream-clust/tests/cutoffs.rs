@@ -59,28 +59,28 @@ fn chi_resolves_proportion_and_absolute() {
 
 #[test]
 fn chi_buffer_resolves_count_fraction_and_zeta() {
-    use sdostream_clust::ChiBuffer;
     // k=20, ρ=0.4 → n_active = 20 − 8 = 12, cap = 11. χ = max(3, floor(0.2·20)) = 4.
     let cfg = SdoStreamClustConfig::new(20, 3, 0.4, 0, 10.0, 1, 0.2, 0.5);
     assert_eq!(cfg.effective_buffer(), 1);
     assert_eq!(cfg.effective_reach(), 5);
-    let cfg = cfg.with_chi_buffer(ChiBuffer::Fraction(0.5));
+    let cfg = cfg.with_chi_buffer(0.5);
     assert_eq!(cfg.effective_buffer(), 2);
     assert_eq!(cfg.effective_reach(), 6);
     // ceil(0.1 · 4) = 1, not 0.
-    let cfg = cfg.with_chi_buffer(ChiBuffer::Fraction(0.1));
+    let cfg = cfg.with_chi_buffer(0.1);
     assert_eq!(cfg.effective_buffer(), 1);
     assert_eq!(cfg.effective_reach(), 5);
-    let cfg = cfg.with_chi_buffer(ChiBuffer::Count(100));
+    let cfg = cfg.with_chi_buffer(0.0);
+    assert_eq!(cfg.effective_buffer(), 0);
+    assert!(cfg.validate().is_ok());
+    let cfg = cfg.with_chi_buffer(100.0);
     assert_eq!(cfg.effective_reach(), 11);
     let cfg = cfg.with_zeta(1.0);
     assert_eq!(cfg.effective_buffer(), 0);
     assert_eq!(cfg.effective_reach(), 4);
-    let bad = SdoStreamClustConfig::new(20, 3, 0.4, 0, 10.0, 1, 0.2, 0.5)
-        .with_chi_buffer(ChiBuffer::Fraction(0.0));
+    let bad = SdoStreamClustConfig::new(20, 3, 0.4, 0, 10.0, 1, 0.2, 0.5).with_chi_buffer(-1.0);
     assert!(bad.validate().is_err());
-    let bad = SdoStreamClustConfig::new(20, 3, 0.4, 0, 10.0, 1, 0.2, 0.5)
-        .with_chi_buffer(ChiBuffer::Fraction(1.5));
+    let bad = SdoStreamClustConfig::new(20, 3, 0.4, 0, 10.0, 1, 0.2, 0.5).with_chi_buffer(1.5);
     assert!(bad.validate().is_err());
 }
 
@@ -304,9 +304,8 @@ fn eight_points() -> InitialModelSpec {
 
 #[test]
 fn zeta_one_ignores_buffer_so_lists_stay_at_chi() {
-    use sdostream_clust::ChiBuffer;
     let cfg = SdoStreamClustConfig::new(8, 3, 0.0, 0, 10.0, 1, 3.0, 1.0)
-        .with_chi_buffer(ChiBuffer::Count(5))
+        .with_chi_buffer(5.0)
         .with_initial(eight_points());
     assert_eq!(cfg.effective_reach(), 3);
     let mut clust = SdoStreamClust::new(cfg).unwrap();
@@ -322,12 +321,11 @@ fn zeta_one_ignores_buffer_so_lists_stay_at_chi() {
 
 #[test]
 fn buffer_lists_the_other_blob_without_merging_it() {
-    use sdostream_clust::ChiBuffer;
     // ζ = 0 → final is the neighbor-median, about the local spacing (~0.3).
     // reach = χ+1 = 4, so each blob's list contains the other blob (~10 away).
     // That candidate is not an edge. With buffer 0 the other blob is not even a candidate.
     let wide = SdoStreamClustConfig::new(8, 3, 0.0, 0, 10.0, 1, 3.0, 0.0)
-        .with_chi_buffer(ChiBuffer::Count(1))
+        .with_chi_buffer(1.0)
         .with_e(1)
         .with_initial(eight_points());
     let mut clust = SdoStreamClust::new(wide).unwrap();
@@ -355,7 +353,7 @@ fn buffer_lists_the_other_blob_without_merging_it() {
     assert_eq!(clust.clusters().len(), 2);
 
     let tight = SdoStreamClustConfig::new(8, 3, 0.0, 0, 10.0, 1, 3.0, 0.0)
-        .with_chi_buffer(ChiBuffer::Count(0))
+        .with_chi_buffer(0.0)
         .with_e(1)
         .with_initial(eight_points());
     let mut clust = SdoStreamClust::new(tight).unwrap();

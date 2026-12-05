@@ -27,8 +27,8 @@ Nur **aktive** Observer. Graph-Cutoffs kommen aus dem Stream-`CutoffCache` (Acti
 
 ```text
 buffer = 0                          wenn ζ = 1
-       = ChiBuffer::Count(n)        sonst, Default n = 1
-       = ceil(p · χ)                bei ChiBuffer::Fraction(p), p in (0, 1] (mindestens 1)
+       = n                          bei ganzzahligem chi_buffer = n ≥ 0 (Default 1; 0 hält die Liste bei χ)
+       = ceil(p · χ)                bei chi_buffer = p in (0, 1) (mindestens 1)
 reach  = min(χ + buffer, n_active − 1)
 
 final(o) = ζ · graph_cutoff(o)
@@ -45,7 +45,7 @@ Iterative DFS über die Kanten. Eine Komponente zählt als Cluster, wenn ihre Gr
 | Parameter | Bedeutung |
 | --- | --- |
 | `chi` | Anteil in `(0, 1]` → `max(3, ⌊chi·k⌋)`, oder absolute Ganzzahl `≥ 3` |
-| `chi_buffer` | `Count(n)` (Default `1`) oder `Fraction(p)` von χ. Bei `ζ = 1` effektiv `0` |
+| `chi_buffer` | eine Zahl: `(0, 1)` → Anteil von χ, Ganzzahl `≥ 0` → absolute Extra-Ränge (Default `1`). Bei `ζ = 1` effektiv `0` |
 | `zeta` | Mix in `[0, 1]` |
 | `e` | Mindestgröße, Konstruktor setzt `3` |
 

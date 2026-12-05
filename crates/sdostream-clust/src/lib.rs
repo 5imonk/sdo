@@ -16,7 +16,7 @@ pub mod pipeline;
 mod stream;
 
 pub use batch::{ClustStepOutcome, OUTLIER_LABEL, UNASSIGNED_LABEL};
-pub use config::{ChiBuffer, SdoStreamClustConfig};
+pub use config::SdoStreamClustConfig;
 pub use error::{Result, SdoStreamClustError};
 pub use learn::{learn, learn_point};
 pub use model::{ObserverScatterPoint, SdoStreamClustModel};

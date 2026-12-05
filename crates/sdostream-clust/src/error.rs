@@ -12,6 +12,6 @@ pub enum SdoStreamClustError {
     InvalidZeta { zeta: f64 },
     #[error("e must be a positive integer, got {e}")]
     InvalidE { e: usize },
-    #[error("chi buffer fraction must be in (0, 1], got {buffer}")]
+    #[error("chi buffer must be in (0, 1) or a non-negative integer, got {buffer}")]
     InvalidChiBuffer { buffer: f64 },
 }
