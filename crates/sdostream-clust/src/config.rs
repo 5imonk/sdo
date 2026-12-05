@@ -45,8 +45,8 @@ impl SdoStreamClustConfig {
             zeta,
             chi_buffer: 1.0,
             e: 3,
-            label_outliers: false,
-            weight_labels_by_fit: false,
+            label_outliers: true,
+            weight_labels_by_fit: true,
         }
     }
 

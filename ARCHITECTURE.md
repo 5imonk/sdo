@@ -342,7 +342,7 @@ flowchart TB
 | Typ | Rolle |
 | --- | ----- |
 | `SdoStreamClust` | Fassade; Outcomes inkl. Cluster-Label |
-| `SdoStreamClustConfig` | `stream` + `chi`, `chi_buffer`, `zeta`, `e` |
+| `SdoStreamClustConfig` | `stream` + `chi`, `chi_buffer`, `zeta`, `e`; `label_outliers` und `weight_labels_by_fit` (Default beide `true`) |
 | `SdoStreamClustModel` | Stream + `ClusterGraph` + Labels; setzt `cutoff_config` + Active-Graph |
 | `ClusterGraph` | DFS über ζ-Final-Cutoffs; Größe ≥ `e` |
 
