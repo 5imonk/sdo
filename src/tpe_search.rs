@@ -166,7 +166,9 @@ where
         .group(true)
         .build()
         .map_err(|e| anyhow::anyhow!("TPE sampler: {e}"))?;
-    let study: Study<f64> = Study::builder().maximize().sampler(sampler).build();
+    // TPE ranks smaller values as better. The study therefore minimizes `-score`,
+    // which maximizes the KPI. Callers still receive the original score.
+    let study: Study<f64> = Study::builder().minimize().sampler(sampler).build();
 
     let max_attempts = n_trials.saturating_mul(MAX_RESAMPLE).max(MAX_RESAMPLE);
     let mut completed = Vec::with_capacity(n_trials);
@@ -203,7 +205,7 @@ where
                     study.fail_trial(trial, "non-finite metric");
                     continue;
                 }
-                study.complete_trial(trial, score);
+                study.complete_trial(trial, -score);
                 completed.push((trial_no, hp, score));
             }
             None => {
