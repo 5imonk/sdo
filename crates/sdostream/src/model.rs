@@ -6,7 +6,6 @@ use sdo::{
     observer_gt, ActiveCutoff, DuplicateKey, ObserverHandle, ObserverIndex, SdoError, SdoModel,
 };
 
-use crate::complementarity::ComplementarityParams;
 use crate::complementarity::ComplementarityRatioAgg;
 use crate::config::{OutlierScoreMode, SdoStreamConfig};
 use crate::cutoff::CutoffCache;
@@ -56,20 +55,19 @@ pub struct OutlierSettings {
     pub mode: OutlierScoreMode,
     pub absolute_agg: ComplementarityRatioAgg,
     pub relative_agg: ComplementarityRatioAgg,
-    pub relative: ComplementarityParams,
+    /// `γ = artanh(outlier_ref_prob) / outlier_ref_ratio`.
+    pub relative_scale: f64,
 }
 
 impl OutlierSettings {
     pub fn from_config(config: &SdoStreamConfig) -> Self {
+        let prob = config.outlier_ref_prob.clamp(f64::MIN_POSITIVE, 1.0 - f64::EPSILON);
+        let ratio = config.outlier_ref_ratio.max(f64::MIN_POSITIVE);
         Self {
             mode: config.outlier_score_mode,
             absolute_agg: config.absolute_outlier_agg,
             relative_agg: config.relative_outlier_agg,
-            relative: ComplementarityParams::new(
-                config.outlier_neutral_ratio.max(f64::MIN_POSITIVE),
-                config.outlier_max_weight.max(1.0 + f64::EPSILON),
-                config.relative_outlier_agg,
-            ),
+            relative_scale: prob.atanh() / ratio,
         }
     }
 

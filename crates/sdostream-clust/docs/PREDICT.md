@@ -7,7 +7,7 @@ Die Outlier-Scores sind dieselben wie im Stream (`OutlierScores`), siehe [PREDIC
 Zwei Flags auf `SdoStreamClustConfig`:
 
 - `label_outliers`: wenn der relative Score `> 0.5`, wird das Label `OUTLIER_LABEL` (`-1`). Der relative Score wird dafür auch im Modus `Absolute` berechnet, aber nicht ausgegeben.
-- `weight_labels_by_fit`: Label-Masse jedes Beobachters mal Fit `1 - w_ω / outlier_max_weight`. Wirkt nur, wenn der Ausgabemodus nicht `Absolute` ist.
+- `weight_labels_by_fit`: Label-Masse jedes Beobachters mal Fit `1 - p_ω`, wobei `p_ω` die relative Outlier-Wahrscheinlichkeit dieses Beobachters ist. Wirkt nur, wenn der Ausgabemodus nicht `Absolute` ist.
 
 Active-Cutoffs für Rang `x` (relativer Score) und `χ` (Graph) kommen aus einer Active-Nachbarschaft der Länge `max(x, χ)`.
 

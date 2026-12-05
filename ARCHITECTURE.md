@@ -376,7 +376,7 @@ Pipeline: `process_core` → **cluster fit** (Active sync, Graph-Cutoffs, DFS, L
 | **CutoffCache** (`sdostream`) | Density (x-ter liver Nachbar), Graph (χ-ter aktiver Nachbar), Active-x (x-ter aktiver Nachbar, relativer Outlier-Score). χ, `reach` und Active-x aus einer Active-kNN der Länge `max(χ, reach, active_x)` |
 | **Live-Graph** | Materialisierte kNN-Listen aller Tree-Observer (`k_max = x`) |
 | **Active-Graph** | Dasselbe nur über SDO-aktive Membership (`k_max = max(reach, χ, active_x)`). `reach` ist die Cluster-Kandidatenlänge |
-| **OutlierScores** | `absolute` (Distanz-Aggregat, Default Median) und `relative` (eigene Complementarity-Parameter, Default GeometricMean). Modus `Both` / `Absolute` / `Relative` |
+| **OutlierScores** | `absolute` (Distanz-Aggregat, Default Median) und `relative` (Wahrscheinlichkeit `tanh(γ · agg(d / cutoff_active_x))`, `γ = artanh(outlier_ref_prob) / outlier_ref_ratio`, Defaults `0.5` und `5`, Agg GeometricMean). Modus `Both` / `Absolute` / `Relative` |
 | **RkNN** | Reverse-kNN: wer hat den Query-Punkt / Observer in seiner Forward-kNN? |
 
 ---

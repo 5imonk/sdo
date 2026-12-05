@@ -40,4 +40,8 @@ pub enum SdoStreamError {
     InvalidNeutralRatio { neutral_ratio: f64 },
     #[error("max_weight must be finite and > 1, got {max_weight}")]
     InvalidMaxWeight { max_weight: f64 },
+    #[error("outlier_ref_prob must be finite and in (0, 1), got {prob}")]
+    InvalidOutlierRefProb { prob: f64 },
+    #[error("outlier_ref_ratio must be finite and > 0, got {ratio}")]
+    InvalidOutlierRefRatio { ratio: f64 },
 }

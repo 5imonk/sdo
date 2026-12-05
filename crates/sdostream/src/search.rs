@@ -183,12 +183,20 @@ fn absolute_from_distances(
     aggregate_ratios(distances, agg)
 }
 
+/// `tanh(γ · r)` with `γ = artanh(ref_prob) / ref_ratio`. In `(0, 1)` for finite `r > 0`.
+pub(crate) fn relative_outlier_score(r: f64, scale: f64) -> Option<f64> {
+    if !r.is_finite() || r < 0.0 {
+        return None;
+    }
+    let p = (scale * r).tanh();
+    (p.is_finite() && (0.0..=1.0).contains(&p)).then_some(p)
+}
+
 fn relative_from_neighbors(
     neighbors: &[(ObserverIndex, f64)],
     model: &SdoStreamModel,
     settings: OutlierSettings,
 ) -> Option<f64> {
-    let params = settings.relative;
     let mut ratios = Vec::with_capacity(neighbors.len());
     for &(obs, d) in neighbors {
         if !d.is_finite() || d < 0.0 {
@@ -202,25 +210,22 @@ fn relative_from_neighbors(
         }
     }
     let r = aggregate_ratios(&ratios, settings.relative_agg)?;
-    let w = params.max_weight * (params.scale * r).tanh();
-    (w.is_finite() && w > 0.0).then_some(w)
+    relative_outlier_score(r, settings.relative_scale)
 }
 
-/// Per-observer fit `1 - w_ω / max_weight` for label weighting.
+/// Per-observer fit `1 - p_ω` for label weighting. `p_ω` is the relative outlier probability.
 pub fn observer_fits(
     neighbors: &[(ObserverIndex, f64)],
     model: &SdoStreamModel,
 ) -> Vec<(ObserverIndex, f64)> {
-    let params = model.outlier_settings().relative;
+    let scale = model.outlier_settings().relative_scale;
     let mut out = Vec::with_capacity(neighbors.len());
     for &(obs, d) in neighbors {
         let fit = match model.model_active_x_cutoff(obs) {
             Some(c) if d.is_finite() && d >= 0.0 && c.is_finite() && c > 0.0 => {
-                let w = params.max_weight * (params.scale * (d / c)).tanh();
-                if w.is_finite() {
-                    (1.0 - w / params.max_weight).clamp(0.0, 1.0)
-                } else {
-                    1.0
+                match relative_outlier_score(d / c, scale) {
+                    Some(p) => (1.0 - p).clamp(0.0, 1.0),
+                    None => 1.0,
                 }
             }
             _ => 1.0,
@@ -405,5 +410,17 @@ mod tests {
                 "point={point:?}: score_point={scored} vs manual={manual}"
             );
         }
+    }
+
+    #[test]
+    fn relative_score_matches_ref_prob_at_ref_ratio() {
+        let prob = 0.5_f64;
+        let ratio = 5.0_f64;
+        let scale = prob.atanh() / ratio;
+        let at = relative_outlier_score(ratio, scale).unwrap();
+        assert!((at - prob).abs() < 1e-12);
+        let below = relative_outlier_score(1.0, scale).unwrap();
+        let above = relative_outlier_score(20.0, scale).unwrap();
+        assert!(below > 0.0 && below < prob && above > prob && above < 1.0);
     }
 }

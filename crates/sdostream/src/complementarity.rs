@@ -1,7 +1,7 @@
 //! Complementarity weights for sampling (`w(p)`) and observe hits (`w(o)`).
 //!
-//! The relative outlier score uses the same `tanh` shape with its own
-//! `outlier_neutral_ratio`, `outlier_max_weight` and `relative_outlier_agg`.
+//! The relative outlier score is a separate probability curve
+//! (`outlier_ref_prob`, `outlier_ref_ratio`); it does not use these weights.
 //!
 //! ```text
 //! r = agg_j ( d(·, o_j) / cutoff_x(o_j) )

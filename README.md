@@ -87,6 +87,7 @@ let scores_only = stream.score(&data, n_rows)?;
 | `sample_repair` | Mid-batch `w(p)` repair: `Full` (default), `Candidate`, or `Frozen` |
 | `importance_weighted_observe` | Weight observe increments by `w(o)` (default **false**) |
 | `neutral_ratio` / `max_weight` | IPW curve (`1.0` / `2.0`) |
+| `outlier_ref_prob` / `outlier_ref_ratio` | Relative score equals `outlier_ref_prob` at this multiple of the active-`x` cutoff (`0.5` / `5.0`). One scale `γ`; keep the probability fixed when tuning the ratio |
 | `complementarity_ratio_agg` | Aggregate for `r = agg(d/cutoff_x)` (default geometric mean) |
 
 ## Parameters (batch `sdo`)

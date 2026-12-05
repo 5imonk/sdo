@@ -85,10 +85,14 @@ pub struct SdoStreamConfig {
     pub absolute_outlier_agg: ComplementarityRatioAgg,
     /// Aggregator for relative-score ratios `d / cutoff` (default: geometric mean).
     pub relative_outlier_agg: ComplementarityRatioAgg,
-    /// Density ratio at which the relative outlier score is neutral (`w = 1`).
-    pub outlier_neutral_ratio: f64,
-    /// Asymptotic maximum of the relative outlier score.
-    pub outlier_max_weight: f64,
+    /// Relative score at `r = outlier_ref_ratio` (default `0.5`).
+    ///
+    /// Coupled with [`Self::outlier_ref_ratio`]: both set the single scale
+    /// `γ = artanh(outlier_ref_prob) / outlier_ref_ratio`. Fix this and tune the ratio.
+    pub outlier_ref_prob: f64,
+    /// Multiple of the active-`x` cutoff at which the relative score equals
+    /// [`Self::outlier_ref_prob`] (default `5.0`). Must be finite and `> 0`.
+    pub outlier_ref_ratio: f64,
 }
 
 impl SdoStreamConfig {
@@ -108,8 +112,8 @@ impl SdoStreamConfig {
             outlier_score_mode: OutlierScoreMode::Both,
             absolute_outlier_agg: ComplementarityRatioAgg::Median,
             relative_outlier_agg: ComplementarityRatioAgg::GeometricMean,
-            outlier_neutral_ratio: 1.0,
-            outlier_max_weight: 2.0,
+            outlier_ref_prob: 0.5,
+            outlier_ref_ratio: 5.0,
         }
     }
 
@@ -209,13 +213,13 @@ impl SdoStreamConfig {
         self
     }
 
-    pub fn with_outlier_neutral_ratio(mut self, outlier_neutral_ratio: f64) -> Self {
-        self.outlier_neutral_ratio = outlier_neutral_ratio;
+    pub fn with_outlier_ref_prob(mut self, outlier_ref_prob: f64) -> Self {
+        self.outlier_ref_prob = outlier_ref_prob;
         self
     }
 
-    pub fn with_outlier_max_weight(mut self, outlier_max_weight: f64) -> Self {
-        self.outlier_max_weight = outlier_max_weight;
+    pub fn with_outlier_ref_ratio(mut self, outlier_ref_ratio: f64) -> Self {
+        self.outlier_ref_ratio = outlier_ref_ratio;
         self
     }
 
@@ -275,14 +279,17 @@ impl SdoStreamConfig {
             }
         }
         if self.uses_relative_outlier() {
-            if !self.outlier_neutral_ratio.is_finite() || self.outlier_neutral_ratio <= 0.0 {
-                return Err(SdoStreamError::InvalidNeutralRatio {
-                    neutral_ratio: self.outlier_neutral_ratio,
+            if !self.outlier_ref_prob.is_finite()
+                || self.outlier_ref_prob <= 0.0
+                || self.outlier_ref_prob >= 1.0
+            {
+                return Err(SdoStreamError::InvalidOutlierRefProb {
+                    prob: self.outlier_ref_prob,
                 });
             }
-            if !self.outlier_max_weight.is_finite() || self.outlier_max_weight <= 1.0 {
-                return Err(SdoStreamError::InvalidMaxWeight {
-                    max_weight: self.outlier_max_weight,
+            if !self.outlier_ref_ratio.is_finite() || self.outlier_ref_ratio <= 0.0 {
+                return Err(SdoStreamError::InvalidOutlierRefRatio {
+                    ratio: self.outlier_ref_ratio,
                 });
             }
         }
