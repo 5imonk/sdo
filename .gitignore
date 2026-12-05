@@ -5,6 +5,8 @@ flamegraph.svg
 
 /experiments/**
 
+/thesis/**
+
 *.png
 *.jpg
 *.jpeg

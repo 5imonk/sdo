@@ -9,6 +9,10 @@ Kurzkontext für Arbeit an diesem Workspace. Fachliche Architektur: [ARCHITECTUR
 - Sprache im Dialog mit dem Maintainer: **Deutsch**. Code/API-Kommentare und öffentliche Docs: README eher Englisch, ARCHITECTURE eher Deutsch — bestehende Konvention beibehalten.
 - Keine Secrets committen; keine Force-Pushes auf `main`; Commits nur auf ausdrückliche Anweisung.
 
+## Thesis
+
+Im Ordner [`thesis/`](thesis/) liegt die LaTeX-Fassung der Thesis (`thesis.tex`). Sie ist für den größten Teil die fachliche Quelle dieses Codes: Semantik, Formeln und Begründungen dort nachschlagen, bevor Annahmen über die Implementierung getroffen werden. Code und Thesis können auseinanderlaufen; bei Widerspruch den Ist-Zustand im Code prüfen und die Abweichung nicht stillschweigend „korrigieren“.
+
 ## Dokumentation aktuell halten
 
 Bei **architekturelevanten** Änderungen (Pipeline-Phasen, Cutoff-/RkNN-Semantik, öffentliche APIs, Config-Defaults, Crate-Grenzen, Dependency-Versionen von mtree) **dieselbe Session** aktualisieren:
