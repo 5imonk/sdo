@@ -17,7 +17,7 @@ export async function mount(root) {
   root.classList.add("viz-page");
   root.appendChild(
     el("div", { className: "view-header" }, [
-      el("h2", { text: "Visualisierung" }),
+      el("h2", { text: "Observer" }),
       el("div", { className: "meta", text: "Scatter des Visualisierungslaufs, ohne Laufzeit" }),
     ])
   );

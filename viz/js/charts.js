@@ -21,7 +21,7 @@ export function destroyChart(chart) {
   if (chart) chart.destroy();
 }
 
-export function barChart(ctx, { labels, datasets, yTitle }) {
+export function barChart(ctx, { labels, datasets, yTitle, suggestedMin = 0, suggestedMax = 1 }) {
   return new Chart(ctx, {
     type: "bar",
     data: {
@@ -32,7 +32,7 @@ export function barChart(ctx, { labels, datasets, yTitle }) {
         ...ds,
       })),
     },
-    options: chartOptions(yTitle),
+    options: chartOptions(yTitle, { suggestedMin, suggestedMax }),
   });
 }
 
@@ -133,7 +133,14 @@ export function boxChart(ctx, { labels, datasets, yTitle }) {
   });
 }
 
-function chartOptions(yTitle) {
+function chartOptions(yTitle, { suggestedMin = 0, suggestedMax = 1, xTitle } = {}) {
+  const y = {
+    title: { display: !!yTitle, text: yTitle, color: "#8b9aab" },
+    ticks: { color: "#8b9aab" },
+    grid: { color: "#2a3542" },
+  };
+  if (suggestedMin !== undefined) y.suggestedMin = suggestedMin;
+  if (suggestedMax !== undefined) y.suggestedMax = suggestedMax;
   return {
     responsive: true,
     maintainAspectRatio: false,
@@ -142,18 +149,236 @@ function chartOptions(yTitle) {
     },
     scales: {
       x: {
+        title: { display: !!xTitle, text: xTitle, color: "#8b9aab" },
         ticks: { color: "#8b9aab", maxRotation: 45, minRotation: 0 },
         grid: { display: false },
       },
-      y: {
-        title: { display: !!yTitle, text: yTitle, color: "#8b9aab" },
-        ticks: { color: "#8b9aab" },
-        grid: { color: "#2a3542" },
-        suggestedMin: 0,
-        suggestedMax: 1,
-      },
+      y,
     },
   };
+}
+
+/** Bar histogram. `labels` are bin centers (formatted), `datasets[].data` are counts. */
+export function histogramChart(ctx, { labels, datasets, yTitle = "Anzahl", xTitle }) {
+  const options = chartOptions(yTitle, { suggestedMin: 0, suggestedMax: undefined, xTitle });
+  options.scales.y.beginAtZero = true;
+  options.scales.y.ticks = { color: "#8b9aab", precision: 0 };
+  return new Chart(ctx, {
+    type: "bar",
+    data: {
+      labels,
+      datasets: datasets.map((ds, i) => ({
+        backgroundColor: ds.color || colorAt(i),
+        borderRadius: 2,
+        barPercentage: 1,
+        categoryPercentage: 0.95,
+        ...ds,
+      })),
+    },
+    options,
+  });
+}
+
+/** Scatter of {x,y} points. Optional log x via `xLog`. */
+export function scatterChart(ctx, { datasets, xTitle, yTitle, xLog = false }) {
+  return new Chart(ctx, {
+    type: "scatter",
+    data: {
+      datasets: datasets.map((ds, i) => ({
+        showLine: false,
+        pointRadius: 3,
+        pointHoverRadius: 5,
+        backgroundColor: ds.color || colorAt(i),
+        borderColor: ds.color || colorAt(i),
+        ...ds,
+      })),
+    },
+    options: {
+      responsive: true,
+      maintainAspectRatio: false,
+      plugins: {
+        legend: { labels: { color: "#c5d0db" } },
+      },
+      scales: {
+        x: {
+          type: xLog ? "logarithmic" : "linear",
+          title: { display: !!xTitle, text: xTitle, color: "#8b9aab" },
+          ticks: { color: "#8b9aab" },
+          grid: { color: "#2a3542" },
+        },
+        y: {
+          title: { display: !!yTitle, text: yTitle, color: "#8b9aab" },
+          ticks: { color: "#8b9aab" },
+          grid: { color: "#2a3542" },
+          suggestedMin: 0,
+          suggestedMax: 1,
+        },
+      },
+    },
+  });
+}
+
+/** Correlation heatmap as an HTML table. `matrix` is square; values in [-1,1]. */
+export function heatmapTable({ keys, matrix, labels }) {
+  const table = el("table", { className: "heatmap-table" });
+  const head = el("thead");
+  const headRow = el("tr");
+  headRow.appendChild(el("th", { text: "" }));
+  for (const key of keys) {
+    headRow.appendChild(el("th", { text: labels?.[key] || key }));
+  }
+  head.appendChild(headRow);
+  table.appendChild(head);
+  const body = el("tbody");
+  for (let i = 0; i < keys.length; i++) {
+    const tr = el("tr");
+    tr.appendChild(el("th", { text: labels?.[keys[i]] || keys[i] }));
+    for (let j = 0; j < keys.length; j++) {
+      const v = matrix[i][j];
+      const td = el("td", {
+        className: "heatmap-cell",
+        text: Number.isFinite(v) ? v.toFixed(2) : "–",
+        title: Number.isFinite(v) ? v.toFixed(4) : "",
+      });
+      if (Number.isFinite(v)) {
+        td.style.background = corrColor(v);
+        td.style.color = Math.abs(v) > 0.55 ? "#0f1419" : "#e7ecf1";
+      }
+      tr.appendChild(td);
+    }
+    body.appendChild(tr);
+  }
+  table.appendChild(body);
+  return table;
+}
+
+function corrColor(r) {
+  const t = Math.max(-1, Math.min(1, r));
+  if (t >= 0) {
+    const a = t;
+    return `rgba(91, 173, 122, ${0.15 + 0.75 * a})`;
+  }
+  const a = -t;
+  return `rgba(199, 92, 92, ${0.15 + 0.75 * a})`;
+}
+
+/**
+ * Parallel coordinates on a canvas.
+ * `axes`: [{ key, label, log? }]
+ * `rows`: [{ values: {key:number}, score }]
+ */
+export function parallelCoordsChart(canvas, { axes, rows, scoreExtent }) {
+  const ctx = canvas.getContext("2d");
+  const dpr = window.devicePixelRatio || 1;
+  const cssW = canvas.clientWidth || 640;
+  const cssH = canvas.clientHeight || 320;
+  canvas.width = Math.floor(cssW * dpr);
+  canvas.height = Math.floor(cssH * dpr);
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  ctx.clearRect(0, 0, cssW, cssH);
+
+  if (!axes.length || !rows.length) return;
+
+  const padL = 36;
+  const padR = 16;
+  const padT = 18;
+  const padB = 36;
+  const plotW = cssW - padL - padR;
+  const plotH = cssH - padT - padB;
+  const ranges = axes.map((axis) => {
+    const xs = rows.map((r) => r.values[axis.key]).filter(Number.isFinite);
+    let lo = xs.length ? Math.min(...xs) : 0;
+    let hi = xs.length ? Math.max(...xs) : 1;
+    if (axis.log) {
+      lo = Math.max(lo, 1e-9);
+      hi = Math.max(hi, lo * 1.01);
+    } else if (lo === hi) {
+      lo -= 0.05;
+      hi += 0.05;
+    }
+    return { lo, hi };
+  });
+
+  const [sLo, sHi] = scoreExtent || extent(rows.map((r) => r.score));
+  const xAt = (i) => padL + (axes.length === 1 ? plotW / 2 : (plotW * i) / (axes.length - 1));
+  const yAt = (i, v) => {
+    const { lo, hi } = ranges[i];
+    let t;
+    if (axes[i].log) {
+      const a = Math.log(Math.max(v, lo));
+      const b = Math.log(lo);
+      const c = Math.log(hi);
+      t = c === b ? 0.5 : (a - b) / (c - b);
+    } else {
+      t = (v - lo) / (hi - lo);
+    }
+    return padT + plotH * (1 - Math.max(0, Math.min(1, t)));
+  };
+
+  const ranked = rows
+    .filter((r) => Number.isFinite(r.score))
+    .slice()
+    .sort((a, b) => a.score - b.score);
+
+  for (const row of ranked) {
+    const alpha = 0.12 + 0.55 * norm(row.score, sLo, sHi);
+    ctx.beginPath();
+    ctx.strokeStyle = `rgba(91, 159, 212, ${alpha})`;
+    ctx.lineWidth = 1;
+    let started = false;
+    for (let i = 0; i < axes.length; i++) {
+      const v = row.values[axes[i].key];
+      if (!Number.isFinite(v)) {
+        started = false;
+        continue;
+      }
+      const x = xAt(i);
+      const y = yAt(i, v);
+      if (!started) {
+        ctx.moveTo(x, y);
+        started = true;
+      } else ctx.lineTo(x, y);
+    }
+    ctx.stroke();
+  }
+
+  ctx.strokeStyle = "#8b9aab";
+  ctx.fillStyle = "#8b9aab";
+  ctx.lineWidth = 1;
+  ctx.font = "11px IBM Plex Sans, Segoe UI, sans-serif";
+  ctx.textAlign = "center";
+  for (let i = 0; i < axes.length; i++) {
+    const x = xAt(i);
+    ctx.beginPath();
+    ctx.moveTo(x, padT);
+    ctx.lineTo(x, padT + plotH);
+    ctx.stroke();
+    ctx.fillText(axes[i].label || axes[i].key, x, cssH - 12);
+    ctx.textAlign = "right";
+    ctx.fillText(fmtAxis(ranges[i].hi, axes[i].log), x - 4, padT + 10);
+    ctx.fillText(fmtAxis(ranges[i].lo, axes[i].log), x - 4, padT + plotH);
+    ctx.textAlign = "center";
+  }
+}
+
+function extent(xs) {
+  const finite = xs.filter(Number.isFinite);
+  if (!finite.length) return [0, 1];
+  const lo = Math.min(...finite);
+  const hi = Math.max(...finite);
+  return lo === hi ? [lo - 0.05, hi + 0.05] : [lo, hi];
+}
+
+function norm(v, lo, hi) {
+  if (!Number.isFinite(v)) return 0;
+  if (hi <= lo) return 0.5;
+  return Math.max(0, Math.min(1, (v - lo) / (hi - lo)));
+}
+
+function fmtAxis(v, log) {
+  if (!Number.isFinite(v)) return "";
+  if (log || Math.abs(v) >= 100 || (Math.abs(v) > 0 && Math.abs(v) < 0.01)) return v.toPrecision(3);
+  return Number.isInteger(v) ? String(v) : v.toFixed(2);
 }
 
 export function el(tag, attrs = {}, children = []) {

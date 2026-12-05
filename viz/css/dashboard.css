@@ -1055,6 +1055,118 @@ button.linkish:hover {
   justify-content: flex-end;
 }
 
+main:has(.searchspace-page) {
+  max-width: 1400px;
+}
+
+.searchspace-controls .report-multi {
+  min-width: 14rem;
+  max-width: 22rem;
+}
+
+.report-check-list {
+  max-height: 9.5rem;
+  overflow: auto;
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 0.35rem 0.5rem;
+}
+
+label.report-check {
+  display: flex;
+  gap: 0.4rem;
+  align-items: baseline;
+  font-family: var(--mono);
+  font-size: 0.78rem;
+  margin: 0.2rem 0;
+  text-transform: none;
+  letter-spacing: 0;
+  color: var(--text);
+}
+
+.searchspace-status {
+  margin: 0.65rem 0 1rem;
+  color: var(--muted);
+  font-size: 0.82rem;
+  font-family: var(--mono);
+}
+
+.searchspace-section .plot-tall {
+  height: 340px;
+}
+
+.heatmap-grid,
+.rate-tables,
+.parcoords-wrap {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(280px, 1fr));
+  gap: 1rem;
+}
+
+.heatmap-block h4,
+.rate-table-block h4,
+.parcoords-block h4 {
+  margin: 0 0 0.5rem;
+  font-size: 0.85rem;
+  font-weight: 600;
+  color: var(--muted);
+}
+
+.heatmap-table,
+.rate-table {
+  border-collapse: collapse;
+  font-family: var(--mono);
+  font-size: 0.72rem;
+  width: 100%;
+}
+
+.heatmap-table th,
+.heatmap-table td,
+.rate-table th,
+.rate-table td {
+  border: 1px solid var(--border);
+  padding: 0.28rem 0.35rem;
+  text-align: center;
+}
+
+.heatmap-table th,
+.rate-table th {
+  color: var(--muted);
+  font-weight: 500;
+  background: #15202b;
+}
+
+.heatmap-cell {
+  min-width: 2.4rem;
+}
+
+.rate-table td.num {
+  font-variant-numeric: tabular-nums;
+}
+
+.rate-table td.inferred {
+  color: #6b7a8c;
+}
+
+.rate-table td.bestish {
+  font-weight: 700;
+  color: var(--text);
+}
+
+.rate-table td.bestish.inferred {
+  color: #9aa8b8;
+}
+
+.parcoords-canvas {
+  display: block;
+  width: 100%;
+  height: 300px;
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+}
+
 @media (max-width: 800px) {
   .layout {
     grid-template-columns: 1fr;
