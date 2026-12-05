@@ -25,7 +25,7 @@ use grid::{
     expand_grid, mean_std, median_min_max, pick_metric, sample_random, FloatSpec, HParams,
     RankMetric, SampleKind, SearchMode, SearchSpace, TpeInit, UsizeSpec,
 };
-use metrics::{scores_after, unique_pred_over_time, window_scores};
+use metrics::{outlier_detection_after, scores_after, unique_pred_over_time, window_scores};
 use report::{
     plot_clusters_over_time, plot_label_hist, plot_scores_over_time, write_predictions,
     record_einzel_search, write_search_reports, write_summaries, FileResult, PointEval, ScoreSpan,
@@ -612,6 +612,10 @@ fn eval_file_with_preds(
     let elapsed = t0.elapsed();
 
     let y_pred: Vec<i64> = outcomes.iter().map(|o| o.label).collect();
+    let relative_scores: Vec<f64> = outcomes
+        .iter()
+        .map(|o| o.scores.relative.unwrap_or(f64::NAN))
+        .collect();
     let scores_vec: Vec<f64> = outcomes
         .iter()
         .map(|o| o.scores.absolute.or(o.scores.relative).unwrap_or(f64::NAN))
@@ -619,6 +623,7 @@ fn eval_file_with_preds(
     let n_unassigned = y_pred.iter().filter(|&&l| l == UNASSIGNED_LABEL).count();
     let n_noise_true = table.labels.iter().filter(|&&l| l == -1).count();
     let sc = scores_after(&table.labels, &y_pred, args.score_offset);
+    let outliers = outlier_detection_after(&table.labels, &relative_scores, args.score_offset);
     let win = if args.window > 0 {
         window_scores(&table.labels, &y_pred, args.window)
     } else {
@@ -656,6 +661,8 @@ fn eval_file_with_preds(
             n_noise_true,
             n_unassigned,
             scores: sc,
+            outlier_roc_auc: outliers.roc_auc,
+            outlier_ap: outliers.average_precision,
             window: win,
             elapsed_s: elapsed.as_secs_f64(),
         },
@@ -822,6 +829,8 @@ fn aggregate_file(per_seed: &[Vec<PointEval>], file_index: usize) -> (PointEval,
     base.scores.ari = ari.median;
     base.scores.nmi = nmi.median;
     base.scores.purity = purity.median;
+    base.outlier_roc_auc = span_from(&score_values(&evals, |e| e.outlier_roc_auc)).median;
+    base.outlier_ap = span_from(&score_values(&evals, |e| e.outlier_ap)).median;
     base.n_unassigned = median_usize(&evals.iter().map(|e| e.n_unassigned).collect::<Vec<_>>());
     base.scores.n_pred_clusters =
         median_usize(&evals.iter().map(|e| e.scores.n_pred_clusters).collect::<Vec<_>>());

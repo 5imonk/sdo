@@ -108,6 +108,9 @@ export async function mount(root) {
     el("div", { className: "plot" }, [canvas]),
   ]);
   root.appendChild(chartWrap);
+  const fileTable = el("div", { className: "table-wrap" });
+  fileTable.hidden = true;
+  root.appendChild(fileTable);
 
   const einzelHost = el("div", { className: "table-wrap" });
   root.appendChild(einzelHost);
@@ -248,6 +251,8 @@ export async function mount(root) {
     const hasSearch = Boolean(report.search);
     stats.hidden = !(hasActive || einzelRows.length || hasSearch);
     chartWrap.hidden = !hasActive;
+    fileTable.hidden = true;
+    fileTable.replaceChildren();
     searchWrap.hidden = !hasSearch;
     searchTable.hidden = !hasSearch;
     destroyChart(chart);
@@ -260,6 +265,7 @@ export async function mount(root) {
 
     if (hasActive) {
       const { rows } = await loadCsv(`/${report.summary}`);
+      renderSummaryFileScores(fileTable, rows);
       const labels = rows.map((row) => stem(String(row.file || "")));
       activePlot = scorePlot(
         labels,
@@ -339,6 +345,7 @@ export async function mount(root) {
       };
       paintSearch();
       const fileBuckets = bucketsForTrial(detailRows, report.active_trial);
+      if (!hasActive) renderFileScores(fileTable, fileBuckets);
       if (fileBuckets.size) {
         if (!hasActive) {
           const files = [...fileBuckets.keys()];
@@ -1046,14 +1053,64 @@ function bucketsForTrial(rows, trial) {
   for (const row of rows) {
     if (String(row.trial) !== String(trial)) continue;
     const file = String(row.file || "");
-    if (!byFile.has(file)) byFile.set(file, { ari: [], nmi: [], purity: [] });
+    if (!byFile.has(file)) {
+      byFile.set(file, { ari: [], nmi: [], purity: [], outlier_roc_auc: [], outlier_ap: [] });
+    }
     const bucket = byFile.get(file);
-    for (const key of ["ari", "nmi", "purity"]) {
+    for (const key of ["ari", "nmi", "purity", "outlier_roc_auc", "outlier_ap"]) {
       const n = Number(row[key]);
       if (Number.isFinite(n)) bucket[key].push(n);
     }
   }
   return byFile;
+}
+
+function renderSummaryFileScores(host, rows) {
+  const buckets = new Map();
+  for (const row of rows) {
+    const file = String(row.file || "");
+    buckets.set(file, {
+      outlier_roc_auc: finiteList(row.outlier_roc_auc),
+      outlier_ap: finiteList(row.outlier_ap),
+    });
+  }
+  renderFileScores(host, buckets);
+}
+
+function finiteList(value) {
+  const n = Number(value);
+  return Number.isFinite(n) ? [n] : [];
+}
+
+function renderFileScores(host, fileBuckets) {
+  if (!fileBuckets.size) {
+    host.hidden = true;
+    host.replaceChildren();
+    return;
+  }
+  host.hidden = false;
+  const table = el("table", { className: "data" });
+  const head = el("tr");
+  for (const [label, cls] of [
+    ["Datei", ""],
+    ["ROC AUC", "num"],
+    ["AP", "num"],
+  ]) {
+    head.appendChild(el("th", { className: cls, text: label }));
+  }
+  table.appendChild(el("thead", {}, [head]));
+  const body = el("tbody");
+  for (const [file, bucket] of fileBuckets) {
+    body.appendChild(
+      el("tr", {}, [
+        el("td", { text: stem(file) }),
+        el("td", { className: "num" }, [scoreNode(medianOf(bucket.outlier_roc_auc), null, null)]),
+        el("td", { className: "num" }, [scoreNode(medianOf(bucket.outlier_ap), null, null)]),
+      ])
+    );
+  }
+  table.appendChild(body);
+  host.replaceChildren(table);
 }
 
 function medianOf(values) {

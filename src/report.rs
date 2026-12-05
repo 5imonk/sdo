@@ -15,6 +15,10 @@ pub struct PointEval {
     pub n_noise_true: usize,
     pub n_unassigned: usize,
     pub scores: ClusterScores,
+    /// ROC AUC of the relative outlier score against true label `-1`.
+    pub outlier_roc_auc: f64,
+    /// Average precision of the same ranking.
+    pub outlier_ap: f64,
     pub window: Option<ClusterScores>,
     pub elapsed_s: f64,
 }
@@ -286,7 +290,7 @@ pub fn write_summaries(
     reverse_warmup: bool,
 ) -> Result<()> {
     let mut csv = String::from(
-        "file,n_rows,n_features,n_eval,n_noise_true,n_unassigned,n_true_clusters,n_pred_clusters,ari,nmi,purity,ari_min,ari_max,nmi_min,nmi_max,purity_min,purity_max,window_ari,window_nmi,window_purity,k,x,t,chi,zeta,rho,target_sampling_rate,neutral_ratio,max_weight,outlier_ref_ratio,chi_buffer,batch_mode,chunk_size,e,weighted_sampling,weighted_observe,sample_repair,ratio_agg,outlier_score,absolute_outlier_agg,relative_outlier_agg,outlier_ref_prob,label_outliers,weight_labels_by_fit,reverse_warmup,elapsed_s\n",
+        "file,n_rows,n_features,n_eval,n_noise_true,n_unassigned,n_true_clusters,n_pred_clusters,ari,nmi,purity,outlier_roc_auc,outlier_ap,ari_min,ari_max,nmi_min,nmi_max,purity_min,purity_max,window_ari,window_nmi,window_purity,k,x,t,chi,zeta,rho,target_sampling_rate,neutral_ratio,max_weight,outlier_ref_ratio,chi_buffer,batch_mode,chunk_size,e,weighted_sampling,weighted_observe,sample_repair,ratio_agg,outlier_score,absolute_outlier_agg,relative_outlier_agg,outlier_ref_prob,label_outliers,weight_labels_by_fit,reverse_warmup,elapsed_s\n",
     );
     let viz_seed_label = match kpi.viz_seed {
         Some(seed) => seed.to_string(),
@@ -300,8 +304,8 @@ pub fn write_summaries(
         hp.e
     ));
     md.push_str(&format!("{hp}\n\n"));
-    md.push_str("| file | n | ARI | NMI | purity | window ARI |\n");
-    md.push_str("|---|---:|---:|---:|---:|---:|\n");
+    md.push_str("| file | n | ARI | NMI | purity | ROC AUC | AP | window ARI |\n");
+    md.push_str("|---|---:|---:|---:|---:|---:|---:|---:|\n");
 
     let mut html = String::from(
         r#"<!DOCTYPE html>
@@ -330,13 +334,13 @@ h2 { margin-top: 2rem; }
         escape(relative_outlier_agg)
     ));
     html.push_str(&format!("<p><code>{}</code></p>", escape(&hp.to_string())));
-    html.push_str("<table><thead><tr><th>file</th><th>n</th><th>ARI</th><th>NMI</th><th>purity</th><th>window ARI</th></tr></thead><tbody>");
+    html.push_str("<table><thead><tr><th>file</th><th>n</th><th>ARI</th><th>NMI</th><th>purity</th><th>ROC AUC</th><th>AP</th><th>window ARI</th></tr></thead><tbody>");
 
     for row in results {
         let r = &row.result;
         let ev = &r.eval;
         csv.push_str(&format!(
-            "{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{:.4}\n",
+            "{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{:.4}\n",
             ev.rel_path,
             ev.n_rows,
             ev.n_features,
@@ -348,6 +352,8 @@ h2 { margin-top: 2rem; }
             fmt_score(row.ari.median),
             fmt_score(row.nmi.median),
             fmt_score(row.purity.median),
+            fmt_score(ev.outlier_roc_auc),
+            fmt_score(ev.outlier_ap),
             fmt_score(row.ari.min),
             fmt_score(row.ari.max),
             fmt_score(row.nmi.min),
@@ -375,21 +381,25 @@ h2 { margin-top: 2rem; }
             ev.elapsed_s,
         ));
         md.push_str(&format!(
-            "| {} | {} | {} | {} | {} | {} |\n",
+            "| {} | {} | {} | {} | {} | {} | {} | {} |\n",
             ev.rel_path,
             ev.n_rows,
             fmt_span_text(row.ari),
             fmt_span_text(row.nmi),
             fmt_span_text(row.purity),
+            fmt_score(ev.outlier_roc_auc),
+            fmt_score(ev.outlier_ap),
             fmt_opt(ev.window, |s| s.ari),
         ));
         html.push_str(&format!(
-            "<tr><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td></tr>",
+            "<tr><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td></tr>",
             escape(&ev.rel_path),
             ev.n_rows,
             fmt_span_html(row.ari),
             fmt_span_html(row.nmi),
             fmt_span_html(row.purity),
+            fmt_score(ev.outlier_roc_auc),
+            fmt_score(ev.outlier_ap),
             fmt_opt(ev.window, |s| s.ari),
         ));
     }
@@ -399,12 +409,14 @@ h2 { margin-top: 2rem; }
         let r = &row.result;
         let e = &r.eval;
         html.push_str(&format!(
-            "<h2>{}</h2><p>eval points (non-noise): {}, true clusters: {}, pred clusters: {}, unassigned: {}</p>",
+            "<h2>{}</h2><p>eval points (non-noise): {}, true clusters: {}, pred clusters: {}, unassigned: {}, outlier ROC AUC: {}, outlier AP: {}</p>",
             escape(&e.rel_path),
             e.scores.n_eval,
             e.scores.n_true_clusters,
             e.scores.n_pred_clusters,
             e.n_unassigned,
+            fmt_score(e.outlier_roc_auc),
+            fmt_score(e.outlier_ap),
         ));
         html.push_str("<div class=\"plots\">");
         for p in [&r.hist_svg, &r.clusters_svg, &r.scores_svg] {
@@ -782,12 +794,12 @@ small { color: #666; }
     html.push_str("</pre></details></body></html>");
 
     let mut detail = String::from(
-        "trial,seed,k,x,t,chi,zeta,rho,target_sampling_rate,neutral_ratio,max_weight,outlier_ref_ratio,chi_buffer,e,file,n_rows,n_features,n_eval,n_noise_true,n_unassigned,n_true_clusters,n_pred_clusters,ari,nmi,purity,window_ari,window_nmi,window_purity,elapsed_s\n",
+        "trial,seed,k,x,t,chi,zeta,rho,target_sampling_rate,neutral_ratio,max_weight,outlier_ref_ratio,chi_buffer,e,file,n_rows,n_features,n_eval,n_noise_true,n_unassigned,n_true_clusters,n_pred_clusters,ari,nmi,purity,outlier_roc_auc,outlier_ap,window_ari,window_nmi,window_purity,elapsed_s\n",
     );
     for d in details {
         let e = &d.eval;
         detail.push_str(&format!(
-            "{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{}\n",
+            "{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{}\n",
             d.trial,
             d.seed,
             hparam_csv(&d.hparams),
@@ -803,6 +815,8 @@ small { color: #666; }
             fmt_score(e.scores.ari),
             fmt_score(e.scores.nmi),
             fmt_score(e.scores.purity),
+            fmt_score(e.outlier_roc_auc),
+            fmt_score(e.outlier_ap),
             fmt_opt(e.window, |s| s.ari),
             fmt_opt(e.window, |s| s.nmi),
             fmt_opt(e.window, |s| s.purity),
@@ -837,7 +851,7 @@ small { color: #666; }
 }
 
 const SEARCH_CSV_HEADER: &str = "trial,k,x,t,chi,zeta,rho,target_sampling_rate,neutral_ratio,max_weight,outlier_ref_ratio,chi_buffer,e,n_files,mean_ari,std_ari,mean_nmi,std_nmi,mean_purity,std_purity,median_ari,min_ari,max_ari,median_nmi,min_nmi,max_nmi,median_purity,min_purity,max_purity,mean_n_unassigned,elapsed_s,elapsed_min,elapsed_max\n";
-const SEARCH_DETAIL_HEADER: &str = "trial,seed,k,x,t,chi,zeta,rho,target_sampling_rate,neutral_ratio,max_weight,outlier_ref_ratio,chi_buffer,e,file,n_rows,n_features,n_eval,n_noise_true,n_unassigned,n_true_clusters,n_pred_clusters,ari,nmi,purity,window_ari,window_nmi,window_purity,elapsed_s\n";
+const SEARCH_DETAIL_HEADER: &str = "trial,seed,k,x,t,chi,zeta,rho,target_sampling_rate,neutral_ratio,max_weight,outlier_ref_ratio,chi_buffer,e,file,n_rows,n_features,n_eval,n_noise_true,n_unassigned,n_true_clusters,n_pred_clusters,ari,nmi,purity,outlier_roc_auc,outlier_ap,window_ari,window_nmi,window_purity,elapsed_s\n";
 
 /// KPI einzel run (`eN`) joins `search.csv` / `search_detail.csv` so the box plot can use the same rows.
 /// Visualization runs stay out: their elapsed time is not a KPI.
@@ -936,7 +950,7 @@ pub fn record_einzel_search(
     for (seed, files) in seeds.iter().zip(per_seed.iter()) {
         for ev in files {
             detail_lines.push(format!(
-                "{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{}\n",
+                "{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{}\n",
                 trial,
                 seed,
                 hparam_csv(hp),
@@ -952,6 +966,8 @@ pub fn record_einzel_search(
                 fmt_score(ev.scores.ari),
                 fmt_score(ev.scores.nmi),
                 fmt_score(ev.scores.purity),
+                fmt_score(ev.outlier_roc_auc),
+                fmt_score(ev.outlier_ap),
                 fmt_opt(ev.window, |s| s.ari),
                 fmt_opt(ev.window, |s| s.nmi),
                 fmt_opt(ev.window, |s| s.purity),

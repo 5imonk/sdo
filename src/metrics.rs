@@ -155,6 +155,68 @@ pub fn purity(y_true: &[i64], y_pred: &[i64]) -> f64 {
     majority as f64 / n as f64
 }
 
+/// Ranking of the relative outlier score against noise (`true_label == -1`).
+/// Both are `NaN` when every finite score is noise or every finite score is an inlier.
+#[derive(Debug, Clone, Copy)]
+pub struct OutlierDetection {
+    pub roc_auc: f64,
+    pub average_precision: f64,
+}
+
+/// ROC AUC (Mann–Whitney, ties count half) and non-interpolated average precision.
+/// Non-finite scores are dropped. Higher score means more outlier-like.
+pub fn outlier_detection(y_true: &[i64], relative: &[f64]) -> OutlierDetection {
+    assert_eq!(y_true.len(), relative.len());
+    let mut pairs: Vec<(f64, bool)> = y_true
+        .iter()
+        .zip(relative)
+        .filter_map(|(&label, &score)| score.is_finite().then_some((score, label == -1)))
+        .collect();
+    let n_pos = pairs.iter().filter(|(_, noise)| *noise).count();
+    let n_neg = pairs.len() - n_pos;
+    if n_pos == 0 || n_neg == 0 {
+        return OutlierDetection {
+            roc_auc: f64::NAN,
+            average_precision: f64::NAN,
+        };
+    }
+    pairs.sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap_or(std::cmp::Ordering::Equal));
+
+    let mut tp = 0.0;
+    let mut ap = 0.0;
+    for (rank, (_, noise)) in pairs.iter().enumerate() {
+        if *noise {
+            tp += 1.0;
+            ap += tp / (rank + 1) as f64;
+        }
+    }
+
+    let mut above = 0.0;
+    let mut auc = 0.0;
+    let mut i = 0;
+    while i < pairs.len() {
+        let score = pairs[i].0;
+        let start = i;
+        while i < pairs.len() && pairs[i].0 == score {
+            i += 1;
+        }
+        let group_pos = pairs[start..i].iter().filter(|(_, noise)| *noise).count() as f64;
+        let group_neg = (i - start) as f64 - group_pos;
+        auc += group_neg * (above + group_pos / 2.0);
+        above += group_pos;
+    }
+    OutlierDetection {
+        roc_auc: auc / (n_pos as f64 * n_neg as f64),
+        average_precision: ap / n_pos as f64,
+    }
+}
+
+/// Same window as [`scores_after`].
+pub fn outlier_detection_after(y_true: &[i64], relative: &[f64], offset: usize) -> OutlierDetection {
+    let start = offset.min(y_true.len()).min(relative.len());
+    outlier_detection(&y_true[start..], &relative[start..])
+}
+
 /// Scores on `y[offset..]`. The model may already have seen the prefix.
 /// An offset at or past the end yields an empty eval (non-finite metrics).
 pub fn scores_after(y_true: &[i64], y_pred: &[i64], offset: usize) -> ClusterScores {
@@ -207,5 +269,29 @@ mod tests {
         let empty = scores_after(&y_true, &y_pred, 4);
         assert_eq!(empty.n_eval, 0);
         assert!(!empty.ari.is_finite());
+    }
+
+    #[test]
+    fn outlier_detection_ranks_noise_and_skips_non_finite_scores() {
+        let y_true = [-1, 0, -1, 1, 0];
+        let perfect = [0.9, 0.2, 0.8, 0.1, f64::NAN];
+        let hit = outlier_detection(&y_true, &perfect);
+        assert!((hit.roc_auc - 1.0).abs() < 1e-12);
+        assert!((hit.average_precision - 1.0).abs() < 1e-12);
+
+        let inverted = [0.1, 0.9, 0.2, 0.8, 0.7];
+        let miss = outlier_detection(&y_true, &inverted);
+        assert!(miss.roc_auc < 0.5);
+        assert!(miss.average_precision < hit.average_precision);
+
+        let ties = outlier_detection(&[-1, 0], &[0.4, 0.4]);
+        assert!((ties.roc_auc - 0.5).abs() < 1e-12);
+
+        let no_noise = outlier_detection(&[0, 1], &[0.2, 0.9]);
+        assert!(!no_noise.roc_auc.is_finite());
+        assert!(!no_noise.average_precision.is_finite());
+
+        let offset = outlier_detection_after(&y_true, &perfect, 2);
+        assert!((offset.roc_auc - 1.0).abs() < 1e-12);
     }
 }
