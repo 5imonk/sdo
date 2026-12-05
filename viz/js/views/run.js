@@ -199,13 +199,40 @@ export async function mount(root) {
   const searchMode = radioValue(
     "search-mode",
     [
-      ["off", "aus"],
       ["random", "random"],
       ["tpe", "tpe"],
+      ["de", "de"],
     ],
-    state.params.search,
+    state.params.search === "off" ? state.params.search_method || "random" : state.params.search,
     () => {
+      state.params.search_method = searchMode.value;
       syncSearch({ swap: true });
+      refreshPreview();
+      persist(true);
+    }
+  );
+  const sampleMode = radioValue(
+    "sample",
+    [
+      ["uniform", "uniform"],
+      ["sobol", "sobol"],
+    ],
+    state.params.sample || "uniform",
+    () => {
+      syncSearch();
+      refreshPreview();
+      persist(true);
+    }
+  );
+  const tpeInit = radioValue(
+    "tpe-init",
+    [
+      ["random", "random"],
+      ["sobol", "sobol"],
+    ],
+    state.params.tpe_init || "random",
+    () => {
+      syncSearch();
       refreshPreview();
       persist(true);
     }
@@ -241,20 +268,62 @@ export async function mount(root) {
   bindHelp(searchMode.wrap, "search");
   bindHelp(metric.wrap, "metric");
   const metricWrap = el("div", { className: "control" }, [paramLabel("metric", "metric"), metric.wrap]);
+  const tpeStartup = el("input", { type: "text", id: "f-tpe-startup", value: state.params.tpe_startup });
+  const tpeGamma = el("input", { type: "text", id: "f-tpe-gamma", value: state.params.tpe_gamma });
+  const tpeRandom = el("input", { type: "text", id: "f-tpe-random", value: state.params.tpe_random });
+  const dePopulation = el("input", { type: "text", id: "f-de-population", value: state.params.de_population });
+  const sampleWrap = el("div", { className: "control" }, [paramLabel("sample", "sample"), sampleMode.wrap]);
+  const tpeStartupWrap = el("div", { className: "control", "data-field": "tpe-startup" }, [
+    paramLabel("tpe-startup", "tpe-startup", { for: "f-tpe-startup" }),
+    tpeStartup,
+  ]);
+  const tpeGammaWrap = el("div", { className: "control", "data-field": "tpe-gamma" }, [
+    paramLabel("tpe-gamma", "tpe-gamma", { for: "f-tpe-gamma" }),
+    tpeGamma,
+  ]);
+  const tpeInitWrap = el("div", { className: "control" }, [paramLabel("tpe-init", "tpe-init"), tpeInit.wrap]);
+  const tpeRandomWrap = el("div", { className: "control", "data-field": "tpe-random" }, [
+    paramLabel("tpe-random", "tpe-random", { for: "f-tpe-random" }),
+    tpeRandom,
+  ]);
+  const dePopWrap = el("div", { className: "control", "data-field": "de-population" }, [
+    paramLabel("de-population", "de-population", { for: "f-de-population" }),
+    dePopulation,
+  ]);
+  bindHelp(sampleMode.wrap, "sample");
+  bindHelp(tpeInit.wrap, "tpe-init");
   const searchMore = el("details", { className: "subpanel" }, [
     el("summary", { text: "Mehr" }),
     seedWrap,
+    sampleWrap,
   ]);
-  searchBar.append(heading("Suche", searchMode.wrap), trialsWrap, metricWrap, searchMore);
-  root.appendChild(searchBar);
+  const tpePanel = el("details", { className: "subpanel", open: "" }, [
+    el("summary", { text: "TPE" }),
+    tpeStartupWrap,
+    tpeGammaWrap,
+    tpeInitWrap,
+    tpeRandomWrap,
+  ]);
+  const dePanel = el("details", { className: "subpanel", open: "" }, [
+    el("summary", { text: "Differential Evolution" }),
+    dePopWrap,
+  ]);
+  searchBar.append(heading("Suche", searchMode.wrap), trialsWrap, metricWrap, tpePanel, dePanel, searchMore);
 
   const specWidgets = {};
 
   function makeSpecRow(field) {
     const spec = state.params.specs[field.key];
-    const include = el("input", { type: "checkbox" });
+    const include = el("input", { type: "checkbox", className: "star-input" });
     include.checked = spec.include;
-    const includeWrap = el("label", { className: "inline" }, [include, "in die Suche"]);
+    const star = el("button", {
+      type: "button",
+      className: "star",
+      title: "In die Suche aufnehmen",
+      "aria-label": "In die Suche aufnehmen",
+    });
+    star.innerHTML =
+      '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2.6l2.7 5.5 6.1.9-4.4 4.3 1 6.1L12 16.5 6.6 19.4l1-6.1L3.2 9l6.1-.9z"/></svg>';
     const value = el("input", { type: "text", value: spec.value });
     const lo = el("input", { type: "text", value: spec.lo, placeholder: "von" });
     const hi = el("input", { type: "text", value: spec.hi, placeholder: "bis" });
@@ -264,8 +333,8 @@ export async function mount(root) {
     const name = el("div", { className: "name", text: field.label, tabindex: "0" });
     bindHelp(name, field.flag);
     const row = el("div", { className: "spec-row", "data-field": field.key }, [
-      name,
-      el("div", { className: "spec-controls" }, [includeWrap, value, lo, hi, logWrap]),
+      el("div", { className: "spec-head" }, [star, name]),
+      el("div", { className: "spec-controls" }, [value, lo, hi, logWrap]),
     ]);
 
     function read() {
@@ -282,7 +351,9 @@ export async function mount(root) {
       read();
       const searching = state.params.search !== "off";
       const ranged = searching && include.checked && fieldActive(state.params, field.key);
-      includeWrap.hidden = !searching;
+      star.hidden = !searching;
+      star.classList.toggle("on", include.checked);
+      star.setAttribute("aria-pressed", include.checked ? "true" : "false");
       value.hidden = ranged;
       lo.hidden = !ranged;
       hi.hidden = !ranged;
@@ -302,7 +373,10 @@ export async function mount(root) {
       node.addEventListener("input", () => onEdit(false));
       node.addEventListener("change", () => onEdit(false));
     }
-    include.addEventListener("change", () => onEdit(true));
+    star.addEventListener("click", () => {
+      include.checked = !include.checked;
+      onEdit(true);
+    });
     specWidgets[field.key] = { sync, value, lo, hi, include, log };
     return row;
   }
@@ -566,8 +640,23 @@ export async function mount(root) {
       fitWrap,
     ]),
   ]);
+  const runKind = radioValue(
+    "run-kind",
+    [
+      ["single", "Einzellauf"],
+      ["search", "Suche"],
+    ],
+    state.params.search === "off" ? "single" : "search",
+    () => {
+      syncSearch({ swap: true });
+      refreshPreview();
+      persist(true);
+    }
+  );
+  bindHelp(runKind.wrap, "run-kind");
   trialPanel.append(
     heading("Auswertung", bindHelp(scatterMode.wrap, "viz")),
+    el("div", { className: "control" }, [paramLabel("Lauf", "run-kind"), runKind.wrap]),
     trialControls.n_repeats,
     trialControls.score_offset,
     repeatHint,
@@ -578,7 +667,7 @@ export async function mount(root) {
       el("div", { className: "control" }, [paramLabel("reverse-warmup", "reverse-warmup"), warmup.wrap]),
     ])
   );
-  root.append(sdoPanel, streamPanel, outlierPanel, clusterPanel, trialPanel);
+  root.append(trialPanel, searchBar, sdoPanel, streamPanel, outlierPanel, clusterPanel);
 
   function syncDeps() {
     const score = state.params.outlier_score || "both";
@@ -607,7 +696,9 @@ export async function mount(root) {
 
   function syncSearch(opts = {}) {
     const prev = state.params.search;
-    const next = searchMode.value;
+    const method = searchMode.value;
+    const next = runKind.value === "single" ? "off" : method;
+    state.params.search_method = method;
     const crossed = (prev === "off") !== (next === "off");
     if (opts.swap && !restoring && crossed && state.selected.size === 1) {
       const id = [...state.selected][0];
@@ -617,8 +708,12 @@ export async function mount(root) {
         restoring = true;
         applyStored(saved);
         if (next !== "off") {
+          runKind.value = "search";
           searchMode.value = next;
           state.params.search = next;
+          state.params.search_method = next;
+        } else {
+          runKind.value = "single";
         }
         restoring = false;
         syncSearch();
@@ -629,10 +724,17 @@ export async function mount(root) {
     state.params.n_trials = nTrials.value.trim();
     state.params.search_seed = searchSeed.value.trim();
     state.params.metric = metric.value;
+    state.params.sample = sampleMode.value;
+    state.params.tpe_init = tpeInit.value;
+    state.params.tpe_startup = tpeStartup.value.trim();
+    state.params.tpe_gamma = tpeGamma.value.trim();
+    state.params.tpe_random = tpeRandom.value.trim();
+    state.params.de_population = dePopulation.value.trim();
     const searching = state.params.search !== "off";
-    trialsWrap.hidden = !searching;
-    searchMore.hidden = !searching;
-    metricWrap.hidden = !searching;
+    searchBar.hidden = !searching;
+    sampleWrap.hidden = method !== "random";
+    tpePanel.hidden = method !== "tpe";
+    dePanel.hidden = method !== "de";
     if (searching) {
       if (prev === "off") {
         savedScatter = {
@@ -670,7 +772,7 @@ export async function mount(root) {
     }
     for (const widget of Object.values(specWidgets)) widget.sync();
   }
-  for (const node of [nTrials, searchSeed]) {
+  for (const node of [nTrials, searchSeed, tpeStartup, tpeGamma, tpeRandom, dePopulation]) {
     node.addEventListener("input", () => {
       syncSearch();
       refreshPreview();
@@ -704,7 +806,14 @@ export async function mount(root) {
 
   function applyStored(next) {
     state.params = next;
-    searchMode.value = next.search;
+    runKind.value = next.search === "off" ? "single" : "search";
+    searchMode.value = next.search === "off" ? next.search_method || "random" : next.search;
+    sampleMode.value = next.sample || "uniform";
+    tpeInit.value = next.tpe_init || "random";
+    tpeStartup.value = next.tpe_startup;
+    tpeGamma.value = next.tpe_gamma;
+    tpeRandom.value = next.tpe_random;
+    dePopulation.value = next.de_population || "20";
     nTrials.value = next.n_trials;
     searchSeed.value = next.search_seed;
     metric.value = next.metric;
@@ -1050,6 +1159,13 @@ const TEXT_KEYS = [
   "chunk_size",
   "n_trials",
   "search_seed",
+  "search_method",
+  "sample",
+  "tpe_startup",
+  "tpe_gamma",
+  "tpe_init",
+  "tpe_random",
+  "de_population",
   "initial_points",
 ];
 
@@ -1141,7 +1257,16 @@ function sanitizeParams(raw) {
   for (const key of BOOL_KEYS) {
     if (typeof raw[key] === "boolean") base[key] = raw[key];
   }
-  if (raw.search === "off" || raw.search === "random" || raw.search === "tpe") base.search = raw.search;
+  if (raw.search === "off" || raw.search === "random" || raw.search === "tpe" || raw.search === "de") {
+    base.search = raw.search;
+  }
+  if (raw.search_method === "random" || raw.search_method === "tpe" || raw.search_method === "de") {
+    base.search_method = raw.search_method;
+  } else if (base.search !== "off") {
+    base.search_method = base.search;
+  }
+  if (raw.sample === "uniform" || raw.sample === "sobol") base.sample = raw.sample;
+  if (raw.tpe_init === "random" || raw.tpe_init === "sobol") base.tpe_init = raw.tpe_init;
   if (raw.no_importance_weighted === true || raw.no_weighted_sampling === true) {
     base.weighted_sampling = false;
   }

@@ -23,7 +23,7 @@ use std::time::Instant;
 use arff::{apply_unit_box, feature_span, load_arff, load_initial_arff, scale_features_unit_box};
 use grid::{
     expand_grid, mean_std, median_min_max, pick_metric, sample_random, FloatSpec, HParams,
-    RankMetric, SearchMode, SearchSpace, UsizeSpec,
+    RankMetric, SampleKind, SearchMode, SearchSpace, TpeInit, UsizeSpec,
 };
 use metrics::{scores_after, unique_pred_over_time, window_scores};
 use report::{
@@ -145,17 +145,41 @@ struct Args {
     #[arg(long)]
     glob: Option<String>,
 
-    /// Hyperparameter search: `grid` (comma lists), `random`, or `tpe` (ranges / lists).
+    /// Hyperparameter search: `grid` (comma lists), `random`, `tpe`, or `de`.
     #[arg(long)]
     search: Option<SearchMode>,
 
-    /// Number of search trials (required with `--search random` or `--search tpe`).
+    /// Number of search trials (required with `--search random`, `tpe`, or `de`).
     #[arg(long)]
     n_trials: Option<usize>,
 
-    /// RNG seed for search draws / TPE sampler (not the model seed).
+    /// RNG seed for search draws / TPE / DE (not the model seed).
     #[arg(long, default_value_t = 0)]
     search_seed: u64,
+
+    /// Random-search sequence: `uniform` (ChaCha8) or `sobol`.
+    #[arg(long, default_value = "uniform")]
+    sample: SampleKind,
+
+    /// Completed trials before the TPE model takes over.
+    #[arg(long, default_value_t = 10)]
+    tpe_startup: usize,
+
+    /// Fraction of completed trials TPE treats as good. Larger keeps the search wider.
+    #[arg(long, default_value_t = 0.4)]
+    tpe_gamma: f64,
+
+    /// Startup sequence for TPE: `random` or `sobol` (same sequence as `--sample sobol`).
+    #[arg(long, default_value = "random")]
+    tpe_init: TpeInit,
+
+    /// After TPE startup, probability of a uniform draw instead of a model proposal.
+    #[arg(long, default_value_t = 0.25)]
+    tpe_random: f64,
+
+    /// DE population size. One generation costs this many completed trials.
+    #[arg(long, default_value_t = 20)]
+    de_population: usize,
 
     /// Float ranges drawn uniformly in log space. Names: `t`, `chi`, `zeta`, `rho`,
     /// `target-sampling-rate`, `neutral-ratio`, `max-weight`, `outlier-ref-ratio`.
@@ -965,11 +989,11 @@ fn run_search(args: &Args, files: &[PathBuf], report_root: &Path) -> Result<()> 
     match mode {
         SearchMode::Grid => {
             if args.n_trials.is_some() {
-                bail!("--n-trials is only valid with --search random or --search tpe");
+                bail!("--n-trials is only valid with --search random, tpe, or de");
             }
             if space.has_range() {
                 bail!(
-                    "ranges (lo:hi) require --search random or --search tpe; use comma lists for --search grid"
+                    "ranges (lo:hi) require --search random, tpe, or de; use comma lists for --search grid"
                 );
             }
         }
@@ -981,6 +1005,11 @@ fn run_search(args: &Args, files: &[PathBuf], report_root: &Path) -> Result<()> 
         SearchMode::Tpe => {
             if args.n_trials.is_none() {
                 bail!("--search tpe requires --n-trials");
+            }
+        }
+        SearchMode::De => {
+            if args.n_trials.is_none() {
+                bail!("--search de requires --n-trials");
             }
         }
     }
@@ -1004,10 +1033,15 @@ fn run_search(args: &Args, files: &[PathBuf], report_root: &Path) -> Result<()> 
                 SearchMode::Grid => expand_grid(&space)?,
                 SearchMode::Random => {
                     let n = args.n_trials.unwrap();
-                    let mut rng = ChaCha8Rng::seed_from_u64(args.search_seed);
-                    sample_random(&space, n, &mut rng)?
+                    match args.sample {
+                        SampleKind::Uniform => {
+                            let mut rng = ChaCha8Rng::seed_from_u64(args.search_seed);
+                            sample_random(&space, n, &mut rng)?
+                        }
+                        SampleKind::Sobol => tpe_search::sample_sobol(&space, n, args.search_seed)?,
+                    }
                 }
-                SearchMode::Tpe => unreachable!(),
+                SearchMode::Tpe | SearchMode::De => unreachable!(),
             };
             n_hp = trials_hp.len();
             trial_rows.reserve(n_hp);
@@ -1024,7 +1058,17 @@ fn run_search(args: &Args, files: &[PathBuf], report_root: &Path) -> Result<()> 
             let n = args.n_trials.unwrap();
             n_hp = n;
             trial_rows.reserve(n);
-            tpe_search::run_tpe_search(&space, n, args.search_seed, |trial_no, n_trials, hp| {
+            tpe_search::run_tpe_search_with(
+                &space,
+                n,
+                args.search_seed,
+                tpe_search::TpeOptions {
+                    startup: args.tpe_startup,
+                    gamma: args.tpe_gamma,
+                    init_sobol: args.tpe_init == TpeInit::Sobol,
+                    random_frac: args.tpe_random,
+                },
+                |trial_no, n_trials, hp| {
                 match eval_trial_across_files(
                     args,
                     files,
@@ -1046,6 +1090,39 @@ fn run_search(args: &Args, files: &[PathBuf], report_root: &Path) -> Result<()> 
                     None => Ok(None),
                 }
             })?;
+        }
+        SearchMode::De => {
+            let n = args.n_trials.unwrap();
+            n_hp = n;
+            trial_rows.reserve(n);
+            tpe_search::run_de_search(
+                &space,
+                n,
+                args.search_seed,
+                Some(args.de_population),
+                |trial_no, n_trials, hp| {
+                    match eval_trial_across_files(
+                        args,
+                        files,
+                        trial_no,
+                        n_trials,
+                        hp,
+                        &mut details,
+                    ) {
+                        Some(row) => {
+                            let score = pick_metric(
+                                args.metric,
+                                row.median_ari,
+                                row.median_nmi,
+                                row.median_purity,
+                            );
+                            trial_rows.push(row);
+                            Ok(Some(score))
+                        }
+                        None => Ok(None),
+                    }
+                },
+            )?;
         }
     }
 
@@ -1069,6 +1146,12 @@ fn run_search(args: &Args, files: &[PathBuf], report_root: &Path) -> Result<()> 
             metric: args.metric,
             n_trials: n_hp,
             search_seed: args.search_seed,
+            sample: args.sample.as_str().to_string(),
+            tpe_startup: args.tpe_startup,
+            tpe_gamma: args.tpe_gamma,
+            tpe_init: args.tpe_init.as_str().to_string(),
+            tpe_random: args.tpe_random,
+            de_population: args.de_population.to_string(),
             log_scale: space.log_scale_names().join(","),
             window: args.window,
             score_offset: args.score_offset,

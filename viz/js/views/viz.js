@@ -1,4 +1,5 @@
 import { el } from "../charts.js";
+import { paramLine } from "../params.js";
 
 const PICK_KEY = "sdo-viz-pick";
 
@@ -90,7 +91,7 @@ export async function mount(root) {
     statNodes.ari.textContent = fmt(trial?.mean_ari);
     statNodes.nmi.textContent = fmt(trial?.mean_nmi);
     statNodes.purity.textContent = fmt(trial?.mean_purity);
-    params.textContent = paramLine(trial, item.report.replay);
+    params.textContent = paramLine(trial, item.report.replay, "   ");
     const scatter = trial?.scatters?.[0];
     frame.src = scatter ? `/${scatter}` : "about:blank";
     rememberViz(item.report.id, trial?.trial ?? "");
@@ -122,44 +123,3 @@ function fmt(value) {
   return Number.isFinite(n) ? n.toFixed(4) : "–";
 }
 
-const PARAM_KEYS = [
-  ["k", "k"],
-  ["x", "x"],
-  ["t", "t"],
-  ["chi", "chi"],
-  ["zeta", "zeta"],
-  ["rho", "rho"],
-  ["target_sampling_rate", "rate"],
-  ["neutral_ratio", "neutral"],
-  ["max_weight", "max_w"],
-  ["e", "e"],
-  ["chi_buffer", "buffer"],
-  ["outlier_score", "score"],
-  ["outlier_ref_ratio", "ref_r"],
-  ["outlier_ref_prob", "ref_p"],
-  ["absolute_outlier_agg", "abs"],
-  ["relative_outlier_agg", "rel"],
-  ["label_outliers", "labels"],
-  ["weight_labels_by_fit", "fit"],
-  ["batch_mode", "batch"],
-  ["chunk_size", "chunk"],
-  ["weighted_sampling", "w_samp"],
-  ["weighted_observe", "w_obs"],
-  ["sample_repair", "repair"],
-  ["ratio_agg", "ratio"],
-  ["reverse_warmup", "rev_warm"],
-  ["viz_seed", "viz_seed"],
-  ["window", "window"],
-  ["score_offset", "score_offset"],
-];
-
-function paramLine(trial, replay) {
-  const source = { ...(replay || {}), ...(trial || {}) };
-  const bits = [];
-  for (const [key, label] of PARAM_KEYS) {
-    const val = source[key];
-    if (val == null || val === "") continue;
-    bits.push(`${label}=${val}`);
-  }
-  return bits.join("   ");
-}

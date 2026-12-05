@@ -489,9 +489,54 @@ button:disabled {
   gap: 0.35rem;
 }
 
+.spec-head {
+  display: flex;
+  align-items: center;
+  gap: 0.35rem;
+}
+
 .spec-row .name {
   font-family: var(--mono);
   font-size: 0.85rem;
+}
+
+.star-input {
+  display: none;
+}
+
+button.star {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 1.35rem;
+  height: 1.35rem;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--muted);
+  cursor: pointer;
+}
+
+button.star svg {
+  width: 1.05rem;
+  height: 1.05rem;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.6;
+  stroke-linejoin: round;
+}
+
+button.star.on {
+  color: #e2b341;
+}
+
+button.star.on svg {
+  fill: currentColor;
+  stroke: currentColor;
+}
+
+button.star:hover {
+  color: #e2b341;
 }
 
 .spec-controls {

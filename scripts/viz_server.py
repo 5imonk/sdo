@@ -39,6 +39,8 @@ INT_FIELDS = {
     "n_trials": (1, 10_000),
     "n_repeats": (1, 1_000),
     "search_seed": (0, 2**63 - 1),
+    "tpe_startup": (0, 10_000),
+    "de_population": (1, 10_000),
 }
 SPEC_FIELDS = (
     ("k", "k", True, True),
@@ -785,9 +787,37 @@ def parse_spec(key: str, flag: str, raw: object, *, integer: bool, core: bool, s
 
 def validate_params(body: dict) -> dict:
     search = body.get("search", "off")
-    if search not in ("off", "random", "tpe"):
-        raise ValueError("Suche muss aus, random oder tpe sein")
-    params: dict = {"search": search, "log_scale": []}
+    if search not in ("off", "random", "tpe", "de"):
+        raise ValueError("Suche muss aus, random, tpe oder de sein")
+    sample = body.get("sample", "uniform")
+    if sample not in ("uniform", "sobol"):
+        raise ValueError("sample muss uniform oder sobol sein")
+    tpe_init = body.get("tpe_init", "random")
+    if tpe_init not in ("random", "sobol"):
+        raise ValueError("tpe-init muss random oder sobol sein")
+    tpe_gamma = parse_number(body.get("tpe_gamma", "0.4"), "tpe-gamma")
+    if not 0.0 < float(tpe_gamma) < 1.0:
+        raise ValueError("tpe-gamma muss in (0, 1) liegen")
+    tpe_random = parse_number(body.get("tpe_random", "0.25"), "tpe-random")
+    if not 0.0 <= float(tpe_random) <= 1.0:
+        raise ValueError("tpe-random muss in [0, 1] liegen")
+    params: dict = {
+        "search": search,
+        "log_scale": [],
+        "sample": sample,
+        "tpe_init": tpe_init,
+        "tpe_gamma": tpe_gamma,
+        "tpe_random": tpe_random,
+        "tpe_startup": parse_number(
+            body.get("tpe_startup", "10"), "tpe-startup", integer=True, bounds=INT_FIELDS["tpe_startup"]
+        ),
+    }
+    raw_pop = body.get("de_population", "20")
+    if raw_pop in (None, ""):
+        raw_pop = "20"
+    params["de_population"] = parse_number(
+        raw_pop, "de-population", integer=True, bounds=INT_FIELDS["de_population"]
+    )
     if search != "off":
         params["n_trials"] = parse_number(body.get("n_trials"), "n-trials", integer=True, bounds=INT_FIELDS["n_trials"])
         params["search_seed"] = parse_number(
@@ -888,6 +918,23 @@ def flag_args(params: dict) -> list[str]:
                 params["metric"],
             ]
         )
+        if params["search"] == "random" and params.get("sample") == "sobol":
+            args.extend(["--sample", "sobol"])
+        if params["search"] == "tpe":
+            args.extend(
+                [
+                    "--tpe-startup",
+                    params.get("tpe_startup", "10"),
+                    "--tpe-gamma",
+                    params.get("tpe_gamma", "0.4"),
+                    "--tpe-init",
+                    params.get("tpe_init", "random"),
+                    "--tpe-random",
+                    params.get("tpe_random", "0.25"),
+                ]
+            )
+        if params["search"] == "de":
+            args.extend(["--de-population", params.get("de_population", "20")])
     for spec in params["specs"]:
         args.extend([f"--{spec['flag']}", spec["arg"]])
     if params["log_scale"]:

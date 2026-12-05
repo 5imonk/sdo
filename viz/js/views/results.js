@@ -1,4 +1,5 @@
 import { barChart, boxChart, destroyChart, el } from "../charts.js";
+import { paramLine } from "../params.js";
 import { rememberViz } from "./viz.js";
 import { loadCsv } from "../csv.js";
 import { mountLogDock, unmountLogDock } from "../logdock.js";
@@ -37,24 +38,6 @@ const HP_KEYS = [
   "e",
   "outlier_ref_ratio",
   "chi_buffer",
-];
-
-const DETAIL_KEYS = [
-  ["neutral_ratio", "neutral"],
-  ["max_weight", "max_w"],
-  ["e", "e"],
-  ["chi_buffer", "buffer"],
-  ["outlier_ref_ratio", "ref_r"],
-  ["outlier_ref_prob", "ref_p"],
-  ["outlier_score", "score"],
-  ["batch_mode", "batch"],
-  ["chunk_size", "chunk"],
-  ["weighted_sampling", "w_samp"],
-  ["weighted_observe", "w_obs"],
-  ["ratio_agg", "ratio"],
-  ["label_outliers", "labels"],
-  ["weight_labels_by_fit", "fit"],
-  ["reverse_warmup", "rev_warm"],
 ];
 
 export async function mount(root) {
@@ -549,30 +532,14 @@ export async function mount(root) {
   }
 
   function detailRow(row, report, colSpan) {
-    const bits = [];
-    for (const [key, label] of DETAIL_KEYS) {
-      const val = row[key];
-      if (val == null || val === "") continue;
-      bits.push(`${label}=${val}`);
-    }
-    const meta = report.replay || {};
-    for (const [key, label] of [
-      ["seed", "seed"],
-      ["window", "window"],
-      ["score_offset", "score_offset"],
-    ]) {
-      if (meta[key] != null && meta[key] !== "") bits.push(`${label}=${meta[key]}`);
-    }
-    if (row.n_repeats != null && row.n_repeats !== "") bits.push(`repeats=${row.n_repeats}`);
-    else if (meta.n_repeats != null && meta.n_repeats !== "") bits.push(`repeats=${meta.n_repeats}`);
-    if (row.viz_seed != null && row.viz_seed !== "") bits.push(`viz_seed=${row.viz_seed}`);
+    const text = paramLine(row, report.replay);
     const tr = el("tr", { className: "trial-detail" });
     tr.hidden = true;
     tr.appendChild(
       el("td", {
         colSpan,
         className: "detail",
-        text: bits.length ? bits.join(" · ") : "Keine Zusatzparameter.",
+        text: text || "Keine Zusatzparameter.",
       })
     );
     return tr;

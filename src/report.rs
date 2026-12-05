@@ -97,6 +97,12 @@ pub struct SearchMeta {
     pub metric: RankMetric,
     pub n_trials: usize,
     pub search_seed: u64,
+    pub sample: String,
+    pub tpe_startup: usize,
+    pub tpe_gamma: f64,
+    pub tpe_init: String,
+    pub tpe_random: f64,
+    pub de_population: String,
     /// Comma-separated `--log-scale` names, empty when every float range is linear.
     pub log_scale: String,
     pub window: usize,
@@ -618,6 +624,15 @@ pub fn write_search_reports(
         meta.label_outliers,
         meta.weight_labels_by_fit,
         meta.reverse_warmup,
+    ));
+    md.push_str(&format!(
+        "sample: `{}` · tpe-startup: `{}` · tpe-gamma: `{}` · tpe-init: `{}` · tpe-random: `{}` · de-population: `{}`\n\n",
+        meta.sample,
+        meta.tpe_startup,
+        meta.tpe_gamma,
+        meta.tpe_init,
+        meta.tpe_random,
+        meta.de_population,
     ));
     md.push_str("| trial | k | x | t | chi | zeta | rho | rate | neutral | max_w | e | median ARI | median NMI | median purity |\n");
     md.push_str("|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|\n");

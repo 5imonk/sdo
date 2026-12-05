@@ -11,6 +11,7 @@ pub enum SearchMode {
     Grid,
     Random,
     Tpe,
+    De,
 }
 
 impl SearchMode {
@@ -19,6 +20,61 @@ impl SearchMode {
             Self::Grid => "grid",
             Self::Random => "random",
             Self::Tpe => "tpe",
+            Self::De => "de",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SampleKind {
+    Uniform,
+    Sobol,
+}
+
+impl SampleKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Uniform => "uniform",
+            Self::Sobol => "sobol",
+        }
+    }
+}
+
+impl FromStr for SampleKind {
+    type Err = String;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        match s {
+            "uniform" => Ok(Self::Uniform),
+            "sobol" => Ok(Self::Sobol),
+            other => Err(format!("sample must be uniform or sobol, got {other}")),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TpeInit {
+    Random,
+    Sobol,
+}
+
+impl TpeInit {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Random => "random",
+            Self::Sobol => "sobol",
+        }
+    }
+}
+
+impl FromStr for TpeInit {
+    type Err = String;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        match s {
+            "random" => Ok(Self::Random),
+            "sobol" => Ok(Self::Sobol),
+            other => Err(format!("tpe-init must be random or sobol, got {other}")),
         }
     }
 }
@@ -31,8 +87,9 @@ impl FromStr for SearchMode {
             "grid" => Ok(Self::Grid),
             "random" => Ok(Self::Random),
             "tpe" => Ok(Self::Tpe),
+            "de" => Ok(Self::De),
             other => Err(format!(
-                "search mode must be grid, random, or tpe, got {other}"
+                "search mode must be grid, random, tpe, or de, got {other}"
             )),
         }
     }

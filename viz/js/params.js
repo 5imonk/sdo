@@ -38,9 +38,16 @@ export const DEFAULTS = {
   activate: false,
   trial_out: null,
   search: "off",
+  search_method: "random",
   n_trials: "20",
   search_seed: "0",
   metric: "ari",
+  sample: "uniform",
+  tpe_startup: "10",
+  tpe_gamma: "0.4",
+  tpe_init: "random",
+  tpe_random: "0.25",
+  de_population: "20",
 };
 
 function field(key, label, integer, flag, core) {
@@ -82,6 +89,52 @@ export const SEARCH_FIELDS = [
 export const CORE = SEARCH_FIELDS.filter((item) => item.core);
 export const ADVANCED = SEARCH_FIELDS.filter((item) => !item.core);
 
+/** Every run parameter shown in the report detail row and the visualization header. */
+export const PARAM_DISPLAY = [
+  ["k", "k"],
+  ["x", "x"],
+  ["t", "t"],
+  ["chi", "chi"],
+  ["zeta", "zeta"],
+  ["rho", "rho"],
+  ["target_sampling_rate", "rate"],
+  ["neutral_ratio", "neutral"],
+  ["max_weight", "max_w"],
+  ["e", "e"],
+  ["chi_buffer", "buffer"],
+  ["outlier_score", "score"],
+  ["outlier_ref_ratio", "ref_r"],
+  ["outlier_ref_prob", "ref_p"],
+  ["absolute_outlier_agg", "abs"],
+  ["relative_outlier_agg", "rel"],
+  ["label_outliers", "labels"],
+  ["weight_labels_by_fit", "fit"],
+  ["batch_mode", "batch"],
+  ["chunk_size", "chunk"],
+  ["weighted_sampling", "w_samp"],
+  ["weighted_observe", "w_obs"],
+  ["sample_repair", "repair"],
+  ["ratio_agg", "ratio"],
+  ["reverse_warmup", "rev_warm"],
+  ["seed", "seed"],
+  ["n_repeats", "repeats"],
+  ["window", "window"],
+  ["score_offset", "score_offset"],
+  ["viz_seed", "viz_seed"],
+];
+
+/** Trial values override the shared replay metadata of the report. */
+export function paramLine(trial, replay, sep = " · ") {
+  const source = { ...(replay || {}), ...(trial || {}) };
+  const bits = [];
+  for (const [key, label] of PARAM_DISPLAY) {
+    const val = source[key];
+    if (val == null || val === "") continue;
+    bits.push(`${label}=${val}`);
+  }
+  return bits.join(sep);
+}
+
 export const TRIAL_FIELDS = [
   ["seed", "seed"],
   ["n_repeats", "n-repeats"],
@@ -91,40 +144,47 @@ export const TRIAL_FIELDS = [
 
 /** Short description shown when the technical name is hovered. */
 export const HELP = {
-  k: "Anzahl der Beobachter.",
-  x: "Größe der aktiven Menge je Beobachter.",
-  rho: "Dichteparameter der Stichprobe.",
-  "neutral-ratio": "Gewicht des neutralen Komplements. Wirkt nur bei weighted-sampling oder weighted-observe.",
-  "max-weight": "Obergrenze der Komplementärgewichte. Wirkt nur bei weighted-sampling oder weighted-observe.",
-  t: "Fading-Horizont. Das Vergessen ist exp(-1/t).",
-  "target-sampling-rate": "Angestrebter Anteil der Punkte, die in die Stichprobe kommen.",
-  "outlier-ref-ratio": "Skala der relativen Outlier-Referenz, γ = artanh(outlier-ref-prob) / ratio. Muss > 0 sein. Wird auch bei Score absolute gesucht, wenn label-outliers an ist.",
-  chi: "Kante eines Clusters: Punkte innerhalb chi gelten als verbunden.",
-  zeta: "Weicher Übergang der Clusterkante. Bei zeta = 1 bleibt die Kante auf chi, chi-buffer ändert dann nichts.",
-  e: "Anzahl der nächsten Nachbarn, die eine Clusterkante stützen.",
-  "chi-buffer": "Zusätzliche Nachbarn über chi. Ein Wert in (0, 1) ist ein Anteil, eine ganze Zahl eine Anzahl. Die Suche erlaubt nur den Anteil.",
-  seed: "Startwert der Modell-Seeds. Wiederholungen nutzen seed, seed+1, …",
-  "n-repeats": "Wie oft dieselben Parameter mit aufeinanderfolgenden Seeds laufen.",
-  window: "Länge des Fensters für die zusätzlichen ARI/NMI/Purity der letzten Punkte und für den sichtbaren Schwanz im Scatter.",
-  "score-offset": "So viele Punkte am Anfang zählen nicht in den gemeldeten Score. Das Modell sieht sie trotzdem.",
-  "chunk-size": "Punkte je Batch. Nur bei batch-mode parallel.",
-  "n-trials": "Anzahl der Ziehungen in der Suche.",
-  "search-seed": "Seed der Suchziehung, nicht der Modell-Seed.",
-  "weighted-sampling": "Zieht die Stichprobe mit den Komplementärgewichten.",
-  "weighted-observe": "Wichtet die Beobachtung mit denselben Gewichten, ohne die Stichprobe zu ändern.",
-  "sample-repair": "Wie die Stichprobe nach einem Ersatz repariert wird. Nur bei weighted-sampling; sonst bleibt Full.",
-  "ratio-agg": "Aggregator der Komplementärverhältnisse. Nur bei weighted-sampling oder weighted-observe.",
-  "absolute-outlier-agg": "Aggregator des absoluten Outlier-Scores. Nur bei outlier-score absolute oder both.",
-  "relative-outlier-agg": "Aggregator des relativen Outlier-Scores. Auch bei absolute, wenn label-outliers an ist.",
-  "outlier-ref-prob": "Referenzwahrscheinlichkeit in (0, 1). Bleibt bei der Suche fest.",
-  "outlier-score": "Welcher Outlier-Score berechnet wird: both, absolute oder relative.",
-  "label-outliers": "Markiert Ausreißer als eigene Labels und erzwingt dafür den relativen Score.",
-  "weight-labels-by-fit": "Wichtet Labels mit dem Fit. Bei outlier-score absolute wird das ignoriert und als false geschickt.",
-  "reverse-warmup": "Zählt den Warmup vom Ende des Stroms statt vom Anfang.",
-  "batch-mode": "parallel verarbeitet chunk-size Punkte je Schritt, incremental einen.",
-  metric: "Kennzahl, nach der die Suche sortiert.",
-  search: "aus ist ein einzelner Lauf. random und tpe suchen über die angehakten Bereiche.",
-  viz: "viz schreibt den Scatter. no-viz lässt ihn weg. Bei einer Suche ist no-viz fest.",
+  k: "Anzahl der Observer. floor(rho·k) davon bleiben idle, der Rest ist aktiv.",
+  x: "Aktive Nachbarn für den Dichte-Cutoff: Distanz zum x-ten aktiven Nachbarn. Muss zwischen 1 und der Zahl aktiver Observer liegen.",
+  rho: "Anteil idle Observer, in [0, 1). Aktiv sind k − floor(rho·k).",
+  "neutral-ratio": "Dichteverhältnis r, bei dem das Komplementärgewicht w = 1 ist. Nur bei weighted-sampling oder weighted-observe.",
+  "max-weight": "Obergrenze von w. Dünne Regionen nähern sich diesem Wert. Nur wenn eine der beiden Gewichtungen an ist.",
+  t: "Gedächtnislänge. Beobachtungen verblassen mit exp(−1/t).",
+  "target-sampling-rate": "Erwartete neue Samples je Zeiteinheit. Bei Zeit gleich Zeilenindex ungefähr der Anteil, der in die Stichprobe kommt.",
+  "outlier-ref-ratio": "Vielfaches des Active-x-Cutoffs, an dem der relative Score outlier-ref-prob erreicht. Muss > 0 sein. Auch bei absolute, wenn label-outliers an ist.",
+  chi: "Rang der Clusterkante. Ein Anteil in (0, 1] wird max(3, floor(chi·k)), eine ganze Zahl ≥ 3 ist der Rang selbst.",
+  zeta: "Mischung der Kante: zeta · eigener Cutoff plus (1 − zeta) · Median der Nachbar-Cutoffs. Bei 1 entfällt der chi-buffer.",
+  e: "Mindestgröße einer Zusammenhangskomponente, damit sie ein Cluster wird.",
+  "chi-buffer": "Extra-Ränge über chi, nur als Kandidaten für Kanten. (0, 1) ist ein Anteil von chi, eine ganze Zahl ≥ 0 eine Anzahl. Bei zeta = 1 wirkungslos. Die Suche nutzt nur den Anteil.",
+  seed: "Modell-Seed des ersten Laufs. Weitere Wiederholungen nehmen seed+1, seed+2, …",
+  "n-repeats": "Wie oft dieselben Parameter laufen. Die Kennzahl des Trials ist der Median.",
+  window: "Letzte so viele bewertete Punkte für die zusätzlichen ARI, NMI und Purity und für den Schwanz im Scatter. 0 schaltet das Fenster aus.",
+  "score-offset": "So viele Punkte am Anfang zählen nicht in ARI, NMI und Purity. Das Modell sieht sie.",
+  "chunk-size": "Punkte je Schritt bei batch-mode parallel. Die erste Abfrage eines Chunks sieht den Modellstand am Chunk-Anfang.",
+  "n-trials": "Anzahl abgeschlossener Suchläufe.",
+  "search-seed": "Zufall der Ziehung bei random, TPE und DE. Nicht der Modell-Seed.",
+  "weighted-sampling": "Zieht Samples mit Gewicht w(p): dünne Regionen eher, dichte seltener.",
+  "weighted-observe": "Zählt einen Treffer mit w(o) statt mit 1. Die Stichprobe bleibt ungewichtet.",
+  "sample-repair": "Aktualisierung von w(p) nach einem Ersatz im Batch: full jedes Mal, candidate nur beim Sieger, frozen nie. Nur bei weighted-sampling.",
+  "ratio-agg": "Fasst die Nachbarverhältnisse d/cutoff zum Dichteverhältnis r zusammen. Nur wenn sampling oder observe gewichtet ist.",
+  "absolute-outlier-agg": "Fasst die Nachbardistanzen zum absoluten Score. Median braucht die Hälfte der Nachbarn, die übrigen Aggregatoren alle x.",
+  "relative-outlier-agg": "Fasst d/cutoff für den relativen Score. Auch bei absolute, wenn label-outliers an ist.",
+  "outlier-ref-prob": "Relativer Score am Bezugspunkt outlier-ref-ratio. Liegt in (0, 1) und bleibt in der Suche fest.",
+  "outlier-score": "both schreibt Distanz und relativen Score, absolute nur die Distanz, relative nur den skalierten Score.",
+  "label-outliers": "Setzt das Label auf Ausreißer, wenn der relative Score über 0,5 liegt. Dafür wird er auch im Modus absolute berechnet.",
+  "weight-labels-by-fit": "Gewichtet die Label-Stimme eines Observers mit 1 minus seinem relativen Score. Im Modus absolute bleibt das aus.",
+  "reverse-warmup": "Lernt den Strom einmal rückwärts, dann vorwärts auf dem warmen Modell. Die Kennzahlen kommen vom Vorwärtslauf.",
+  "batch-mode": "incremental verarbeitet einen Punkt, parallel einen Chunk der Größe chunk-size.",
+  metric: "ARI, NMI oder Purity, nach der die Suche sortiert. Bei Wiederholungen der Median.",
+  search: "Ziehung: random, tpe oder de. Ob gesucht wird, steht unter Lauf.",
+  "run-kind": "Einzellauf nutzt die festen Werte. Suche öffnet die Bereiche der markierten Parameter.",
+  sample: "uniform zieht unabhängig, sobol legt die Punkte gleichmäßiger in den Suchraum.",
+  "tpe-startup": "Abgeschlossene Trials, bevor TPE modellbasiert vorschlägt.",
+  "tpe-gamma": "Anteil der besten Trials, den TPE als gut behandelt. Größer sucht breiter.",
+  "tpe-init": "Startphase gleichverteilt oder mit derselben Sobol-Folge wie sample sobol.",
+  "tpe-random": "Wahrscheinlichkeit eines gleichverteilten Vorschlags, nachdem die Startphase vorbei ist.",
+  "de-population": "Größe der DE-Population. So viele Trials füllen sie, danach ersetzt ein besserer Punkt einen schlechteren.",
+  viz: "viz schreibt den Scatter, no-viz lässt ihn weg. Eine Suche schreibt keinen Scatter.",
 };
 
 export function specsFrom(values) {
@@ -169,7 +229,7 @@ function specToken(field, spec, searchOn, params) {
 }
 
 export function flagArgs(params) {
-  const searchOn = params.search === "random" || params.search === "tpe";
+  const searchOn = params.search === "random" || params.search === "tpe" || params.search === "de";
   const args = [];
   if (searchOn) {
     args.push(
@@ -182,6 +242,22 @@ export function flagArgs(params) {
       "--metric",
       params.metric
     );
+    if (params.search === "random" && params.sample === "sobol") args.push("--sample", "sobol");
+    if (params.search === "tpe") {
+      args.push(
+        "--tpe-startup",
+        params.tpe_startup,
+        "--tpe-gamma",
+        params.tpe_gamma,
+        "--tpe-init",
+        params.tpe_init,
+        "--tpe-random",
+        params.tpe_random
+      );
+    }
+    if (params.search === "de") {
+      args.push("--de-population", String(params.de_population || "20").trim());
+    }
   }
   const logNames = [];
   for (const field of SEARCH_FIELDS) {
