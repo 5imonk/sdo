@@ -1,4 +1,5 @@
 mod arff;
+mod baselines;
 mod experiment;
 mod grid;
 mod metrics;
@@ -150,6 +151,14 @@ impl SampleRepairArg {
     }
 }
 
+/// Baseline compared with SDOstream-clust. The SDO path does not use this.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+enum BaselineKind {
+    Dbstream,
+    Denstream,
+    Clustream,
+}
+
 #[derive(Parser, Debug, Clone)]
 #[command(
     name = "sdostream-clust-eval",
@@ -167,6 +176,59 @@ struct Args {
     /// Single ARFF path relative to --data-dir (or absolute).
     #[arg(long)]
     file: Option<PathBuf>,
+
+    /// Score DBSTREAM, DenStream, or CluStream instead of SDOstream-clust.
+    /// Prints one line of ARI, NMI, and purity. Scatter and search stay on SDO.
+    #[arg(long, value_enum)]
+    baseline: Option<BaselineKind>,
+    /// DBSTREAM radius.
+    #[arg(long, default_value_t = 0.12)]
+    clustering_threshold: f64,
+    /// DBSTREAM and the shared-density graph fade by `2^(-λ Δt)`.
+    #[arg(long, default_value_t = 0.01)]
+    fading_factor: f64,
+    /// DBSTREAM cleanup period, in points.
+    #[arg(long, default_value_t = 50)]
+    cleanup_interval: u64,
+    /// DBSTREAM shared-density edge threshold.
+    #[arg(long, default_value_t = 0.3)]
+    intersection_factor: f64,
+    /// DBSTREAM minimum stored weight of a strong leader.
+    #[arg(long, default_value_t = 1.0)]
+    minimum_weight: f64,
+    /// DenStream decay λ.
+    #[arg(long, default_value_t = 0.05)]
+    decaying_factor: f64,
+    /// DenStream outlier-to-potential ratio. `beta * mu` must exceed 1.
+    #[arg(long, default_value_t = 0.5)]
+    beta: f64,
+    /// DenStream dense-neighborhood weight.
+    #[arg(long, default_value_t = 5.0)]
+    mu: f64,
+    /// DenStream neighborhood radius.
+    #[arg(long, default_value_t = 0.12)]
+    epsilon: f64,
+    /// DenStream points kept before the initial density pass.
+    #[arg(long, default_value_t = 40)]
+    n_samples_init: usize,
+    /// DenStream points per time step.
+    #[arg(long, default_value_t = 20)]
+    stream_speed: usize,
+    /// CluStream macro clusters.
+    #[arg(long, default_value_t = 4)]
+    n_macro_clusters: usize,
+    /// CluStream micro-cluster capacity.
+    #[arg(long, default_value_t = 20)]
+    max_micro_clusters: usize,
+    /// CluStream radius multiplier.
+    #[arg(long, default_value_t = 2.0)]
+    micro_cluster_r_factor: f64,
+    /// CluStream relevance horizon.
+    #[arg(long, default_value_t = 500)]
+    time_window: i64,
+    /// CluStream steps between macro refits.
+    #[arg(long, default_value_t = 50)]
+    time_gap: i64,
 
     /// Glob relative to --data-dir, e.g. `synthetic/sequential_clean/*.arff`.
     #[arg(long)]
@@ -1958,8 +2020,68 @@ fn best_hparams(dir: &Path) -> Result<HParams> {
     })
 }
 
+fn run_baseline(args: &Args) -> Result<()> {
+    let files = collect_files(args)?;
+    if files.is_empty() {
+        bail!("no input files");
+    }
+    for path in &files {
+        if !path.exists() {
+            bail!("file not found: {}", path.display());
+        }
+        let scores = match args.baseline {
+            Some(BaselineKind::Dbstream) => {
+                let mut model = baselines::DbStream::new(
+                    args.clustering_threshold,
+                    args.fading_factor,
+                    args.cleanup_interval,
+                    args.intersection_factor,
+                    args.minimum_weight,
+                );
+                baselines::score_arff(&mut model, path, args.score_offset)?
+            }
+            Some(BaselineKind::Denstream) => {
+                let mut model = baselines::DenStream::try_new(
+                    args.decaying_factor,
+                    args.beta,
+                    args.mu,
+                    args.epsilon,
+                    args.n_samples_init,
+                    args.stream_speed,
+                )
+                .map_err(anyhow::Error::msg)?;
+                baselines::score_arff(&mut model, path, args.score_offset)?
+            }
+            Some(BaselineKind::Clustream) => {
+                let mut model = baselines::CluStream::new(
+                    args.n_macro_clusters,
+                    args.max_micro_clusters,
+                    args.micro_cluster_r_factor,
+                    args.time_window,
+                    args.time_gap,
+                    args.seed,
+                    0.5,
+                );
+                baselines::score_arff(&mut model, path, args.score_offset)?
+            }
+            None => bail!("--baseline is required"),
+        };
+        println!(
+            "{} ari={:.6} nmi={:.6} purity={:.6}",
+            path.display(),
+            scores.ari,
+            scores.nmi,
+            scores.purity
+        );
+    }
+    Ok(())
+}
+
 fn main() -> Result<()> {
     let args = Args::parse();
+    if args.baseline.is_some() {
+        return run_baseline(&args);
+    }
     if args.n_repeats == 0 {
         bail!("--n-repeats must be > 0");
     }
