@@ -1,7 +1,35 @@
-import { el } from "../charts.js";
+import { boxChart, colorAt, destroyChart, el } from "../charts.js";
 import { loadCsv } from "../csv.js";
 
-export function unmount() {}
+const KPIS = [
+  ["ari", "ARI"],
+  ["nmi", "NMI"],
+  ["purity", "Purity"],
+  ["ts", "TS"],
+  ["outlier_roc_auc", "ROC-AUC"],
+  ["outlier_ap", "AP"],
+];
+
+const AGGS = [
+  ["penalized-median", "penalized-median"],
+  ["mean-std", "mean-std"],
+  ["cvar", "cvar"],
+  ["lower-bound", "lower-bound"],
+];
+
+const AGG_DEFAULT = {
+  "penalized-median": 0,
+  "mean-std": 0.5,
+  cvar: 0.25,
+  "lower-bound": 1,
+};
+
+let chart = null;
+
+export function unmount() {
+  destroyChart(chart);
+  chart = null;
+}
 
 export async function mount(root) {
   root.appendChild(
@@ -9,7 +37,7 @@ export async function mount(root) {
       el("h2", { text: "Experimente" }),
       el("div", {
         className: "meta",
-        text: "Validation-Suche und Test-KPI je Arm. Der Suchverlauf ist über die Arme gleich.",
+        text: "Dieselbe Auswahl für Boxplot und Matrix. Der Aggregator läuft über die gespeicherten Seeds.",
       }),
     ])
   );
@@ -20,55 +48,213 @@ export async function mount(root) {
     root.appendChild(
       el("div", {
         className: "msg warn",
-        text: "Keine Experimente unter out/. Im Formular den Modus Experiment starten.",
+        text: "Keine Experimente unter out/experiments/. Im Formular den Modus Experiment starten.",
       })
     );
     return;
   }
-  const pick = el("select");
-  for (const item of items) {
-    pick.appendChild(el("option", { value: item.id, text: item.id }));
-  }
-  root.appendChild(el("div", { className: "panel" }, [el("label", { text: "Experiment" }), pick]));
-  const body = el("div", { className: "stack" });
-  root.appendChild(body);
 
-  async function show() {
-    body.replaceChildren();
-    const item = items.find((row) => row.id === pick.value) || items[0];
-    const table = await loadCsv("/" + item.compare);
-    body.appendChild(el("h3", { text: "Test" }));
-    body.appendChild(csvTable(table.rows));
-    for (const arm of item.arms) {
-      const block = el("details", { className: "panel", open: "" }, [
-        el("summary", { text: arm.name }),
-      ]);
-      if (arm.test) {
-        block.appendChild(csvTable((await loadCsv("/" + arm.test)).rows));
-      }
-      if (arm.search) {
-        const search = await loadCsv("/" + arm.search);
-        block.appendChild(el("h3", { text: "Validation (beste Zeilen)" }));
-        block.appendChild(csvTable(search.rows.slice(0, 5)));
-      }
-      body.appendChild(block);
-    }
+  const experiment = el("select");
+  for (const item of items) {
+    experiment.appendChild(el("option", { value: item.id, text: item.id }));
   }
-  pick.addEventListener("change", () => {
-    show().catch((err) => {
-      body.replaceChildren(el("div", { className: "msg warn", text: String(err) }));
+  const phase = el("select");
+  phase.append(el("option", { value: "test", text: "Test" }), el("option", { value: "validation", text: "Validation" }));
+  const kpi = el("select");
+  for (const [value, label] of KPIS) kpi.appendChild(el("option", { value, text: label }));
+  const agg = el("select");
+  for (const [value, label] of AGGS) agg.appendChild(el("option", { value, text: label }));
+  const param = el("input", { type: "number", step: "any" });
+
+  root.appendChild(
+    el("div", { className: "controls" }, [
+      field("Experiment", experiment, "report-select"),
+      field("Phase", phase),
+      field("KPI", kpi),
+      field("Aggregator", agg),
+      field("Parameter", param),
+    ])
+  );
+  const budgetLine = el("div", { className: "meta" });
+  const plotHost = el("div", { className: "chart-wrap" });
+  const canvas = el("canvas");
+  plotHost.appendChild(canvas);
+  const tableHost = el("div", { className: "table-wrap" });
+  root.append(budgetLine, plotHost, tableHost);
+
+  let arms = [];
+  let open = false;
+
+  function valuesFor(rows, file) {
+    const key = kpi.value;
+    return rows
+      .filter((row) => file == null || row.file === file)
+      .map((row) => Number(row[key]))
+      .filter((n) => Number.isFinite(n));
+  }
+
+  function render() {
+    const files = [];
+    for (const arm of arms) {
+      const rows = arm[phase.value] || [];
+      for (const row of rows) {
+        if (row.file != null && row.file !== "" && !files.includes(row.file)) files.push(row.file);
+      }
+    }
+    const paramValue = param.value === "" ? AGG_DEFAULT[agg.value] ?? 0 : Number(param.value);
+    const boxes = arms.map((arm) => {
+      const rows = arm[phase.value] || [];
+      return files.map((file) => fiveNumber(valuesFor(rows, file)));
+    });
+    destroyChart(chart);
+    chart = boxChart(canvas.getContext("2d"), {
+      labels: files.map(stem),
+      yTitle: KPIS.find(([value]) => value === kpi.value)?.[1] || kpi.value,
+      datasets: arms.map((arm, i) => ({
+        label: arm.name,
+        color: colorAt(i),
+        data: boxes[i].map((box) => (box ? box.median : null)),
+        box: boxes[i],
+      })),
+    });
+
+    const table = el("table", { className: "data" });
+    table.appendChild(
+      el("tr", {}, [el("th", { text: "Datensatz" }), ...arms.map((arm) => el("th", { text: arm.name }))])
+    );
+    const groupCells = arms.map((arm) =>
+      scoreCell(valuesFor(arm[phase.value] || [], null), agg.value, paramValue)
+    );
+    const groupRow = el("tr", {}, [
+      el("td", {}, [
+        files.length > 1
+          ? el("button", {
+              type: "button",
+              className: "linkish",
+              text: `${open ? "▾" : "▸"} ${groupLabel(experiment.value)}`,
+              onclick: () => {
+                open = !open;
+                render();
+              },
+            })
+          : document.createTextNode(files.length === 1 ? stem(files[0]) : groupLabel(experiment.value)),
+      ]),
+      ...groupCells,
+    ]);
+    table.appendChild(groupRow);
+    if (open && files.length > 1) {
+      for (const file of files) {
+        table.appendChild(
+          el("tr", {}, [
+            el("td", { text: stem(file) }),
+            ...arms.map((arm) => scoreCell(valuesFor(arm[phase.value] || [], file), agg.value, paramValue)),
+          ])
+        );
+      }
+    }
+    tableHost.replaceChildren(table);
+  }
+
+  async function load() {
+    open = false;
+    const item = items.find((row) => row.id === experiment.value) || items[0];
+    const budget = (await loadCsv("/" + item.budget)).rows[0] || {};
+    budgetLine.textContent = `${budget.n_trials} Trials · ${budget.search} · Seed ${budget.search_seed} · Validierung ${budget.val_fraction} auf ${budget.val_metric} (${budget.val_repeat_agg} ${budget.val_repeat_agg_param}) · ${budget.n_repeats} Seeds`;
+    if ([...kpi.options].some((option) => option.value === budget.val_metric)) kpi.value = budget.val_metric;
+    if (budget.val_repeat_agg) agg.value = budget.val_repeat_agg;
+    param.value = budget.val_repeat_agg_param ?? "";
+    arms = [];
+    for (const arm of item.arms) {
+      arms.push({
+        name: arm.name,
+        test: arm.test ? (await loadCsv("/" + arm.test)).rows : [],
+        validation: arm.validation ? (await loadCsv("/" + arm.validation)).rows : [],
+      });
+    }
+    render();
+  }
+
+  for (const node of [phase, kpi, agg, param]) {
+    node.addEventListener("change", render);
+    node.addEventListener("input", render);
+  }
+  experiment.addEventListener("change", () => {
+    load().catch((err) => {
+      tableHost.replaceChildren(el("div", { className: "msg warn", text: String(err) }));
     });
   });
-  await show();
+  await load();
 }
 
-function csvTable(rows) {
-  if (!rows.length) return el("p", { text: "Keine Zeilen." });
-  const keys = Object.keys(rows[0]);
-  const table = el("table", { className: "data" });
-  table.appendChild(el("tr", {}, keys.map((key) => el("th", { text: key }))));
-  for (const row of rows) {
-    table.appendChild(el("tr", {}, keys.map((key) => el("td", { text: row[key] ?? "" }))));
+function field(label, node, extra) {
+  return el("div", { className: extra ? `control ${extra}` : "control" }, [el("label", { text: label }), node]);
+}
+
+function scoreCell(values, agg, param) {
+  const cell = el("td", { className: "num" });
+  const finite = values.filter((n) => Number.isFinite(n));
+  if (!finite.length) {
+    cell.textContent = "–";
+    return cell;
   }
-  return el("div", { className: "table-wrap" }, [table]);
+  const wrap = el("span", { className: "score" });
+  wrap.appendChild(document.createTextNode(repeatReduce(finite, agg, param).toFixed(4)));
+  const lo = Math.min(...finite);
+  const hi = Math.max(...finite);
+  if (lo.toFixed(2) !== hi.toFixed(2)) {
+    wrap.appendChild(el("span", { className: "spread", text: `${lo.toFixed(2)}–${hi.toFixed(2)}` }));
+  }
+  cell.appendChild(wrap);
+  return cell;
+}
+
+function repeatReduce(xs, agg, param) {
+  if (!xs.length) return NaN;
+  if (xs.length === 1) return xs[0];
+  if (agg === "penalized-median") {
+    const sorted = [...xs].sort((a, b) => a - b);
+    return quantile(sorted, 0.5) - param * (quantile(sorted, 0.5) - sorted[0]);
+  }
+  if (agg === "cvar") {
+    const sorted = [...xs].sort((a, b) => a - b);
+    const k = Math.min(sorted.length, Math.max(1, Math.ceil(param * sorted.length)));
+    return sorted.slice(0, k).reduce((sum, n) => sum + n, 0) / k;
+  }
+  const mean = xs.reduce((sum, n) => sum + n, 0) / xs.length;
+  const std = Math.sqrt(xs.reduce((sum, n) => sum + (n - mean) ** 2, 0) / (xs.length - 1));
+  if (agg === "lower-bound") return mean - param * std / Math.sqrt(xs.length);
+  return mean - param * std;
+}
+
+function quantile(sorted, p) {
+  const idx = (sorted.length - 1) * p;
+  const lo = Math.floor(idx);
+  const hi = Math.ceil(idx);
+  if (lo === hi) return sorted[lo];
+  return sorted[lo] * (hi - idx) + sorted[hi] * (idx - lo);
+}
+
+function fiveNumber(values) {
+  const xs = values.filter((n) => Number.isFinite(n)).sort((a, b) => a - b);
+  if (!xs.length) return null;
+  if (xs.length === 1) {
+    return { min: xs[0], q1: xs[0], median: xs[0], q3: xs[0], max: xs[0] };
+  }
+  return {
+    min: xs[0],
+    q1: quantile(xs, 0.25),
+    median: quantile(xs, 0.5),
+    q3: quantile(xs, 0.75),
+    max: xs[xs.length - 1],
+  };
+}
+
+function stem(file) {
+  const base = String(file).split("/").pop() || String(file);
+  return base.replace(/\.arff$/, "");
+}
+
+function groupLabel(id) {
+  const parts = String(id).split("/");
+  return parts[parts.length - 1] || id;
 }

@@ -752,6 +752,15 @@ details.panel:not([open]) > summary {
   overflow-wrap: anywhere;
 }
 
+button.linkish {
+  background: transparent;
+  border: 0;
+  color: var(--text);
+  font: inherit;
+  cursor: pointer;
+  padding: 0;
+}
+
 .stat .spread,
 .num .spread,
 .chart-head h3 .spread {

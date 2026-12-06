@@ -89,8 +89,9 @@ pub fn arm_slug(name: &str) -> String {
     }
 }
 
-pub fn next_experiment_dir(report_root: &Path) -> Result<PathBuf> {
-    let parent = report_root.join("experiments");
+/// `out/experiments/exp-<n>/<dataset-rel>`. Numbering is global under `experiments/`.
+pub fn next_experiment_dir(out_dir: &Path, dataset_rel: &Path) -> Result<PathBuf> {
+    let parent = out_dir.join("experiments");
     fs::create_dir_all(&parent)?;
     let mut n = 1u32;
     if let Ok(entries) = fs::read_dir(&parent) {
@@ -104,73 +105,152 @@ pub fn next_experiment_dir(report_root: &Path) -> Result<PathBuf> {
             }
         }
     }
-    Ok(parent.join(format!("exp-{n}")))
+    Ok(parent.join(format!("exp-{n}")).join(dataset_rel))
 }
 
-pub struct CompareRow {
-    pub arm: String,
-    pub algorithm: String,
-    pub weighted_sampling: bool,
-    pub weighted_observe: bool,
-    pub sample_repair: String,
-    pub batch_mode: String,
-    pub chunk_size: usize,
-    pub ratio_agg: String,
-    pub test_continue: bool,
-    pub test_metric: String,
-    pub test_kpi: f64,
-    pub median_ari: f64,
-    pub median_nmi: f64,
-    pub median_purity: f64,
-    pub median_ts: f64,
-    pub median_roc: f64,
-    pub median_ap: f64,
-    pub best_trial: usize,
+pub struct ExperimentBudget {
+    pub n_trials: usize,
+    pub search: String,
+    pub search_seed: u64,
+    pub fraction: f64,
+    pub val_metric: String,
+    pub val_repeat_agg: String,
+    pub val_repeat_agg_param: f64,
+    pub n_repeats: usize,
 }
 
-pub fn write_compare(dir: &Path, fraction: f64, rows: &[CompareRow]) -> Result<()> {
+pub fn write_budget(dir: &Path, budget: &ExperimentBudget) -> Result<()> {
     fs::create_dir_all(dir)?;
-    let mut csv = String::from(
-        "arm,algorithm,weighted_sampling,weighted_observe,sample_repair,batch_mode,chunk_size,ratio_agg,test_continue,test_metric,test_kpi,median_ari,median_nmi,median_purity,median_ts,median_outlier_roc_auc,median_outlier_ap,best_trial\n",
+    let csv = format!(
+        "n_trials,search,search_seed,val_fraction,val_metric,val_repeat_agg,val_repeat_agg_param,n_repeats\n{},{},{},{},{},{},{},{}\n",
+        budget.n_trials,
+        budget.search,
+        budget.search_seed,
+        fmt(budget.fraction),
+        budget.val_metric,
+        budget.val_repeat_agg,
+        fmt(budget.val_repeat_agg_param),
+        budget.n_repeats,
     );
+    fs::write(dir.join("budget.csv"), csv)?;
+    Ok(())
+}
+
+pub struct SeedRow {
+    pub file: String,
+    pub seed: u64,
+    pub ari: f64,
+    pub nmi: f64,
+    pub purity: f64,
+    pub ts: f64,
+    pub roc: f64,
+    pub ap: f64,
+}
+
+pub fn write_seeds(dir: &Path, name: &str, rows: &[SeedRow]) -> Result<()> {
+    fs::create_dir_all(dir)?;
+    let mut csv = String::from("file,seed,ari,nmi,purity,ts,outlier_roc_auc,outlier_ap\n");
     for row in rows {
         csv.push_str(&format!(
-            "{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{}\n",
-            row.arm,
-            row.algorithm,
-            row.weighted_sampling,
-            row.weighted_observe,
-            row.sample_repair,
-            row.batch_mode,
-            row.chunk_size,
-            row.ratio_agg,
-            row.test_continue,
-            row.test_metric,
-            fmt(row.test_kpi),
-            fmt(row.median_ari),
-            fmt(row.median_nmi),
-            fmt(row.median_purity),
-            fmt(row.median_ts),
-            fmt(row.median_roc),
-            fmt(row.median_ap),
-            row.best_trial,
+            "{},{},{},{},{},{},{},{}\n",
+            csv_cell(&row.file),
+            row.seed,
+            fmt(row.ari),
+            fmt(row.nmi),
+            fmt(row.purity),
+            fmt(row.ts),
+            fmt(row.roc),
+            fmt(row.ap),
         ));
     }
-    fs::write(dir.join("compare.csv"), csv)?;
-    let mut md = format!("# Experiment\n\nValidation fraction `{fraction}`.\n\n");
-    md.push_str("| Arm | Test-KPI | Wert | Fortsetzen |\n");
-    md.push_str("| --- | --- | --- | --- |\n");
-    for row in rows {
-        md.push_str(&format!(
-            "| {} | {} | {} | {} |\n",
-            row.arm,
-            row.test_metric,
-            fmt(row.test_kpi),
-            row.test_continue,
-        ));
-    }
-    fs::write(dir.join("compare.md"), md)?;
+    fs::write(dir.join(name), csv)?;
     Ok(())
+}
+
+/// Read the winning trial from `search.csv` / `search_detail.csv`, then drop the search artifacts.
+pub fn take_validation(dir: &Path) -> Result<(usize, usize, Vec<SeedRow>)> {
+    let search = fs::read_to_string(dir.join("search.csv")).context("search.csv")?;
+    let mut lines = search.lines();
+    let header: Vec<&str> = lines.next().context("search.csv header")?.split(',').collect();
+    let first: Vec<&str> = lines.next().context("search.csv has no trials")?.split(',').collect();
+    let col = |name: &str| -> Result<usize> {
+        header
+            .iter()
+            .position(|h| *h == name)
+            .with_context(|| format!("column {name}"))
+    };
+    let trial: usize = first
+        .get(col("trial")?)
+        .context("trial cell")?
+        .parse()
+        .context("trial number")?;
+    let n_trials = 1 + lines.filter(|line| !line.is_empty()).count();
+
+    let detail = fs::read_to_string(dir.join("search_detail.csv")).context("search_detail.csv")?;
+    let mut dlines = detail.lines();
+    let dheader: Vec<&str> = dlines.next().context("detail header")?.split(',').collect();
+    let dcol = |name: &str| -> Result<usize> {
+        dheader
+            .iter()
+            .position(|h| *h == name)
+            .with_context(|| format!("detail column {name}"))
+    };
+    let trial_i = dcol("trial")?;
+    let seed_i = dcol("seed")?;
+    let file_i = dcol("file")?;
+    let ari_i = dcol("ari")?;
+    let nmi_i = dcol("nmi")?;
+    let purity_i = dcol("purity")?;
+    let ts_i = dcol("ts")?;
+    let roc_i = dcol("outlier_roc_auc")?;
+    let ap_i = dcol("outlier_ap")?;
+    let cell = |cells: &[&str], idx: usize| -> f64 {
+        cells.get(idx).and_then(|v| v.parse().ok()).unwrap_or(f64::NAN)
+    };
+    let mut seeds = Vec::new();
+    for line in dlines {
+        if line.is_empty() {
+            continue;
+        }
+        let cells: Vec<&str> = line.split(',').collect();
+        let row_trial: usize = cells.get(trial_i).context("detail trial")?.parse()?;
+        if row_trial != trial {
+            continue;
+        }
+        seeds.push(SeedRow {
+            file: cells.get(file_i).context("detail file")?.to_string(),
+            seed: cells.get(seed_i).context("detail seed")?.parse()?,
+            ari: cell(&cells, ari_i),
+            nmi: cell(&cells, nmi_i),
+            purity: cell(&cells, purity_i),
+            ts: cell(&cells, ts_i),
+            roc: cell(&cells, roc_i),
+            ap: cell(&cells, ap_i),
+        });
+    }
+
+    for name in [
+        "search.csv",
+        "search_detail.csv",
+        "search.md",
+        "search.html",
+        "search_run.log",
+        ".active-trial",
+    ] {
+        let path = dir.join(name);
+        if path.exists() {
+            fs::remove_file(path)?;
+        }
+    }
+    Ok((trial, n_trials, seeds))
+}
+
+fn csv_cell(value: &str) -> String {
+    if value.contains([',', '"', '\n']) {
+        format!("\"{}\"", value.replace('"', "\"\""))
+    } else {
+        value.to_string()
+    }
 }
 
 fn fmt(v: f64) -> String {
@@ -181,43 +261,3 @@ fn fmt(v: f64) -> String {
     }
 }
 
-pub fn write_test_csv(
-    dir: &Path,
-    continue_model: bool,
-    score_offset: usize,
-    best_trial: usize,
-    test_metric: &str,
-    test_kpi: f64,
-    ari: f64,
-    nmi: f64,
-    purity: f64,
-    ts: f64,
-    roc: f64,
-    ap: f64,
-) -> Result<()> {
-    let csv = format!(
-        "continue,score_offset,best_trial,test_metric,test_kpi,median_ari,median_nmi,median_purity,median_ts,median_outlier_roc_auc,median_outlier_ap\n{},{},{},{},{},{},{},{},{},{},{}\n",
-        continue_model,
-        score_offset,
-        best_trial,
-        test_metric,
-        fmt(test_kpi),
-        fmt(ari),
-        fmt(nmi),
-        fmt(purity),
-        fmt(ts),
-        fmt(roc),
-        fmt(ap),
-    );
-    fs::write(dir.join("test.csv"), csv)?;
-    let md = format!(
-        "# Test\n\nKPI `{test_metric}` = {kpi}. Continue: `{continue_model}`. Score offset: `{score_offset}`. Best validation trial: `{best_trial}`.\n\nARI {ari:.4} · NMI {nmi:.4} · purity {purity:.4} · TS {ts:.4}\n",
-        kpi = fmt(test_kpi),
-        ari = if ari.is_finite() { ari } else { f64::NAN },
-        nmi = if nmi.is_finite() { nmi } else { f64::NAN },
-        purity = if purity.is_finite() { purity } else { f64::NAN },
-        ts = if ts.is_finite() { ts } else { f64::NAN },
-    );
-    fs::write(dir.join("test.md"), md)?;
-    Ok(())
-}

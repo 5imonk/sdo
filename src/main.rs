@@ -2450,11 +2450,14 @@ fn run_experiment(args: &Args, files: &[PathBuf], report_root: &Path) -> Result<
             test_compute_ts: None,
         }]
     };
-    let exp_dir = experiment::next_experiment_dir(report_root)?;
+    let dataset_rel = report_root
+        .strip_prefix(&args.out_dir)
+        .unwrap_or(report_root);
+    let exp_dir = experiment::next_experiment_dir(&args.out_dir, dataset_rel)?;
     fs::create_dir_all(&exp_dir)?;
     let mut sdo_sequence: Option<Vec<HParams>> = None;
     let mut baseline_sequences: Vec<(String, Vec<baselines::search::BaselineParams>)> = Vec::new();
-    let mut compare = Vec::new();
+    let mut n_trials_budget = 0usize;
     for arm in &arms {
         let arm_args = apply_arm(args, arm)?;
         let dir = exp_dir.join(experiment::arm_slug(&arm.name));
@@ -2493,7 +2496,11 @@ fn run_experiment(args: &Args, files: &[PathBuf], report_root: &Path) -> Result<
             }
             ExperimentBest::Baseline(outcome.best)
         };
-        let best_trial = best_trial_no(&dir)?;
+        let (_best_trial, n_trials, val_seeds) = experiment::take_validation(&dir)?;
+        if n_trials_budget == 0 {
+            n_trials_budget = n_trials;
+        }
+        experiment::write_seeds(&dir, "validation.csv", &val_seeds)?;
         let tested = test_args(&arm_args);
         let rel_offset = tested.test_score_offset.unwrap_or(tested.score_offset);
         let phase = Holdout::Test {
@@ -2510,9 +2517,8 @@ fn run_experiment(args: &Args, files: &[PathBuf], report_root: &Path) -> Result<
                 "fresh"
             }
         );
-        let mut per_seed = Vec::new();
+        let mut seed_rows = Vec::new();
         for seed in kpi_seeds(tested.seed, tested.n_repeats) {
-            let mut evals = Vec::new();
             for path in files {
                 let ev = match &best_model {
                     ExperimentBest::Sdo(hp) => {
@@ -2528,79 +2534,34 @@ fn run_experiment(args: &Args, files: &[PathBuf], report_root: &Path) -> Result<
                     fmt_f(ev.scores.ari),
                     ev.elapsed_s,
                 );
-                evals.push(ev);
+                seed_rows.push(experiment::SeedRow {
+                    file: ev.rel_path.clone(),
+                    seed,
+                    ari: ev.scores.ari,
+                    nmi: ev.scores.nmi,
+                    purity: ev.scores.purity,
+                    ts: ev.scores.ts,
+                    roc: ev.outlier_roc_auc,
+                    ap: ev.outlier_ap,
+                });
             }
-            per_seed.push(evals);
         }
-        let (test_agg, test_param) = test_repeat(&tested);
-        let (ari, nmi, purity, ts, roc, ap, _, _, _) =
-            trial_spans(&per_seed, test_agg, test_param);
-        let test_metric = tested.test_metric.unwrap_or(tested.metric);
-        let test_kpi = pick_metric(
-            test_metric,
-            ari.kpi,
-            nmi.kpi,
-            purity.kpi,
-            ts.kpi,
-            roc.kpi,
-            ap.kpi,
-        );
-        experiment::write_test_csv(
-            &dir,
-            tested.test_continue,
-            rel_offset,
-            best_trial,
-            test_metric.as_str(),
-            test_kpi,
-            ari.median,
-            nmi.median,
-            purity.median,
-            ts.median,
-            roc.median,
-            ap.median,
-        )?;
-        compare.push(experiment::CompareRow {
-            arm: arm.name.clone(),
-            algorithm: arm.algorithm.clone(),
-            weighted_sampling: tested.weighted_sampling,
-            weighted_observe: tested.weighted_observe,
-            sample_repair: tested.sample_repair.as_str().to_string(),
-            batch_mode: tested.batch_mode.clone(),
-            chunk_size: tested.chunk_size,
-            ratio_agg: tested.ratio_agg.as_str().to_string(),
-            test_continue: tested.test_continue,
-            test_metric: test_metric.as_str().to_string(),
-            test_kpi,
-            median_ari: ari.median,
-            median_nmi: nmi.median,
-            median_purity: purity.median,
-            median_ts: ts.median,
-            median_roc: roc.median,
-            median_ap: ap.median,
-            best_trial,
-        });
+        experiment::write_seeds(&dir, "test.csv", &seed_rows)?;
     }
-    experiment::write_compare(&exp_dir, fraction, &compare)?;
+    let (val_agg, val_param) = validation_repeat(args);
+    let budget = experiment::ExperimentBudget {
+        n_trials: n_trials_budget,
+        search: args.search.expect("search mode").as_str().to_string(),
+        search_seed: args.search_seed,
+        fraction,
+        val_metric: args.metric.as_str().to_string(),
+        val_repeat_agg: val_agg.as_str().to_string(),
+        val_repeat_agg_param: val_param,
+        n_repeats: args.n_repeats,
+    };
+    experiment::write_budget(&exp_dir, &budget)?;
     eprintln!("wrote {}", exp_dir.display());
     Ok(())
-}
-
-fn best_trial_no(dir: &Path) -> Result<usize> {
-    let text = fs::read_to_string(dir.join("search.csv")).context("search.csv")?;
-    let mut lines = text.lines();
-    let header = lines.next().context("search.csv header")?;
-    let col = header
-        .split(',')
-        .position(|name| name == "trial")
-        .context("trial column")?;
-    let first = lines.next().context("search.csv has no trials")?;
-    let trial = first
-        .split(',')
-        .nth(col)
-        .context("trial cell")?
-        .parse()
-        .context("trial number")?;
-    Ok(trial)
 }
 
 fn best_hparams(dir: &Path) -> Result<HParams> {

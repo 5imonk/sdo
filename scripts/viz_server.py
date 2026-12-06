@@ -645,28 +645,39 @@ def append_ui_log(report_id: str, text: str) -> str:
     return merged
 
 
+def _under_experiments(folder: Path) -> bool:
+    try:
+        rel = folder.relative_to(OUT_DIR)
+    except ValueError:
+        return False
+    return "experiments" in rel.parts
+
+
 def list_experiments() -> list[dict]:
-    if not OUT_DIR.is_dir():
+    root = OUT_DIR / "experiments"
+    if not root.is_dir():
         return []
     found = []
-    for compare in OUT_DIR.rglob("compare.csv"):
-        folder = compare.parent
-        if folder.parent.name != "experiments":
+    for budget in root.rglob("budget.csv"):
+        folder = budget.parent
+        rel = folder.relative_to(root)
+        if not rel.parts or not rel.parts[0].startswith("exp-"):
             continue
         arms = []
         for child in sorted(path for path in folder.iterdir() if path.is_dir()):
             arm = {"name": child.name}
             test = child / "test.csv"
-            search = child / "search.csv"
+            validation = child / "validation.csv"
             if test.is_file():
                 arm["test"] = test.relative_to(ROOT).as_posix()
-            if search.is_file():
-                arm["search"] = search.relative_to(ROOT).as_posix()
-            arms.append(arm)
+            if validation.is_file():
+                arm["validation"] = validation.relative_to(ROOT).as_posix()
+            if "test" in arm or "validation" in arm:
+                arms.append(arm)
         found.append(
             {
                 "id": folder.relative_to(OUT_DIR).as_posix(),
-                "compare": compare.relative_to(ROOT).as_posix(),
+                "budget": budget.relative_to(ROOT).as_posix(),
                 "arms": arms,
             }
         )
@@ -705,6 +716,8 @@ def list_reports() -> list[dict]:
 
     for summary in OUT_DIR.rglob("summary.csv"):
         folder = summary.parent
+        if _under_experiments(folder):
+            continue
         trial = trial_parent(folder)
         if trial is None:
             # Legacy root-level eval artifacts: ignore for listing.
@@ -714,6 +727,8 @@ def list_reports() -> list[dict]:
         item["trials"].append(build_trial_entry(folder, trial_no))
     for search in OUT_DIR.rglob("search.csv"):
         folder = search.parent
+        if _under_experiments(folder):
+            continue
         rel = folder.relative_to(OUT_DIR).as_posix()
         if trial_parent(folder) is not None:
             continue
