@@ -356,37 +356,51 @@ export async function mount(root) {
     const value = el("input", { type: "text", value: spec.value });
     const lo = el("input", { type: "text", value: spec.lo, placeholder: "von" });
     const hi = el("input", { type: "text", value: spec.hi, placeholder: "bis" });
-    const log = el("input", { type: "checkbox" });
-    log.checked = spec.log;
-    const logWrap = el("label", { className: "inline" }, [log, "log"]);
+    const list = el("input", {
+      type: "text",
+      className: "spec-list-input",
+      value: spec.list || "",
+      placeholder: "100, 140, 200",
+    });
+    let listed = spec.mode === "list";
+    let logged = !!spec.log && !field.integer && !listed;
+    const logChip = el("button", { type: "button", className: "chip", text: "log" });
+    const listChip = el("button", { type: "button", className: "chip", text: "list" });
     const name = el("div", { className: "name", text: field.label, tabindex: "0" });
     bindHelp(name, field.flag);
     const row = el("div", { className: "spec-row", "data-field": field.key }, [
       el("div", { className: "spec-head" }, [star, name]),
-      el("div", { className: "spec-controls" }, [value, lo, hi, logWrap]),
+      el("div", { className: "spec-controls" }, [value, lo, hi, list, logChip, listChip]),
     ]);
 
     function read() {
       const spec = state.params.specs[field.key];
       spec.include = include.checked;
-      spec.mode = include.checked ? "range" : "fixed";
+      if (listed) spec.mode = "list";
+      else spec.mode = include.checked ? "range" : "fixed";
       spec.value = value.value.trim();
       spec.lo = lo.value.trim();
       spec.hi = hi.value.trim();
-      spec.log = log.checked && !field.integer;
+      spec.list = list.value.trim();
+      spec.log = logged && !field.integer && !listed;
     }
 
     function sync() {
       read();
       const searching = state.params.search !== "off";
       const ranged = searching && include.checked && fieldActive(state.params, field.key);
+      const showList = ranged && listed;
       star.hidden = !searching;
       star.classList.toggle("on", include.checked);
       star.setAttribute("aria-pressed", include.checked ? "true" : "false");
       value.hidden = ranged;
-      lo.hidden = !ranged;
-      hi.hidden = !ranged;
-      logWrap.hidden = !ranged || field.integer;
+      lo.hidden = !ranged || showList;
+      hi.hidden = !ranged || showList;
+      list.hidden = !showList;
+      logChip.hidden = !ranged || field.integer;
+      listChip.hidden = !ranged;
+      logChip.classList.toggle("on", logged && !listed);
+      listChip.classList.toggle("on", listed);
     }
 
     function onEdit(fromInclude) {
@@ -398,15 +412,36 @@ export async function mount(root) {
       refreshPreview();
       persist(true);
     }
-    for (const node of [value, lo, hi, log]) {
+    for (const node of [value, lo, hi, list]) {
       node.addEventListener("input", () => onEdit(false));
       node.addEventListener("change", () => onEdit(false));
     }
+    logChip.addEventListener("click", () => {
+      logged = !logged;
+      if (logged) listed = false;
+      onEdit(false);
+    });
+    listChip.addEventListener("click", () => {
+      listed = !listed;
+      if (listed) logged = false;
+      onEdit(false);
+    });
     star.addEventListener("click", () => {
       include.checked = !include.checked;
       onEdit(true);
     });
-    specWidgets[field.key] = { sync, value, lo, hi, include, log };
+    specWidgets[field.key] = {
+      sync,
+      value,
+      lo,
+      hi,
+      list,
+      include,
+      setFlags(next) {
+        listed = next.mode === "list";
+        logged = !!next.log && !field.integer && !listed;
+      },
+    };
     return row;
   }
 
@@ -1239,7 +1274,8 @@ export async function mount(root) {
       widget.lo.value = spec.lo;
       widget.hi.value = spec.hi;
       widget.include.checked = spec.include;
-      widget.log.checked = spec.log;
+      widget.list.value = spec.list || "";
+      widget.setFlags(spec);
     }
     for (const [key] of TRIAL_FIELDS) inputs[key].value = next[key];
     for (const key of ["ts_window", "ts_neighbors", "ts_sigma"]) {
@@ -1804,7 +1840,8 @@ function sanitizeParams(raw) {
       if (typeof spec.value === "string") dest.value = spec.value;
       if (typeof spec.lo === "string") dest.lo = spec.lo;
       if (typeof spec.hi === "string") dest.hi = spec.hi;
-      if (spec.mode === "fixed" || spec.mode === "range") dest.mode = spec.mode;
+      if (typeof spec.list === "string") dest.list = spec.list;
+      if (spec.mode === "fixed" || spec.mode === "range" || spec.mode === "list") dest.mode = spec.mode;
       if (typeof spec.include === "boolean") dest.include = field.core || spec.include;
       if (typeof spec.log === "boolean") dest.log = spec.log && !field.integer;
     }

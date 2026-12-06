@@ -218,17 +218,20 @@ function zScoreColumns(rows, keys) {
 
 /** Ordinary least squares with intercept; returns |β| per key (no intercept). */
 export function olsImportance(trials, keys = HP_KEYS) {
-  const usableKeys = keys.filter((key) => trials.some((t) => Number.isFinite(t.hparams[key])));
-  if (!usableKeys.length || trials.length < usableKeys.length + 2) {
-    return usableKeys.map((key) => ({ key, weight: 0 }));
-  }
+  const present = keys.filter((key) => trials.some((t) => Number.isFinite(t.hparams[key])));
+  const varying = present.filter((key) => {
+    const xs = trials.map((t) => t.hparams[key]).filter(Number.isFinite);
+    return meanStd(xs).std > 1e-12;
+  });
+  const zeros = present.map((key) => ({ key, weight: 0 }));
+  if (!varying.length || trials.length < varying.length + 2) return zeros;
   const points = zScoreColumns(
     trials.filter((t) => Number.isFinite(t.score)),
-    usableKeys
+    varying
   );
   const n = points.length;
-  const p = usableKeys.length;
-  if (n < p + 1) return usableKeys.map((key) => ({ key, weight: 0 }));
+  const p = varying.length;
+  if (n < p + 1) return zeros;
 
   // Design matrix X (n × p+1) with intercept, solve XᵀX β = Xᵀy via Gaussian elimination.
   const dim = p + 1;
@@ -242,8 +245,9 @@ export function olsImportance(trials, keys = HP_KEYS) {
     }
   }
   const beta = solveLinear(xtx, xty);
-  if (!beta) return usableKeys.map((key) => ({ key, weight: 0 }));
-  return usableKeys.map((key, i) => ({ key, weight: Math.abs(beta[i + 1]) }));
+  if (!beta) return zeros;
+  const weight = Object.fromEntries(varying.map((key, i) => [key, Math.abs(beta[i + 1])]));
+  return present.map((key) => ({ key, weight: weight[key] || 0 }));
 }
 
 function solveLinear(aIn, bIn) {

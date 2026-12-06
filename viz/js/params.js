@@ -235,6 +235,7 @@ export function specsFrom(values) {
       value: String(values[field.key]),
       lo: "",
       hi: "",
+      list: "",
       log: false,
     };
   }
@@ -359,7 +360,16 @@ export function fieldActive(params, key) {
 }
 
 function specToken(field, spec, searchOn, params) {
-  if (specIsRanged(field, spec, searchOn, params)) return `${spec.lo}:${spec.hi}`;
+  if (specIsRanged(field, spec, searchOn, params)) {
+    if (spec.mode === "list") {
+      return String(spec.list || "")
+        .split(",")
+        .map((part) => part.trim())
+        .filter(Boolean)
+        .join(",");
+    }
+    return `${spec.lo}:${spec.hi}`;
+  }
   return spec.value;
 }
 
@@ -414,7 +424,12 @@ export function flagArgs(params) {
   for (const field of SEARCH_FIELDS) {
     const spec = params.specs[field.key];
     args.push(`--${field.flag}`, specToken(field, spec, searchOn, params));
-    if (specIsRanged(field, spec, searchOn, params) && spec.log && !field.integer) {
+    if (
+      specIsRanged(field, spec, searchOn, params) &&
+      spec.mode !== "list" &&
+      spec.log &&
+      !field.integer
+    ) {
       logNames.push(field.flag);
     }
   }

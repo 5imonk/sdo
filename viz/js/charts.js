@@ -355,8 +355,8 @@ export function parallelCoordsChart(canvas, { axes, rows, scoreExtent }) {
     ctx.stroke();
     ctx.fillText(axes[i].label || axes[i].key, x, cssH - 12);
     ctx.textAlign = "right";
-    ctx.fillText(fmtAxis(ranges[i].hi, axes[i].log), x - 4, padT + 10);
-    ctx.fillText(fmtAxis(ranges[i].lo, axes[i].log), x - 4, padT + plotH);
+    ctx.fillText(fmtAxis(ranges[i].hi), x - 4, padT + 10);
+    ctx.fillText(fmtAxis(ranges[i].lo), x - 4, padT + plotH);
     ctx.textAlign = "center";
   }
 }
@@ -375,10 +375,13 @@ function norm(v, lo, hi) {
   return Math.max(0, Math.min(1, (v - lo) / (hi - lo)));
 }
 
-function fmtAxis(v, log) {
+function fmtAxis(v) {
   if (!Number.isFinite(v)) return "";
-  if (log || Math.abs(v) >= 100 || (Math.abs(v) > 0 && Math.abs(v) < 0.01)) return v.toPrecision(3);
-  return Number.isInteger(v) ? String(v) : v.toFixed(2);
+  const nearest = Math.round(v);
+  if (Math.abs(v - nearest) <= 1e-6 * Math.max(1, Math.abs(v))) return String(nearest);
+  if (Math.abs(v) < 1) return v.toFixed(3);
+  if (Math.abs(v) >= 1000) return v.toPrecision(3);
+  return v.toFixed(2);
 }
 
 export function el(tag, attrs = {}, children = []) {

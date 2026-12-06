@@ -613,6 +613,25 @@ button.star:hover {
   border-radius: 6px;
 }
 
+.spec-row input.spec-list-input {
+  width: 14rem;
+}
+
+button.chip {
+  border: 0;
+  background: transparent;
+  color: var(--muted);
+  font: inherit;
+  font-size: 0.78rem;
+  padding: 0.1rem 0.15rem;
+  cursor: pointer;
+}
+
+button.chip.on {
+  color: #7eb6e0;
+  font-weight: 600;
+}
+
 .spec-row select,
 .spec-row input[type="text"] {
   background: var(--bg);
@@ -1104,6 +1123,76 @@ label.report-check {
 
 .searchspace-section .plot-tall {
   height: 340px;
+}
+
+.searchspace-section .section-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 0.75rem 1.25rem;
+  margin-bottom: 0.65rem;
+}
+
+.searchspace-section .section-head h3 {
+  margin: 0;
+  font-size: 0.95rem;
+  font-weight: 600;
+}
+
+.section-tools {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.75rem 1.25rem;
+  justify-content: flex-end;
+  flex: 1 1 16rem;
+}
+
+.section-tool .tool-label,
+.section-field span {
+  display: block;
+  font-size: 0.72rem;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--muted);
+  margin-bottom: 0.25rem;
+}
+
+.hp-picker {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.15rem 0.7rem;
+  max-width: 36rem;
+}
+
+label.hp-check {
+  display: flex;
+  gap: 0.3rem;
+  align-items: center;
+  font-family: var(--mono);
+  font-size: 0.78rem;
+  text-transform: none;
+  letter-spacing: 0;
+  color: var(--text);
+}
+
+.compare-list {
+  max-width: 18rem;
+}
+
+.section-field {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+}
+
+.section-field select {
+  background: var(--bg);
+  color: var(--text);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 0.3rem 0.45rem;
+  font: inherit;
 }
 
 .heatmap-grid,

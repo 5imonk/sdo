@@ -23,13 +23,11 @@ import {
   histogramBins,
   joinTrials,
   olsImportance,
-  pearson,
   pearsonMatrix,
   rateTable,
   scoresFromDetail,
   scoresFromSearch,
   topFraction,
-  topPercent,
 } from "../stats.js";
 
 const STATE_KEY = "sdo-searchspace-ui";
@@ -49,6 +47,10 @@ const HP_LABEL = {
 };
 
 const LOG_HINT = new Set(["t", "chi", "zeta", "rho", "target_sampling_rate", "chi_buffer"]);
+const MAX_RATE_HELP =
+  "Trials mit target_sampling_rate über diesem Wert fallen weg. Leer lässt den Filter aus.";
+const TOP_FRAC_HELP =
+  "Behält Trials, deren Score mindestens diesen Anteil des besten Scores erreicht. Gilt für Importance und Korrelation.";
 
 let charts = [];
 let resizeObserver = null;
@@ -104,36 +106,36 @@ export async function mount(root) {
     return;
   }
 
+  const stored = loadUiState();
   const ui = {
-    selected: [],
+    primary: "",
+    compare: [],
     metric: "ari",
     agg: "penalized-median",
     aggParam: "",
     maxRate: "0.5",
     topFrac: "0.8",
     scatterHp: "chi",
-    focusHp: "chi",
-    ...loadUiState(),
+    hpImportance: null,
+    hpCorr: null,
+    hpPar: null,
+    ...stored,
   };
-  if (!ui.selected?.length) ui.selected = [reports[0].id];
-  ui.selected = ui.selected.filter((id) => reports.some((r) => r.id === id));
-  if (!ui.selected.length) ui.selected = [reports[0].id];
+  if (!ui.primary && Array.isArray(stored.selected) && stored.selected.length) {
+    ui.primary = stored.selected[0];
+  }
+  if (!reports.some((r) => r.id === ui.primary)) ui.primary = reports[0].id;
+  ui.compare = (Array.isArray(ui.compare) ? ui.compare : []).filter(
+    (id) => id !== ui.primary && reports.some((r) => r.id === id)
+  );
 
   const controls = el("div", { className: "controls searchspace-controls" });
-  const reportBox = el("div", { className: "control report-multi" });
-  reportBox.appendChild(el("label", { text: "Berichte" }));
-  const reportList = el("div", { className: "report-check-list" });
-  const reportChecks = new Map();
+  const reportSelect = el("select");
   for (const report of reports) {
     const label = report.archived ? `${report.id} (Archiv)` : report.id;
-    const cb = el("input", { type: "checkbox", value: report.id });
-    cb.checked = ui.selected.includes(report.id);
-    reportChecks.set(report.id, cb);
-    reportList.appendChild(
-      el("label", { className: "report-check" }, [cb, el("span", { text: label })])
-    );
+    reportSelect.appendChild(el("option", { value: report.id, text: label }));
   }
-  reportBox.appendChild(reportList);
+  reportSelect.value = ui.primary;
 
   const metricSelect = el("select");
   for (const [key, label] of METRIC_KEYS) {
@@ -168,25 +170,22 @@ export async function mount(root) {
     placeholder: "0.8",
   });
 
-  const scatterHpSelect = el("select");
-  const focusHpSelect = el("select");
-  for (const key of HP_KEYS) {
-    const label = HP_LABEL[key] || key;
-    scatterHpSelect.appendChild(el("option", { value: key, text: label }));
-    focusHpSelect.appendChild(el("option", { value: key, text: label }));
-  }
-  scatterHpSelect.value = HP_KEYS.includes(ui.scatterHp) ? ui.scatterHp : "chi";
-  focusHpSelect.value = HP_KEYS.includes(ui.focusHp) ? ui.focusHp : "chi";
-
   controls.append(
-    reportBox,
+    el("div", { className: "control report-select" }, [
+      el("label", { text: "Suche" }),
+      reportSelect,
+    ]),
     el("div", { className: "control" }, [el("label", { text: "Kennzahl" }), metricSelect]),
     el("div", { className: "control" }, [el("label", { text: "Repeat-Agg" }), aggSelect]),
     el("div", { className: "control" }, [el("label", { text: "Agg-Param" }), aggParamInput]),
-    el("div", { className: "control" }, [el("label", { text: "Max rate" }), maxRateInput]),
-    el("div", { className: "control" }, [el("label", { text: "Top-Frac" }), topFracInput]),
-    el("div", { className: "control" }, [el("label", { text: "Scatter-HP" }), scatterHpSelect]),
-    el("div", { className: "control" }, [el("label", { text: "ParCoords-Fokus" }), focusHpSelect]),
+    el("div", { className: "control" }, [
+      el("label", { text: "Max rate", title: MAX_RATE_HELP }),
+      maxRateInput,
+    ]),
+    el("div", { className: "control" }, [
+      el("label", { text: "Top-Frac", title: TOP_FRAC_HELP }),
+      topFracInput,
+    ]),
     aggHint
   );
   root.appendChild(controls);
@@ -216,20 +215,41 @@ export async function mount(root) {
     return packed;
   }
 
-  function selectedReports() {
-    return reports.filter((r) => reportChecks.get(r.id)?.checked);
+  function reportById(id) {
+    return reports.find((r) => r.id === id);
   }
 
   function persist() {
-    ui.selected = selectedReports().map((r) => r.id);
+    ui.primary = reportSelect.value;
     ui.metric = metricSelect.value;
     ui.agg = aggSelect.value;
     ui.aggParam = aggParamInput.value.trim();
     ui.maxRate = maxRateInput.value.trim();
     ui.topFrac = topFracInput.value.trim();
-    ui.scatterHp = scatterHpSelect.value;
-    ui.focusHp = focusHpSelect.value;
     saveUiState(ui);
+  }
+
+  async function seriesFor(report, colorIndex, metric, agg, aggParam, maxRate) {
+    const data = await loadReportData(report);
+    let scoreByTrial;
+    const notes = [];
+    if (data.hasDetail) {
+      scoreByTrial = scoresFromDetail(data.detailRows, metric, agg, aggParam);
+    } else {
+      scoreByTrial = scoresFromSearch(data.searchRows, metric);
+      notes.push(`${data.report.id}: kein search_detail → Fallback auf search.csv`);
+    }
+    const trials = filterTrials(joinTrials(data.searchRows, scoreByTrial), {
+      maxRate: Number.isFinite(maxRate) ? maxRate : Infinity,
+    });
+    return {
+      id: data.report.id,
+      label: data.report.id,
+      color: colorAt(colorIndex),
+      hasDetail: data.hasDetail,
+      trials,
+      notes,
+    };
   }
 
   async function refresh() {
@@ -242,12 +262,12 @@ export async function mount(root) {
     }
     body.innerHTML = "";
 
-    const picked = selectedReports();
-    if (!picked.length) {
-      status.textContent = "Mindestens einen Bericht wählen.";
-      body.appendChild(el("div", { className: "msg warn", text: "Kein Bericht ausgewählt." }));
+    const primaryReport = reportById(reportSelect.value);
+    if (!primaryReport) {
+      status.textContent = "Suche wählen.";
       return;
     }
+    ui.compare = ui.compare.filter((id) => id !== primaryReport.id && reportById(id));
 
     const metric = metricSelect.value;
     const agg = aggSelect.value;
@@ -255,82 +275,57 @@ export async function mount(root) {
     const maxRateRaw = maxRateInput.value.trim();
     const maxRate = maxRateRaw === "" ? Infinity : Number(maxRateRaw);
     const topFrac = Number(topFracInput.value.trim() || "0.8");
+    const frac = Number.isFinite(topFrac) ? topFrac : 0.8;
     const metricLabel = METRIC_KEYS.find(([k]) => k === metric)?.[1] || metric;
 
     aggParamInput.placeholder = REPEAT_AGG_DEFAULTS[agg] || "0";
     aggHint.textContent = REPEAT_AGG_HELP[agg] || "";
 
-    const series = [];
-    const notes = [];
-    for (let i = 0; i < picked.length; i++) {
-      const data = await loadReportData(picked[i]);
-      let scoreByTrial;
-      if (data.hasDetail) {
-        scoreByTrial = scoresFromDetail(data.detailRows, metric, agg, aggParam);
-      } else {
-        scoreByTrial = scoresFromSearch(data.searchRows, metric);
-        notes.push(`${data.report.id}: kein search_detail → Fallback auf search.csv`);
-      }
-      const trials = filterTrials(joinTrials(data.searchRows, scoreByTrial), {
-        maxRate: Number.isFinite(maxRate) ? maxRate : Infinity,
-      });
-      series.push({
-        id: data.report.id,
-        label: data.report.id,
-        color: colorAt(i),
-        hasDetail: data.hasDetail,
-        trials,
-      });
-    }
-
-    const nTrials = series.reduce((sum, s) => sum + s.trials.length, 0);
+    const primary = await seriesFor(primaryReport, 0, metric, agg, aggParam, maxRate);
     status.textContent = [
-      `${series.length} Bericht(e) · ${nTrials} Trials nach Filter`,
+      `${primary.label} · ${primary.trials.length} Trials nach Filter`,
       `Agg ${agg}${aggParamInput.value.trim() === "" ? "" : ` (${aggParam})`}`,
       Number.isFinite(maxRate) ? `rate ≤ ${maxRate}` : "ohne rate-Filter",
-      ...notes,
+      ...primary.notes,
     ].join(" · ");
 
-    if (!nTrials) {
+    if (!primary.trials.length) {
       body.appendChild(
         el("div", {
           className: "msg warn",
-          text: "Keine Trials nach Filter. Max rate lockern oder anderen Bericht wählen.",
+          text: "Keine Trials nach Filter. Max rate lockern oder andere Suche wählen.",
         })
       );
       return;
     }
 
-    const anyDetail = series.some((s) => s.hasDetail);
-    if (!anyDetail) {
+    aggSelect.disabled = !primary.hasDetail;
+    aggParamInput.disabled = !primary.hasDetail;
+    if (!primary.hasDetail) {
       body.appendChild(
         el("div", {
           className: "msg warn",
           text: "Kein search_detail.csv — Repeat-Agg wirkt nicht; Scores aus search.csv (kpi/median/mean).",
         })
       );
-      aggSelect.disabled = true;
-      aggParamInput.disabled = true;
-    } else {
-      aggSelect.disabled = false;
-      aggParamInput.disabled = false;
     }
 
-    renderHistogram(body, series, metricLabel);
-    renderScatter(body, series, scatterHpSelect.value, metricLabel);
-    renderImportance(body, series);
-    renderHeatmaps(body, series, Number.isFinite(topFrac) ? topFrac : 0.8);
-    renderParCoords(body, series, focusHpSelect.value, metricLabel);
-    renderRateTables(body, series, metricLabel);
+    const varied = varyingKeys(primary.trials);
+    if (!Array.isArray(ui.hpImportance)) ui.hpImportance = varied.slice();
+    if (!Array.isArray(ui.hpCorr)) ui.hpCorr = varied.slice();
+    if (!Array.isArray(ui.hpPar)) ui.hpPar = varied.slice();
+    if (!HP_KEYS.includes(ui.scatterHp)) ui.scatterHp = varied[0] || "chi";
+
+    renderHistogram(body, [primary], metricLabel);
+    renderScatter(body, primary, metricLabel);
+    await renderImportance(body, primary, metric, agg, aggParam, maxRate, frac);
+    renderHeatmaps(body, primary, frac);
+    renderParCoords(body, primary);
+    renderRateTables(body, [primary], metricLabel);
   }
 
-  for (const cb of reportChecks.values()) cb.addEventListener("change", () => refresh());
-  for (const node of [
-    metricSelect,
-    aggSelect,
-    scatterHpSelect,
-    focusHpSelect,
-  ]) {
+  reportSelect.addEventListener("change", () => refresh());
+  for (const node of [metricSelect, aggSelect]) {
     node.addEventListener("change", () => refresh());
   }
   for (const node of [aggParamInput, maxRateInput, topFracInput]) {
@@ -341,13 +336,227 @@ export async function mount(root) {
   }
 
   await refresh();
+
+  function toggleKey(listName, key, on) {
+    const current = new Set(ui[listName]);
+    if (on) current.add(key);
+    else current.delete(key);
+    ui[listName] = HP_KEYS.filter((k) => current.has(k));
+    refresh();
+  }
+
+  function hpPicker(listName) {
+    const box = el("div", { className: "hp-picker" });
+    for (const key of HP_KEYS) {
+      const cb = el("input", { type: "checkbox", value: key });
+      cb.checked = ui[listName].includes(key);
+      cb.addEventListener("change", () => toggleKey(listName, key, cb.checked));
+      box.appendChild(
+        el("label", { className: "hp-check" }, [
+          cb,
+          el("span", { text: HP_LABEL[key] || key }),
+        ])
+      );
+    }
+    return box;
+  }
+
+  function renderScatter(host, series, metricLabel) {
+    const scatterHpSelect = el("select");
+    for (const key of HP_KEYS) {
+      scatterHpSelect.appendChild(el("option", { value: key, text: HP_LABEL[key] || key }));
+    }
+    scatterHpSelect.value = ui.scatterHp;
+    scatterHpSelect.addEventListener("change", () => {
+      ui.scatterHp = scatterHpSelect.value;
+      refresh();
+    });
+    const hpKey = ui.scatterHp;
+    const wrap = el("div", { className: "plot" });
+    const canvas = el("canvas");
+    wrap.appendChild(canvas);
+    const hpLabel = HP_LABEL[hpKey] || hpKey;
+    host.appendChild(
+      section(`Param × Score (${hpLabel})`, wrap, el("label", { className: "section-field" }, [
+        el("span", { text: "Parameter" }),
+        scatterHpSelect,
+      ]))
+    );
+    const xLog = LOG_HINT.has(hpKey);
+    const datasets = [
+      {
+        label: series.label,
+        color: series.color,
+        data: series.trials
+          .filter((t) => {
+            const x = t.hparams[hpKey];
+            if (!Number.isFinite(x) || !Number.isFinite(t.score)) return false;
+            if (xLog && !(x > 0)) return false;
+            return true;
+          })
+          .map((t) => ({ x: t.hparams[hpKey], y: t.score })),
+      },
+    ];
+    charts.push(
+      scatterChart(canvas.getContext("2d"), {
+        datasets,
+        xTitle: hpLabel,
+        yTitle: metricLabel,
+        xLog,
+      })
+    );
+  }
+
+  async function renderImportance(host, primary, metric, agg, aggParam, maxRate, frac) {
+    const compareBox = el("div", { className: "report-check-list compare-list" });
+    const others = reports.filter((r) => r.id !== primary.id);
+    if (!others.length) {
+      compareBox.appendChild(el("div", { className: "meta", text: "Keine weitere Suche." }));
+    }
+    for (const report of others) {
+      const label = report.archived ? `${report.id} (Archiv)` : report.id;
+      const cb = el("input", { type: "checkbox", value: report.id });
+      cb.checked = ui.compare.includes(report.id);
+      cb.addEventListener("change", () => {
+        const set = new Set(ui.compare);
+        if (cb.checked) set.add(report.id);
+        else set.delete(report.id);
+        ui.compare = [...set];
+        refresh();
+      });
+      compareBox.appendChild(
+        el("label", { className: "report-check" }, [cb, el("span", { text: label })])
+      );
+    }
+
+    const tools = el("div", { className: "section-tools" }, [
+      el("div", { className: "section-tool" }, [
+        el("div", { className: "tool-label", text: "Vergleich" }),
+        compareBox,
+      ]),
+      el("div", { className: "section-tool" }, [
+        el("div", { className: "tool-label", text: "Parameter" }),
+        hpPicker("hpImportance"),
+      ]),
+    ]);
+
+    const wrap = el("div", { className: "plot plot-tall" });
+    const canvas = el("canvas");
+    wrap.appendChild(canvas);
+    host.appendChild(
+      section(`Parameter-Importance (|OLS|, Score ≥ ${frac} × best)`, wrap, tools)
+    );
+
+    const keys = ui.hpImportance;
+    if (!keys.length) {
+      wrap.replaceChildren(el("div", { className: "meta", text: "Mindestens einen Parameter wählen." }));
+      return;
+    }
+
+    const series = [primary];
+    let color = 1;
+    for (const id of ui.compare) {
+      const report = reportById(id);
+      if (!report) continue;
+      series.push(await seriesFor(report, color, metric, agg, aggParam, maxRate));
+      color += 1;
+    }
+
+    const labels = keys.map((k) => HP_LABEL[k] || k);
+    const datasets = series.map((s) => {
+      const top = olsImportance(topFraction(s.trials, frac), keys);
+      const byKey = Object.fromEntries(top.map((r) => [r.key, r.weight]));
+      return {
+        label: s.label,
+        data: keys.map((k) => byKey[k] || 0),
+        color: s.color,
+      };
+    });
+    charts.push(
+      barChart(canvas.getContext("2d"), {
+        labels,
+        datasets,
+        yTitle: "|β|",
+        suggestedMin: 0,
+        suggestedMax: undefined,
+      })
+    );
+  }
+
+  function renderHeatmaps(host, series, frac) {
+    const grid = el("div", { className: "heatmap-grid" });
+    const tools = el("div", { className: "section-tools" }, [
+      el("div", { className: "section-tool" }, [
+        el("div", { className: "tool-label", text: "Parameter" }),
+        hpPicker("hpCorr"),
+      ]),
+    ]);
+    host.appendChild(section(`Korrelationen (Score ≥ ${frac} × best)`, grid, tools));
+    const keys = ui.hpCorr;
+    const top = topFraction(series.trials, frac);
+    const block = el("div", { className: "heatmap-block" });
+    block.appendChild(el("h4", { text: `${series.label} · n=${top.length}` }));
+    if (!keys.length) {
+      block.appendChild(el("div", { className: "meta", text: "Mindestens einen Parameter wählen." }));
+    } else if (top.length < 3) {
+      block.appendChild(el("div", { className: "meta", text: "Zu wenige Top-Trials." }));
+    } else {
+      const { keys: used, matrix } = pearsonMatrix(top, keys);
+      block.appendChild(heatmapTable({ keys: used, matrix, labels: HP_LABEL }));
+    }
+    grid.appendChild(block);
+  }
+
+  function renderParCoords(host, series) {
+    const wrap = el("div", { className: "parcoords-wrap" });
+    const tools = el("div", { className: "section-tools" }, [
+      el("div", { className: "section-tool" }, [
+        el("div", { className: "tool-label", text: "Parameter" }),
+        hpPicker("hpPar"),
+      ]),
+    ]);
+    host.appendChild(section("Parallel Coordinates", wrap, tools));
+    const axisKeys = ui.hpPar;
+    const block = el("div", { className: "parcoords-block" });
+    block.appendChild(el("h4", { text: series.label }));
+    if (!axisKeys.length) {
+      block.appendChild(el("div", { className: "meta", text: "Mindestens einen Parameter wählen." }));
+      wrap.appendChild(block);
+      return;
+    }
+    const canvas = el("canvas", { className: "parcoords-canvas" });
+    block.appendChild(canvas);
+    wrap.appendChild(block);
+    const axes = axisKeys.map((key) => ({
+      key,
+      label: HP_LABEL[key] || key,
+      log: LOG_HINT.has(key),
+    }));
+    const rows = series.trials
+      .filter((t) => Number.isFinite(t.score))
+      .map((t) => ({
+        score: t.score,
+        values: Object.fromEntries(axisKeys.map((k) => [k, t.hparams[k]])),
+      }));
+    const draw = () => parallelCoordsChart(canvas, { axes, rows });
+    draw();
+    if (!resizeObserver) resizeObserver = new ResizeObserver(() => draw());
+    resizeObserver.observe(canvas);
+  }
 }
 
-function section(title, child) {
-  return el("section", { className: "chart-wrap searchspace-section" }, [
-    el("h3", { text: title }),
-    child,
-  ]);
+function varyingKeys(trials) {
+  return HP_KEYS.filter((key) => {
+    const xs = trials.map((t) => t.hparams[key]).filter(Number.isFinite);
+    if (xs.length < 2) return false;
+    return Math.max(...xs) - Math.min(...xs) > 1e-12;
+  });
+}
+
+function section(title, child, extra) {
+  const head = el("div", { className: "section-head" }, [el("h3", { text: title })]);
+  if (extra) head.appendChild(extra);
+  return el("section", { className: "chart-wrap searchspace-section" }, [head, child]);
 }
 
 function renderHistogram(body, series, metricLabel) {
@@ -373,154 +582,6 @@ function renderHistogram(body, series, metricLabel) {
     return { label: s.label, data: shared, color: s.color };
   });
   charts.push(histogramChart(canvas.getContext("2d"), { labels, datasets, xTitle: metricLabel }));
-}
-
-function renderScatter(body, series, hpKey, metricLabel) {
-  const wrap = el("div", { className: "plot" });
-  const canvas = el("canvas");
-  wrap.appendChild(canvas);
-  const hpLabel = HP_LABEL[hpKey] || hpKey;
-  body.appendChild(section(`Param × Score (${hpLabel})`, wrap));
-  const xLog = LOG_HINT.has(hpKey);
-  const datasets = series.map((s) => ({
-    label: s.label,
-    color: s.color,
-    data: s.trials
-      .filter((t) => {
-        const x = t.hparams[hpKey];
-        if (!Number.isFinite(x) || !Number.isFinite(t.score)) return false;
-        if (xLog && !(x > 0)) return false;
-        return true;
-      })
-      .map((t) => ({ x: t.hparams[hpKey], y: t.score })),
-  }));
-  charts.push(
-    scatterChart(canvas.getContext("2d"), {
-      datasets,
-      xTitle: hpLabel,
-      yTitle: metricLabel,
-      xLog,
-    })
-  );
-}
-
-function renderImportance(body, series) {
-  const wrap = el("div", { className: "plot plot-tall" });
-  const canvas = el("canvas");
-  wrap.appendChild(canvas);
-  body.appendChild(section("Parameter-Importance (|OLS|, alle vs. Top-50%)", wrap));
-
-  const keys = HP_KEYS.filter((key) =>
-    series.some((s) => s.trials.some((t) => Number.isFinite(t.hparams[key])))
-  );
-  const labels = keys.map((k) => HP_LABEL[k] || k);
-  const datasets = [];
-  for (const s of series) {
-    const all = olsImportance(s.trials, keys);
-    const top = olsImportance(topPercent(s.trials, 0.5), keys);
-    const byKeyAll = Object.fromEntries(all.map((r) => [r.key, r.weight]));
-    const byKeyTop = Object.fromEntries(top.map((r) => [r.key, r.weight]));
-    datasets.push({
-      label: `${s.label} · alle`,
-      data: keys.map((k) => byKeyAll[k] || 0),
-      color: s.color,
-    });
-    datasets.push({
-      label: `${s.label} · Top-50%`,
-      data: keys.map((k) => byKeyTop[k] || 0),
-      color: fade(s.color, 0.55),
-    });
-  }
-  charts.push(
-    barChart(canvas.getContext("2d"), {
-      labels,
-      datasets,
-      yTitle: "|β|",
-      suggestedMin: 0,
-      suggestedMax: undefined,
-    })
-  );
-}
-
-function fade(hex, alpha) {
-  const m = /^#?([0-9a-f]{6})$/i.exec(hex);
-  if (!m) return hex;
-  const n = parseInt(m[1], 16);
-  const r = (n >> 16) & 255;
-  const g = (n >> 8) & 255;
-  const b = n & 255;
-  return `rgba(${r},${g},${b},${alpha})`;
-}
-
-function renderHeatmaps(body, series, topFrac) {
-  const grid = el("div", { className: "heatmap-grid" });
-  body.appendChild(
-    section(`Korrelationen (Score ≥ ${topFrac} × best)`, grid)
-  );
-  for (const s of series) {
-    const top = topFraction(s.trials, topFrac);
-    const block = el("div", { className: "heatmap-block" });
-    block.appendChild(el("h4", { text: `${s.label} · n=${top.length}` }));
-    if (top.length < 3) {
-      block.appendChild(el("div", { className: "meta", text: "Zu wenige Top-Trials." }));
-    } else {
-      const { keys, matrix } = pearsonMatrix(top, HP_KEYS);
-      block.appendChild(heatmapTable({ keys, matrix, labels: HP_LABEL }));
-    }
-    grid.appendChild(block);
-  }
-}
-
-function renderParCoords(body, series, focusHp, metricLabel) {
-  const wrap = el("div", { className: "parcoords-wrap" });
-  body.appendChild(section(`Parallel Coordinates (Fokus ${HP_LABEL[focusHp] || focusHp})`, wrap));
-
-  for (const s of series) {
-    const block = el("div", { className: "parcoords-block" });
-    block.appendChild(el("h4", { text: s.label }));
-    const canvas = el("canvas", { className: "parcoords-canvas" });
-    block.appendChild(canvas);
-    wrap.appendChild(block);
-
-    const corrKeys = correlatedKeys(s.trials, focusHp, 5);
-    const axisKeys = uniqueKeys([focusHp, ...corrKeys, "k", "t", "target_sampling_rate"]);
-    const axes = axisKeys.map((key) => ({
-      key,
-      label: HP_LABEL[key] || key,
-      log: LOG_HINT.has(key),
-    }));
-    const rows = s.trials
-      .filter((t) => Number.isFinite(t.score))
-      .map((t) => ({
-        score: t.score,
-        values: Object.fromEntries(axisKeys.map((k) => [k, t.hparams[k]])),
-      }));
-    const draw = () => parallelCoordsChart(canvas, { axes, rows });
-    draw();
-    if (!resizeObserver) resizeObserver = new ResizeObserver(() => draw());
-    resizeObserver.observe(canvas);
-  }
-}
-
-function correlatedKeys(trials, focus, n) {
-  if (!trials.length) return [];
-  const focusVals = trials.map((t) => t.hparams[focus]);
-  const ranked = HP_KEYS.filter((k) => k !== focus)
-    .map((key) => {
-      const ys = trials.map((t) => t.hparams[key]);
-      const r = pearson(focusVals, ys);
-      return { key, abs: Number.isFinite(r) ? Math.abs(r) : 0 };
-    })
-    .sort((a, b) => b.abs - a.abs);
-  return ranked.slice(0, n).map((r) => r.key);
-}
-
-function uniqueKeys(keys) {
-  const out = [];
-  for (const k of keys) {
-    if (HP_KEYS.includes(k) && !out.includes(k)) out.push(k);
-  }
-  return out;
 }
 
 function renderRateTables(body, series, metricLabel) {
