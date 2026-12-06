@@ -63,6 +63,8 @@ export const DEFAULTS = {
   test_metric: "ari",
   test_compute_ts: true,
   arm_flags: {},
+  algorithm: "sdo",
+  algorithms: ["sdo"],
 };
 
 function field(key, label, integer, flag, core) {
@@ -100,6 +102,79 @@ export const SEARCH_FIELDS = [
   ...OUTLIER_FIELDS,
   ...CLUSTER_FIELDS,
 ];
+
+export const ALGORITHMS = [
+  ["sdo", "SDO"],
+  ["dbstream", "DBSTREAM"],
+  ["denstream", "DenStream"],
+  ["clustream", "CluStream"],
+];
+
+function baselineField(key, label, integer, flag, core, omit = false) {
+  return { key, label, integer, flag, core, omit };
+}
+
+export const DBSTREAM_FIELDS = [
+  baselineField("clustering_threshold", "clustering-threshold", false, "clustering-threshold", true),
+  baselineField("fading_factor", "fading-factor", false, "fading-factor", true),
+  baselineField("intersection_factor", "intersection-factor", false, "intersection-factor", true),
+  baselineField("minimum_weight", "minimum-weight", false, "minimum-weight", true),
+  baselineField("cleanup_interval", "cleanup-interval", true, "cleanup-interval", false),
+];
+
+export const DENSTREAM_FIELDS = [
+  baselineField("decaying_factor", "decaying-factor", false, "decaying-factor", true),
+  baselineField("beta", "beta", false, "beta", true),
+  baselineField("epsilon", "epsilon", false, "epsilon", true),
+  baselineField("mu", "mu", false, "mu", false),
+  baselineField("stream_speed", "stream-speed", true, "stream-speed", false),
+  baselineField("n_samples_init", "n-samples-init", true, "n-samples-init", false),
+];
+
+export const CLUSTREAM_FIELDS = [
+  baselineField("micro_cluster_r_factor", "micro-cluster-r-factor", false, "micro-cluster-r-factor", true),
+  baselineField("halflife", "halflife", false, "halflife", true),
+  baselineField("sigma", "sigma", false, "sigma", true),
+  baselineField("clu_mu", "clu-mu", false, "clu-mu", true),
+  baselineField("time_gap", "time-gap", true, "time-gap", false),
+  baselineField("time_window", "time-window", true, "time-window", false, true),
+  baselineField("max_micro_clusters", "max-micro-clusters", true, "max-micro-clusters", false, true),
+  baselineField("n_macro_clusters", "n-macro-clusters", true, "n-macro-clusters", false, true),
+];
+
+export const BASELINE_FIELDS = [...DBSTREAM_FIELDS, ...DENSTREAM_FIELDS, ...CLUSTREAM_FIELDS];
+
+const BASELINE_PRESET = {
+  clustering_threshold: { value: "1", lo: "0.1", hi: "3" },
+  fading_factor: { value: "0.1", lo: "0.01", hi: "0.5" },
+  intersection_factor: { value: "0.5", lo: "0.1", hi: "0.9" },
+  minimum_weight: { value: "0.5", lo: "0.1", hi: "0.9" },
+  cleanup_interval: { value: "10" },
+  decaying_factor: { value: "0.5", lo: "0.1", hi: "0.9" },
+  beta: { value: "0.5", lo: "0.1", hi: "0.9" },
+  epsilon: { value: "0.1", lo: "0.01", hi: "0.3" },
+  mu: { value: "20" },
+  stream_speed: { value: "10" },
+  n_samples_init: { value: "40" },
+  micro_cluster_r_factor: { value: "2", lo: "1.5", hi: "4" },
+  halflife: { value: "0.5", lo: "0.1", hi: "0.9" },
+  sigma: { value: "1", lo: "0.1", hi: "5" },
+  clu_mu: { value: "0", lo: "0", hi: "1" },
+  time_gap: { value: "10" },
+  time_window: { value: "" },
+  max_micro_clusters: { value: "" },
+  n_macro_clusters: { value: "" },
+};
+
+export function selectedAlgorithms(params) {
+  const known = new Set(ALGORITHMS.map(([token]) => token));
+  if (params.experiment) {
+    const picked = (Array.isArray(params.algorithms) ? params.algorithms : ["sdo"]).filter((token) => known.has(token));
+    return picked.length ? picked : ["sdo"];
+  }
+  const one = params.algorithm || "sdo";
+  return known.has(one) ? [one] : ["sdo"];
+}
 
 export const CORE = SEARCH_FIELDS.filter((item) => item.core);
 export const ADVANCED = SEARCH_FIELDS.filter((item) => !item.core);
@@ -209,6 +284,26 @@ export const HELP = {
   metric: "ARI, NMI, Purity, TS, ROC oder AP, nach der die Suche sortiert. Bei Wiederholungen der Median über die Dateien eines Seeds.",
   search: "Ziehung: random, tpe oder de. Ob gesucht wird, steht unter Lauf.",
   "run-kind": "Einzellauf nutzt die festen Werte. Suche öffnet die Bereiche der markierten Parameter. Ein Experiment sucht auf dem vorderen Stromstück und bewertet das beste Set auf dem Rest.",
+  algorithm: "Verfahren dieses Laufs. Im Experiment können mehrere gleichzeitig Arme sein.",
+  "clustering-threshold": "DBSTREAM-Radius. Suche vorbelegt mit 0.1 bis 3.",
+  "fading-factor": "DBSTREAM-Verblassen. Suche vorbelegt mit 0.01 bis 0.5.",
+  "cleanup-interval": "DBSTREAM räumt alle so viele Punkte auf. Fest 10.",
+  "intersection-factor": "DBSTREAM-Kante im Dichtegraphen. Suche 0.1 bis 0.9.",
+  "minimum-weight": "DBSTREAM-Mindestgewicht eines starken Leaders. Suche 0.1 bis 0.9.",
+  "decaying-factor": "DenStream-Zerfall. Suche 0.1 bis 0.9.",
+  beta: "DenStream-Verhältnis Ausreißer zu Kern. beta · mu muss größer als 1 sein. Suche 0.1 bis 0.9.",
+  epsilon: "DenStream-Radius. Suche 0.01 bis 0.3.",
+  mu: "DenStream-Gewicht einer dichten Nachbarschaft. Fest 20.",
+  "stream-speed": "DenStream-Punkte je Zeitschritt. Fest 10.",
+  "n-samples-init": "DenStream-Punkte vor dem ersten Dichtepass. Fest 40.",
+  "micro-cluster-r-factor": "CluStream-Radiusfaktor. Suche 1.5 bis 4.",
+  halflife: "CluStream-Halbwertszeit der Makrocluster. Suche 0.1 bis 0.9.",
+  sigma: "CluStream-Streuung der Startzentren. Suche 0.1 bis 5.",
+  "clu-mu": "CluStream-Mittel der Startzentren. Suche 0 bis 1.",
+  "time-gap": "CluStream-Schritte zwischen Makro-Neuberechnungen. Fest 10.",
+  "time-window": "CluStream-Horizont. Leer ist je Datei ein Quantil von 10 bis 0.1·n. Eine Zahl oder ein Intervall ist absolut.",
+  "max-micro-clusters": "CluStream-Microcluster. Leer ist je Datei ein Quantil von 5κ bis 20κ. Eine Zahl oder ein Intervall ist absolut.",
+  "n-macro-clusters": "CluStream-Makrocluster. Leer folgt κ, der Zahl der Ground-Truth-Cluster ohne Rauschen.",
   "val-fraction": "Anteil der vorderen Zeilen für die Hyperparameter-Suche. Der Rest ist der Test.",
   "test-continue": "Das Testmodell lernt erst die Validation und läuft dann weiter. Sonst startet der Test frisch, nur mit den gefundenen Hyperparametern.",
   "test-metric": "Kennzahl des Testschritts. Die Suche sortiert weiter nach der Validierungs-KPI.",
@@ -228,13 +323,14 @@ export const HELP = {
 
 export function specsFrom(values) {
   const specs = {};
-  for (const field of SEARCH_FIELDS) {
+  for (const field of [...SEARCH_FIELDS, ...BASELINE_FIELDS]) {
+    const preset = BASELINE_PRESET[field.key];
     specs[field.key] = {
       include: field.core,
-      mode: "fixed",
-      value: String(values[field.key]),
-      lo: "",
-      hi: "",
+      mode: field.core ? "range" : "fixed",
+      value: preset ? preset.value : String(values[field.key] ?? ""),
+      lo: preset?.lo || "",
+      hi: preset?.hi || "",
       list: "",
       log: false,
     };
@@ -297,25 +393,24 @@ function stampRepeat(params, arm) {
   return arm;
 }
 
-/** Cartesian product of forked switches. One arm when nothing is forked. */
-export function expandArms(params) {
+function sdoArms(params) {
   const flags = params.arm_flags || {};
-    const factors = [];
-    const fixed = {};
-    for (const field of ARM_FIELDS) {
-      const flag = flags[field.key];
-      if (!flag || !flag.on) continue;
-      const allowed = field.levels.map((level) => level[0]);
-      const picked = Array.isArray(flag.values) ? flag.values : [];
-      const tokens = allowed.filter((token) => picked.includes(token));
-      if (tokens.length >= 2) factors.push({ field, tokens });
-      else if (tokens.length === 1) fixed[field.key] = { field, token: tokens[0] };
-    }
-    if (!factors.length) {
-      const only = { name: "sdo", algorithm: "sdo" };
-      for (const key of Object.keys(fixed)) only[key] = armValue(fixed[key].field, fixed[key].token);
-      return [stampRepeat(params, only)];
-    }
+  const factors = [];
+  const fixed = {};
+  for (const field of ARM_FIELDS) {
+    const flag = flags[field.key];
+    if (!flag || !flag.on) continue;
+    const allowed = field.levels.map((level) => level[0]);
+    const picked = Array.isArray(flag.values) ? flag.values : [];
+    const tokens = allowed.filter((token) => picked.includes(token));
+    if (tokens.length >= 2) factors.push({ field, tokens });
+    else if (tokens.length === 1) fixed[field.key] = { field, token: tokens[0] };
+  }
+  if (!factors.length) {
+    const only = { name: "sdo", algorithm: "sdo" };
+    for (const key of Object.keys(fixed)) only[key] = armValue(fixed[key].field, fixed[key].token);
+    return [only];
+  }
   let combos = [{}];
   for (const factor of factors) {
     const next = [];
@@ -331,15 +426,28 @@ export function expandArms(params) {
     }
     combos = next;
   }
-    return combos.map((combo) => {
-      const name = combo.__name;
-      delete combo.__name;
-      const arm = { name, algorithm: "sdo", ...combo };
-      for (const key of Object.keys(fixed)) {
-        if (!(key in arm)) arm[key] = armValue(fixed[key].field, fixed[key].token);
-      }
-      return stampRepeat(params, arm);
-    });
+  return combos.map((combo) => {
+    const name = combo.__name;
+    delete combo.__name;
+    const arm = { name, algorithm: "sdo", ...combo };
+    for (const key of Object.keys(fixed)) {
+      if (!(key in arm)) arm[key] = armValue(fixed[key].field, fixed[key].token);
+    }
+    return arm;
+  });
+}
+
+/** SDO forks, plus one arm per selected baseline. Forks do not multiply baselines. */
+export function expandArms(params) {
+  const chosen = selectedAlgorithms(params);
+  const baselines = chosen.filter((token) => token !== "sdo");
+  let arms = chosen.includes("sdo") ? sdoArms(params) : [];
+  if (baselines.length) {
+    arms = arms.map((arm) => (arm.name === "sdo" ? arm : { ...arm, name: `sdo_${arm.name}` }));
+    for (const token of baselines) arms.push({ name: token, algorithm: token });
+  }
+  if (!arms.length) arms = [{ name: "sdo", algorithm: "sdo" }];
+  return arms.map((arm) => stampRepeat(params, arm));
 }
 
 function specIsRanged(field, spec, searchOn, params) {
@@ -389,9 +497,11 @@ export function flagArgs(params) {
     }
     args.push("--test-compute-ts", params.test_compute_ts !== false ? "true" : "false");
     const arms = expandArms(params);
-    const custom = arms.length > 1 || arms.some((arm) => Object.keys(arm).length > 2);
+    const custom = arms.length > 1 || arms.some((arm) => arm.algorithm !== "sdo" || Object.keys(arm).length > 2);
     if (custom) args.push("--experiment-spec", "out/.experiment-spec.json");
   }
+  const algorithms = selectedAlgorithms(params);
+  if (!params.experiment && algorithms[0] !== "sdo") args.push("--baseline", algorithms[0]);
   if (searchOn) {
     args.push(
       "--search",
@@ -421,19 +531,34 @@ export function flagArgs(params) {
     }
   }
   const logNames = [];
-  for (const field of SEARCH_FIELDS) {
-    const spec = params.specs[field.key];
-    args.push(`--${field.flag}`, specToken(field, spec, searchOn, params));
-    if (
-      specIsRanged(field, spec, searchOn, params) &&
-      spec.mode !== "list" &&
-      spec.log &&
-      !field.integer
-    ) {
-      logNames.push(field.flag);
+  if (algorithms.includes("sdo")) {
+    for (const field of SEARCH_FIELDS) {
+      const spec = params.specs[field.key];
+      args.push(`--${field.flag}`, specToken(field, spec, searchOn, params));
+      if (
+        specIsRanged(field, spec, searchOn, params) &&
+        spec.mode !== "list" &&
+        spec.log &&
+        !field.integer
+      ) {
+        logNames.push(field.flag);
+      }
     }
   }
   if (logNames.length) args.push("--log-scale", logNames.join(","));
+  const fieldOwner = {};
+  for (const field of DBSTREAM_FIELDS) fieldOwner[field.key] = "dbstream";
+  for (const field of DENSTREAM_FIELDS) fieldOwner[field.key] = "denstream";
+  for (const field of CLUSTREAM_FIELDS) fieldOwner[field.key] = "clustream";
+  for (const field of BASELINE_FIELDS) {
+    const owner = fieldOwner[field.key];
+    if (!algorithms.includes(owner)) continue;
+    const spec = params.specs[field.key];
+    if (!spec) continue;
+    const ranged = specIsRanged(field, spec, searchOn, params);
+    if (field.omit && !ranged && !String(spec.value || "").trim()) continue;
+    args.push(`--${field.flag}`, specToken(field, spec, searchOn, params));
+  }
   args.push(
     "--seed",
     params.seed,

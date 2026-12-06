@@ -3,14 +3,20 @@ import { askSeedChoice, askSlotAction, askVizChoice } from "../dialog.js";
 import { mountLogDock, unmountLogDock } from "../logdock.js";
 import {
   ADVANCED,
+  ALGORITHMS,
+  BASELINE_FIELDS,
   CLUSTER_FIELDS,
+  CLUSTREAM_FIELDS,
   CORE,
+  DBSTREAM_FIELDS,
   DEFAULTS,
+  DENSTREAM_FIELDS,
   OUTLIER_FIELDS,
   SDO_FIELDS,
   STREAM_FIELDS,
   TRIAL_FIELDS,
   ARM_FIELDS,
+  selectedAlgorithms,
   REPEAT_AGGS,
   REPEAT_AGG_DEFAULTS,
   REPEAT_AGG_HELP,
@@ -27,6 +33,7 @@ const FORM_STORE_KEY = "sdo-eval.form.v1";
 let pollTimer = 0;
 let persistForm = null;
 let persistTimer = 0;
+let algorithmUiReady = false;
 
 export function unmount() {
   window.clearInterval(pollTimer);
@@ -37,6 +44,7 @@ export function unmount() {
 }
 
 export async function mount(root) {
+  algorithmUiReady = false;
   window.clearInterval(pollTimer);
   const [catalog, store] = await Promise.all([
     fetch("/api/datasets").then(async (res) => {
@@ -353,7 +361,11 @@ export async function mount(root) {
     });
     star.innerHTML =
       '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2.6l2.7 5.5 6.1.9-4.4 4.3 1 6.1L12 16.5 6.6 19.4l1-6.1L3.2 9l6.1-.9z"/></svg>';
-    const value = el("input", { type: "text", value: spec.value });
+    const value = el("input", {
+      type: "text",
+      value: spec.value,
+      placeholder: field.omit ? (field.key === "n_macro_clusters" ? "κ" : "je Datei") : "",
+    });
     const lo = el("input", { type: "text", value: spec.lo, placeholder: "von" });
     const hi = el("input", { type: "text", value: spec.hi, placeholder: "bis" });
     const list = el("input", {
@@ -861,8 +873,36 @@ export async function mount(root) {
     }
   );
   bindHelp(runKind.wrap, "run-kind");
+  const algorithmMode = radioValue("algorithm", ALGORITHMS, state.params.algorithm || "sdo", (value) => {
+    state.params.algorithm = value;
+    syncAlgorithms();
+    refreshPreview();
+    persist(true);
+  });
+  bindHelp(algorithmMode.wrap, "algorithm");
+  const algorithmChecks = el("div", { className: "radio-row" });
+  const algoBoxes = {};
+  for (const [value, label] of ALGORITHMS) {
+    const box = el("input", { type: "checkbox", value });
+    box.checked = (state.params.algorithms || ["sdo"]).includes(value);
+    box.addEventListener("change", () => {
+      const picked = ALGORITHMS.map(([token]) => token).filter((token) => algoBoxes[token].checked);
+      if (!picked.length) {
+        box.checked = true;
+        return;
+      }
+      state.params.algorithms = picked;
+      syncAlgorithms();
+      refreshPreview();
+      persist(true);
+    });
+    algoBoxes[value] = box;
+    algorithmChecks.appendChild(el("label", { className: "radio" }, [box, label]));
+  }
   trialPanel.append(
     heading("Auswertung", runKind.wrap),
+    algorithmMode.wrap,
+    algorithmChecks,
     trialControls.n_repeats,
     trialControls.score_offset,
     metricWrap,
@@ -901,6 +941,18 @@ export async function mount(root) {
     tsInputs.ts_neighbors_wrap,
     tsInputs.ts_sigma_wrap,
   ]);
+  const dbPanel = el("details", { className: "panel", open: "" }, [
+    el("summary", { text: "DBSTREAM" }),
+    el("div", { className: "spec-list" }, DBSTREAM_FIELDS.map(makeSpecRow)),
+  ]);
+  const denPanel = el("details", { className: "panel", open: "" }, [
+    el("summary", { text: "DenStream" }),
+    el("div", { className: "spec-list" }, DENSTREAM_FIELDS.map(makeSpecRow)),
+  ]);
+  const cluPanel = el("details", { className: "panel", open: "" }, [
+    el("summary", { text: "CluStream" }),
+    el("div", { className: "spec-list" }, CLUSTREAM_FIELDS.map(makeSpecRow)),
+  ]);
   root.append(
     trialPanel,
     experimentPanel,
@@ -909,8 +961,32 @@ export async function mount(root) {
     streamPanel,
     outlierPanel,
     clusterPanel,
+    dbPanel,
+    denPanel,
+    cluPanel,
     tsPanel
   );
+
+  function syncAlgorithms() {
+    if (!algorithmUiReady) return;
+    const experiment = state.params.experiment === true;
+    algorithmMode.wrap.hidden = experiment;
+    algorithmChecks.hidden = !experiment;
+    const active = new Set(selectedAlgorithms(state.params));
+    sdoPanel.hidden = !active.has("sdo");
+    streamPanel.hidden = !active.has("sdo");
+    outlierPanel.hidden = !active.has("sdo");
+    clusterPanel.hidden = !active.has("sdo");
+    dbPanel.hidden = !active.has("dbstream");
+    denPanel.hidden = !active.has("denstream");
+    cluPanel.hidden = !active.has("clustream");
+    for (const [token, box] of Object.entries(algoBoxes)) {
+      box.checked = (state.params.algorithms || ["sdo"]).includes(token);
+    }
+    algorithmMode.value = state.params.algorithm || "sdo";
+  }
+  algorithmUiReady = true;
+  syncAlgorithms();
 
   const forkWidgets = [];
   const forkSvg =
@@ -1122,6 +1198,7 @@ export async function mount(root) {
     state.params.experiment = kind === "experiment";
     experimentPanel.hidden = kind !== "experiment";
     placeEvalRows(kind === "experiment");
+    syncAlgorithms();
     if (kind === "experiment" && !prevExperiment) {
       state.params.metric = "ts";
       state.params.test_metric = state.params.test_metric || "ari";
@@ -1206,8 +1283,11 @@ export async function mount(root) {
     }).length;
     if (state.params.experiment) {
       const nArms = expandArms(state.params).length;
+      const names = selectedAlgorithms(state.params).map(
+        (token) => ALGORITHMS.find(([value]) => value === token)?.[1] || token
+      );
       searchCount.hidden = false;
-      searchCount.textContent = nArms === 1 ? "1 Arm · SDO" : `${nArms} Arme · SDO`;
+      searchCount.textContent = nArms === 1 ? `1 Arm · ${names.join(", ")}` : `${nArms} Arme · ${names.join(", ")}`;
       searchCount.classList.toggle("warn", nArms >= 9);
       return;
     }
@@ -1258,6 +1338,7 @@ export async function mount(root) {
     testRepeatParam.placeholder = REPEAT_AGG_DEFAULTS[testRepeatAgg.value] || "0";
     metric.value = next.metric || "ari";
     syncForks();
+    syncAlgorithms();
     sampleMode.value = next.sample || "uniform";
     tpeInit.value = next.tpe_init || "random";
     tpeStartup.value = next.tpe_startup;
@@ -1267,7 +1348,7 @@ export async function mount(root) {
     nTrials.value = next.n_trials;
     searchSeed.value = next.search_seed;
     metric.value = next.metric;
-    for (const field of [...CORE, ...ADVANCED]) {
+    for (const field of [...CORE, ...ADVANCED, ...BASELINE_FIELDS]) {
       const spec = next.specs[field.key];
       const widget = specWidgets[field.key];
       widget.value.value = spec.value;
@@ -1294,7 +1375,10 @@ export async function mount(root) {
     refProb.value = next.outlier_ref_prob || "0.5";
     labelOutliers.value = next.label_outliers ? "on" : "off";
     fitWeight.value = next.weight_labels_by_fit ? "on" : "off";
+    if (!ALGORITHMS.some(([token]) => token === next.algorithm)) next.algorithm = "sdo";
+    if (!Array.isArray(next.algorithms) || !next.algorithms.length) next.algorithms = ["sdo"];
     syncSearch();
+    syncAlgorithms();
     syncTsPanel();
     refreshPreview();
   }
@@ -1811,6 +1895,11 @@ function sanitizeParams(raw) {
   ) {
     base.metric = raw.metric;
   }
+  if (ALGORITHMS.some(([token]) => token === raw.algorithm)) base.algorithm = raw.algorithm;
+  if (Array.isArray(raw.algorithms)) {
+    const picked = raw.algorithms.filter((token) => ALGORITHMS.some(([value]) => value === token));
+    if (picked.length) base.algorithms = picked;
+  }
   if (raw.arm_flags && typeof raw.arm_flags === "object") {
     const flags = {};
     for (const field of ARM_FIELDS) {
@@ -1833,7 +1922,7 @@ function sanitizeParams(raw) {
     base.test_metric = raw.test_metric;
   }
   if (raw.specs && typeof raw.specs === "object") {
-    for (const field of [...CORE, ...ADVANCED]) {
+    for (const field of [...CORE, ...ADVANCED, ...BASELINE_FIELDS]) {
       const spec = raw.specs[field.key];
       if (!spec || typeof spec !== "object") continue;
       const dest = base.specs[field.key];

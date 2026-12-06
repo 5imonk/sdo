@@ -6,11 +6,12 @@ mod dbstream;
 mod denstream;
 mod distance;
 mod eval;
+pub mod search;
 
 pub use clustream::CluStream;
 pub use dbstream::DbStream;
 pub use denstream::DenStream;
-pub use eval::score_arff;
+pub use eval::prequential;
 
 /// Online clusterer over a dense row. `predict_one` does not change the model.
 /// The label is `0` while the offline step has not formed a cluster yet.

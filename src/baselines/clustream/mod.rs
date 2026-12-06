@@ -21,6 +21,8 @@ pub struct CluStream {
     time_window: i64,
     time_gap: i64,
     halflife: f64,
+    mu: f64,
+    sigma: f64,
     seed: u64,
     timestamp: i64,
     initialized: bool,
@@ -37,6 +39,8 @@ impl CluStream {
         time_gap: i64,
         seed: u64,
         halflife: f64,
+        mu: f64,
+        sigma: f64,
     ) -> Self {
         Self {
             n_macro: n_macro_clusters,
@@ -45,6 +49,8 @@ impl CluStream {
             time_window,
             time_gap,
             halflife,
+            mu,
+            sigma,
             seed,
             timestamp: -1,
             initialized: false,
@@ -128,7 +134,7 @@ impl CluStream {
     }
 
     fn refit_macro(&mut self) {
-        let mut kmeans = KMeans::new(self.n_macro, self.halflife, 0.0, 1.0, self.seed);
+        let mut kmeans = KMeans::new(self.n_macro, self.halflife, self.mu, self.sigma, self.seed);
         for mc in &self.micros {
             kmeans.learn_one(&mc.center());
         }
@@ -182,6 +188,8 @@ mod tests {
             json_f64(&params["time_gap"]) as i64,
             json_f64(&params["seed"]) as u64,
             json_f64(&params["halflife"]),
+            0.0,
+            1.0,
         );
         let points = json_points(&doc["points"]);
         let labels = doc["labels"].as_array().unwrap();

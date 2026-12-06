@@ -1,7 +1,4 @@
-use crate::arff::{load_arff, scale_features_unit_box};
 use crate::baselines::StreamCluster;
-use crate::metrics::{scores_after, ClusterScores};
-use std::path::Path;
 
 /// Predict the current model, then learn the point. One label per row.
 pub fn prequential(model: &mut dyn StreamCluster, features: &[f64], width: usize) -> Vec<i64> {
@@ -14,21 +11,23 @@ pub fn prequential(model: &mut dyn StreamCluster, features: &[f64], width: usize
     labels
 }
 
-pub fn score_arff(
-    model: &mut dyn StreamCluster,
-    path: &Path,
-    score_offset: usize,
-) -> anyhow::Result<ClusterScores> {
-    let mut table = load_arff(path)?;
-    scale_features_unit_box(&mut table);
-    let predicted = prequential(model, &table.features, table.n_features);
-    Ok(scores_after(&table.labels, &predicted, score_offset))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::arff::{load_arff, scale_features_unit_box};
     use crate::baselines::DbStream;
+    use crate::metrics::scores_after;
+
+    fn score_arff(
+        model: &mut dyn StreamCluster,
+        path: &std::path::Path,
+        score_offset: usize,
+    ) -> anyhow::Result<crate::metrics::ClusterScores> {
+        let mut table = load_arff(path)?;
+        scale_features_unit_box(&mut table);
+        let predicted = prequential(model, &table.features, table.n_features);
+        Ok(scores_after(&table.labels, &predicted, score_offset))
+    }
 
     #[test]
     fn tiny_arff_yields_finite_scores() {

@@ -68,6 +68,8 @@ pub struct TrialKpi {
 pub struct SearchTrialRow {
     pub trial: usize,
     pub hparams: HParams,
+    /// Baseline draw, parallel to [`SearchMeta::param_columns`]. Empty for SDO.
+    pub param_values: Vec<f64>,
     pub n_files: usize,
     /// Mean and sample std of the per-file medians (across files).
     pub mean_ari: f64,
@@ -112,10 +114,18 @@ pub struct SearchDetailRow {
     pub trial: usize,
     pub seed: u64,
     pub hparams: HParams,
+    /// Resolved baseline parameters for this file. Empty for SDO.
+    pub detail_values: Vec<f64>,
     pub eval: PointEval,
 }
 
 pub struct SearchMeta {
+    /// `sdo`, `dbstream`, `denstream`, or `clustream`.
+    pub algorithm: String,
+    /// When non-empty, `search.csv` uses these columns instead of the SDO hyperparameters.
+    pub param_columns: Vec<String>,
+    /// Resolved per-file columns in `search_detail.csv`.
+    pub detail_columns: Vec<String>,
     pub mode: SearchMode,
     pub metric: RankMetric,
     pub n_trials: usize,
@@ -667,6 +677,9 @@ pub fn write_search_reports(
     details: &[SearchDetailRow],
     meta: &SearchMeta,
 ) -> Result<()> {
+    if !meta.param_columns.is_empty() {
+        return write_baseline_search_reports(out_dir, trials, details, meta);
+    }
     let mut csv = String::from(
         "trial,k,x,t,chi,zeta,rho,target_sampling_rate,neutral_ratio,max_weight,outlier_ref_ratio,chi_buffer,e,n_files,mean_ari,std_ari,mean_nmi,std_nmi,mean_purity,std_purity,median_ari,min_ari,max_ari,median_nmi,min_nmi,max_nmi,median_purity,min_purity,max_purity,mean_ts,std_ts,median_ts,min_ts,max_ts,median_outlier_roc_auc,median_outlier_ap,mean_n_unassigned,elapsed_s,elapsed_min,elapsed_max,kpi_ari,kpi_nmi,kpi_purity,kpi_ts,kpi_outlier_roc_auc,kpi_outlier_ap\n",
     );
@@ -941,6 +954,152 @@ small { color: #666; }
     fs::write(out_dir.join("search.md"), md)?;
     fs::write(out_dir.join("search.html"), html)?;
     Ok(())
+}
+
+fn write_baseline_search_reports(
+    out_dir: &Path,
+    trials: &[SearchTrialRow],
+    details: &[SearchDetailRow],
+    meta: &SearchMeta,
+) -> Result<()> {
+    let params = meta.param_columns.join(",");
+    let detail_params = if meta.detail_columns.is_empty() {
+        params.clone()
+    } else {
+        meta.detail_columns.join(",")
+    };
+    let mut csv = format!(
+        "trial,{params},n_files,mean_ari,std_ari,mean_nmi,std_nmi,mean_purity,std_purity,median_ari,min_ari,max_ari,median_nmi,min_nmi,max_nmi,median_purity,min_purity,max_purity,mean_ts,std_ts,median_ts,min_ts,max_ts,median_outlier_roc_auc,median_outlier_ap,mean_n_unassigned,elapsed_s,elapsed_min,elapsed_max,kpi_ari,kpi_nmi,kpi_purity,kpi_ts,kpi_outlier_roc_auc,kpi_outlier_ap\n"
+    );
+    let title = format!("{} hyperparameter search", meta.algorithm);
+    let mut md = format!("# {title}\n\n");
+    md.push_str(&format!(
+        "Mode: `{}` · metric: `{}` · trials: `{}` · search-seed: `{}`\n\n",
+        meta.mode.as_str(),
+        meta.metric.as_str(),
+        meta.n_trials,
+        meta.search_seed,
+    ));
+    md.push_str(
+        "Quantiles `time_window_q` and `max_micro_q` sit in [0, 1]. Per file, the time window is that position in [10, 0.1 · n] and max micro-clusters is that position in [5κ, 20κ]. κ is the number of non-noise ground-truth labels. Resolved values are in `search_detail.csv`.\n\n",
+    );
+    md.push_str("| trial | ");
+    md.push_str(&meta.param_columns.join(" | "));
+    md.push_str(" | median ARI | median NMI | median purity |\n|---:|");
+    for _ in &meta.param_columns {
+        md.push_str("---:|");
+    }
+    md.push_str("---:|---:|---:|\n");
+
+    let mut html = format!(
+        "<!DOCTYPE html><html lang=\"en\"><head><meta charset=\"utf-8\"><title>{title}</title></head><body><h1>{title}</h1><p><a href=\"search.csv\">search.csv</a></p><table><thead><tr><th>trial</th>"
+    );
+    for name in &meta.param_columns {
+        html.push_str(&format!("<th>{}</th>", escape(name)));
+    }
+    html.push_str("<th>median ARI</th><th>median NMI</th><th>median purity</th></tr></thead><tbody>");
+
+    for t in trials {
+        csv.push_str(&format!(
+            "{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{}\n",
+            t.trial,
+            fmt_params(&t.param_values),
+            t.n_files,
+            fmt_score(t.mean_ari),
+            fmt_score(t.std_ari),
+            fmt_score(t.mean_nmi),
+            fmt_score(t.std_nmi),
+            fmt_score(t.mean_purity),
+            fmt_score(t.std_purity),
+            fmt_score(t.median_ari),
+            fmt_score(t.min_ari),
+            fmt_score(t.max_ari),
+            fmt_score(t.median_nmi),
+            fmt_score(t.min_nmi),
+            fmt_score(t.max_nmi),
+            fmt_score(t.median_purity),
+            fmt_score(t.min_purity),
+            fmt_score(t.max_purity),
+            fmt_score(t.mean_ts),
+            fmt_score(t.std_ts),
+            fmt_score(t.median_ts),
+            fmt_score(t.min_ts),
+            fmt_score(t.max_ts),
+            fmt_score(t.median_outlier_roc_auc),
+            fmt_score(t.median_outlier_ap),
+            fmt_score(t.mean_n_unassigned),
+            format!("{:.4}", t.elapsed_s),
+            format!("{:.4}", t.elapsed_min),
+            format!("{:.4}", t.elapsed_max),
+            fmt_score(t.kpi_ari),
+            fmt_score(t.kpi_nmi),
+            fmt_score(t.kpi_purity),
+            fmt_score(t.kpi_ts),
+            fmt_score(t.kpi_outlier_roc_auc),
+            fmt_score(t.kpi_outlier_ap),
+        ));
+        md.push_str(&format!(
+            "| {} | {} | {} | {} | {} |\n",
+            t.trial,
+            fmt_params(&t.param_values).replace(',', " | "),
+            fmt_score(t.median_ari),
+            fmt_score(t.median_nmi),
+            fmt_score(t.median_purity),
+        ));
+        html.push_str(&format!(
+            "<tr><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td></tr>",
+            t.trial,
+            fmt_params(&t.param_values).replace(',', "</td><td>"),
+            fmt_score(t.median_ari),
+            fmt_score(t.median_nmi),
+            fmt_score(t.median_purity),
+        ));
+    }
+    html.push_str("</tbody></table></body></html>");
+
+    let mut detail = format!(
+        "trial,seed,{detail_params},file,n_rows,n_features,n_eval,n_noise_true,n_unassigned,n_true_clusters,n_pred_clusters,ari,nmi,purity,ts,outlier_roc_auc,outlier_ap,window_ari,window_nmi,window_purity,elapsed_s\n"
+    );
+    for d in details {
+        let e = &d.eval;
+        detail.push_str(&format!(
+            "{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{}\n",
+            d.trial,
+            d.seed,
+            fmt_params(&d.detail_values),
+            e.rel_path,
+            e.n_rows,
+            e.n_features,
+            e.scores.n_eval,
+            e.n_noise_true,
+            e.n_unassigned,
+            e.scores.n_true_clusters,
+            e.scores.n_pred_clusters,
+            fmt_score(e.scores.ari),
+            fmt_score(e.scores.nmi),
+            fmt_score(e.scores.purity),
+            fmt_score(e.scores.ts),
+            fmt_score(e.outlier_roc_auc),
+            fmt_score(e.outlier_ap),
+            fmt_opt(e.window, |s| s.ari),
+            fmt_opt(e.window, |s| s.nmi),
+            fmt_opt(e.window, |s| s.purity),
+            format!("{:.4}", e.elapsed_s),
+        ));
+    }
+    fs::write(out_dir.join("search.csv"), csv)?;
+    fs::write(out_dir.join("search_detail.csv"), detail)?;
+    fs::write(out_dir.join("search.md"), md)?;
+    fs::write(out_dir.join("search.html"), html)?;
+    Ok(())
+}
+
+fn fmt_params(values: &[f64]) -> String {
+    values
+        .iter()
+        .map(|value| crate::baselines::search::fmt_param(*value))
+        .collect::<Vec<_>>()
+        .join(",")
 }
 
 const SEARCH_CSV_HEADER: &str = "trial,k,x,t,chi,zeta,rho,target_sampling_rate,neutral_ratio,max_weight,outlier_ref_ratio,chi_buffer,e,n_files,mean_ari,std_ari,mean_nmi,std_nmi,mean_purity,std_purity,median_ari,min_ari,max_ari,median_nmi,min_nmi,max_nmi,median_purity,min_purity,max_purity,mean_ts,std_ts,median_ts,min_ts,max_ts,median_outlier_roc_auc,median_outlier_ap,mean_n_unassigned,elapsed_s,elapsed_min,elapsed_max,kpi_ari,kpi_nmi,kpi_purity,kpi_ts,kpi_outlier_roc_auc,kpi_outlier_ap\n";
