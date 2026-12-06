@@ -159,6 +159,16 @@ enum BaselineKind {
     Clustream,
 }
 
+impl BaselineKind {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Dbstream => "dbstream",
+            Self::Denstream => "denstream",
+            Self::Clustream => "clustream",
+        }
+    }
+}
+
 #[derive(Parser, Debug, Clone)]
 #[command(
     name = "sdostream-clust-eval",
@@ -178,57 +188,70 @@ struct Args {
     file: Option<PathBuf>,
 
     /// Score DBSTREAM, DenStream, or CluStream instead of SDOstream-clust.
-    /// Prints one line of ARI, NMI, and purity. Scatter and search stay on SDO.
+    /// A trial writes the usual report. Search and experiment use the thesis space
+    /// for every baseline flag that is left unset.
     #[arg(long, value_enum)]
     baseline: Option<BaselineKind>,
-    /// DBSTREAM radius.
-    #[arg(long, default_value_t = 0.12)]
-    clustering_threshold: f64,
-    /// DBSTREAM and the shared-density graph fade by `2^(-λ Δt)`.
-    #[arg(long, default_value_t = 0.01)]
-    fading_factor: f64,
-    /// DBSTREAM cleanup period, in points.
-    #[arg(long, default_value_t = 50)]
-    cleanup_interval: u64,
-    /// DBSTREAM shared-density edge threshold.
-    #[arg(long, default_value_t = 0.3)]
-    intersection_factor: f64,
-    /// DBSTREAM minimum stored weight of a strong leader.
-    #[arg(long, default_value_t = 1.0)]
-    minimum_weight: f64,
-    /// DenStream decay λ.
-    #[arg(long, default_value_t = 0.05)]
-    decaying_factor: f64,
-    /// DenStream outlier-to-potential ratio. `beta * mu` must exceed 1.
-    #[arg(long, default_value_t = 0.5)]
-    beta: f64,
-    /// DenStream dense-neighborhood weight.
-    #[arg(long, default_value_t = 5.0)]
-    mu: f64,
-    /// DenStream neighborhood radius.
-    #[arg(long, default_value_t = 0.12)]
-    epsilon: f64,
-    /// DenStream points kept before the initial density pass.
-    #[arg(long, default_value_t = 40)]
-    n_samples_init: usize,
-    /// DenStream points per time step.
-    #[arg(long, default_value_t = 20)]
-    stream_speed: usize,
-    /// CluStream macro clusters.
-    #[arg(long, default_value_t = 4)]
-    n_macro_clusters: usize,
-    /// CluStream micro-cluster capacity.
-    #[arg(long, default_value_t = 20)]
-    max_micro_clusters: usize,
-    /// CluStream radius multiplier.
-    #[arg(long, default_value_t = 2.0)]
-    micro_cluster_r_factor: f64,
-    /// CluStream relevance horizon.
-    #[arg(long, default_value_t = 500)]
-    time_window: i64,
-    /// CluStream steps between macro refits.
-    #[arg(long, default_value_t = 50)]
-    time_gap: i64,
+    /// DBSTREAM radius. Unset searches `[0.1, 3]`.
+    #[arg(long)]
+    clustering_threshold: Option<FloatSpec>,
+    /// DBSTREAM fade `2^(-λ Δt)`. Unset searches `[0.01, 0.5]`.
+    #[arg(long)]
+    fading_factor: Option<FloatSpec>,
+    /// DBSTREAM cleanup period, in points. Unset is 10.
+    #[arg(long)]
+    cleanup_interval: Option<UsizeSpec>,
+    /// DBSTREAM shared-density edge threshold. Unset searches `[0.1, 0.9]`.
+    #[arg(long)]
+    intersection_factor: Option<FloatSpec>,
+    /// DBSTREAM minimum stored weight of a strong leader. Unset searches `[0.1, 0.9]`.
+    #[arg(long)]
+    minimum_weight: Option<FloatSpec>,
+    /// DenStream decay λ. Unset searches `[0.1, 0.9]`.
+    #[arg(long)]
+    decaying_factor: Option<FloatSpec>,
+    /// DenStream outlier-to-potential ratio. `beta * mu` must exceed 1. Unset searches `[0.1, 0.9]`.
+    #[arg(long)]
+    beta: Option<FloatSpec>,
+    /// DenStream dense-neighborhood weight. Unset is 20.
+    #[arg(long)]
+    mu: Option<FloatSpec>,
+    /// DenStream neighborhood radius. Unset searches `[0.01, 0.3]`.
+    #[arg(long)]
+    epsilon: Option<FloatSpec>,
+    /// DenStream points kept before the initial density pass. Unset is 40.
+    #[arg(long)]
+    n_samples_init: Option<UsizeSpec>,
+    /// DenStream points per time step. Unset is 10.
+    #[arg(long)]
+    stream_speed: Option<UsizeSpec>,
+    /// CluStream macro clusters. Unset follows κ, the non-noise ground-truth cluster count.
+    #[arg(long)]
+    n_macro_clusters: Option<UsizeSpec>,
+    /// CluStream micro-cluster capacity. Unset is a quantile of `[5κ, 20κ]`.
+    #[arg(long)]
+    max_micro_clusters: Option<UsizeSpec>,
+    /// CluStream radius multiplier. Unset searches `[1.5, 4]`.
+    #[arg(long)]
+    micro_cluster_r_factor: Option<FloatSpec>,
+    /// CluStream relevance horizon. Unset is a quantile of `[10, 0.1 · n]`.
+    #[arg(long)]
+    time_window: Option<UsizeSpec>,
+    /// CluStream steps between macro refits. Unset is 10.
+    #[arg(long)]
+    time_gap: Option<UsizeSpec>,
+    /// CluStream macro-cluster half-life. Unset searches `[0.1, 0.9]`.
+    #[arg(long)]
+    halflife: Option<FloatSpec>,
+    /// CluStream initial-center spread. Unset searches `[0.1, 5]`.
+    #[arg(long)]
+    sigma: Option<FloatSpec>,
+    /// CluStream initial-center mean. Unset searches `[0, 1]`.
+    #[arg(long)]
+    clu_mu: Option<FloatSpec>,
+    /// Set by an experiment arm: `sdo`, `dbstream`, `denstream`, or `clustream`.
+    #[arg(skip)]
+    algorithm: String,
 
     /// Glob relative to --data-dir, e.g. `synthetic/sequential_clean/*.arff`.
     #[arg(long)]
@@ -714,14 +737,144 @@ struct FileEval {
     warmup_n: usize,
 }
 
+struct BaselineFile {
+    eval: PointEval,
+    detail: Vec<f64>,
+    y_true: Vec<i64>,
+    y_pred: Vec<i64>,
+}
+
+enum TrialChoice<'a> {
+    Sdo(&'a HParams),
+    Baseline(&'a baselines::search::BaselineParams),
+}
+
 fn eval_file(
     args: &Args,
-    hp: &HParams,
+    choice: TrialChoice<'_>,
     path: &Path,
     seed: u64,
     holdout: Option<Holdout>,
 ) -> Result<PointEval> {
-    Ok(eval_file_with_preds(args, hp, path, seed, false, holdout)?.eval)
+    match choice {
+        TrialChoice::Sdo(hp) => Ok(eval_file_with_preds(args, hp, path, seed, false, holdout)?.eval),
+        TrialChoice::Baseline(params) => {
+            Ok(eval_baseline_file(args, params, path, seed, holdout)?.eval)
+        }
+    }
+}
+
+fn eval_baseline_file(
+    args: &Args,
+    params: &baselines::search::BaselineParams,
+    path: &Path,
+    seed: u64,
+    holdout: Option<Holdout>,
+) -> Result<BaselineFile> {
+    let mut table = load_arff(path)?;
+    let kappa = baselines::search::kappa_of(&table.labels);
+    let score_offset = if let Some(holdout) = holdout {
+        let cut = holdout_cut(table.n_rows, holdout)?;
+        let (col_min, col_max) = feature_span_prefix(&table, cut.scale_end);
+        let d = table.n_features;
+        if cut.start != 0 || cut.end != table.n_rows {
+            table.features = table.features[cut.start * d..cut.end * d].to_vec();
+            table.labels = table.labels[cut.start..cut.end].to_vec();
+            table.n_rows = cut.end - cut.start;
+        }
+        apply_unit_box(&mut table.features, d, &col_min, &col_max);
+        cut.score_offset
+    } else {
+        scale_features_unit_box(&mut table);
+        args.score_offset
+    };
+    let n_features = table.n_features;
+    let n_rows = table.n_rows;
+    let resolved = baselines::search::resolve(params, n_rows, kappa)?;
+    let detail = baselines::search::detail_values(params.algorithm, &resolved);
+    let t0 = Instant::now();
+    let y_pred = match baselines::search::Algorithm::parse(&args.algorithm)? {
+        baselines::search::Algorithm::Sdo => bail!("baseline eval was called for sdo"),
+        baselines::search::Algorithm::Dbstream => {
+            let mut model = baselines::DbStream::new(
+                resolved.clustering_threshold,
+                resolved.fading_factor,
+                resolved.cleanup_interval,
+                resolved.intersection_factor,
+                resolved.minimum_weight,
+            );
+            baselines::prequential(&mut model, &table.features, n_features)
+        }
+        baselines::search::Algorithm::Denstream => {
+            let mut model = baselines::DenStream::try_new(
+                resolved.decaying_factor,
+                resolved.beta,
+                resolved.mu,
+                resolved.epsilon,
+                resolved.n_samples_init,
+                resolved.stream_speed,
+            )
+            .map_err(anyhow::Error::msg)?;
+            baselines::prequential(&mut model, &table.features, n_features)
+        }
+        baselines::search::Algorithm::Clustream => {
+            let mut model = baselines::CluStream::new(
+                resolved.n_macro,
+                resolved.max_micro,
+                resolved.r_factor,
+                resolved.time_window,
+                resolved.time_gap,
+                seed,
+                resolved.halflife,
+                resolved.clu_mu,
+                resolved.sigma,
+            );
+            baselines::prequential(&mut model, &table.features, n_features)
+        }
+    };
+    let elapsed = t0.elapsed();
+    let n_noise_true = table.labels.iter().filter(|&&label| label == -1).count();
+    let mut sc = scores_after(&table.labels, &y_pred, score_offset);
+    let start = score_offset.min(n_rows);
+    if args.compute_ts {
+        let ts_times: Vec<f64> = (1..=n_rows - start).map(|i| i as f64).collect();
+        sc.ts = temporal_silhouette(
+            &table.features[start * n_features..],
+            n_features,
+            &ts_times,
+            &y_pred[start..],
+            UNASSIGNED_LABEL,
+            TsParams {
+                window: args.ts_window,
+                neighbors: args.ts_neighbors,
+                sigma: args.ts_sigma,
+            },
+        );
+    } else {
+        sc.ts = f64::NAN;
+    }
+    let win = if args.window > 0 {
+        window_scores(&table.labels, &y_pred, args.window)
+    } else {
+        None
+    };
+    Ok(BaselineFile {
+        eval: PointEval {
+            rel_path: rel_display(&args.data_dir, path),
+            n_rows,
+            n_features,
+            n_noise_true,
+            n_unassigned: 0,
+            scores: sc,
+            outlier_roc_auc: f64::NAN,
+            outlier_ap: f64::NAN,
+            window: win,
+            elapsed_s: elapsed.as_secs_f64(),
+        },
+        detail,
+        y_true: table.labels,
+        y_pred,
+    })
 }
 
 fn eval_file_with_preds(
@@ -1207,7 +1360,7 @@ fn eval_trial_across_files(
                 hp,
                 rel_display(&args.data_dir, path)
             );
-            match eval_file(args, hp, path, seed, holdout) {
+            match eval_file(args, TrialChoice::Sdo(hp), path, seed, holdout) {
                 Ok(ev) => {
                     eprintln!(
                         "  ARI={} NMI={} purity={} TS={} ({:.2}s)",
@@ -1221,6 +1374,7 @@ fn eval_trial_across_files(
                         trial: trial_no,
                         seed,
                         hparams: *hp,
+                        detail_values: Vec::new(),
                         eval: ev.clone(),
                     });
                     evals.push(ev);
@@ -1278,6 +1432,7 @@ fn eval_trial_across_files(
     Some(SearchTrialRow {
         trial: trial_no,
         hparams: *hp,
+        param_values: Vec::new(),
         n_files: file_order.len(),
         mean_ari,
         std_ari,
@@ -1315,7 +1470,443 @@ fn eval_trial_across_files(
 }
 
 fn run_search(args: &Args, files: &[PathBuf], report_root: &Path) -> Result<()> {
-    run_search_into(args, files, report_root, None, None).map(|_| ())
+    if args.algorithm == "sdo" {
+        run_search_into(args, files, report_root, None, None).map(|_| ())
+    } else {
+        run_baseline_search_into(args, files, report_root, None, None).map(|_| ())
+    }
+}
+
+enum ExperimentBest {
+    Sdo(HParams),
+    Baseline(baselines::search::BaselineParams),
+}
+
+struct BaselineSearch {
+    sequence: Vec<baselines::search::BaselineParams>,
+    best: baselines::search::BaselineParams,
+}
+
+fn cli_baseline(args: &Args) -> baselines::search::CliBaseline {
+    baselines::search::CliBaseline {
+        clustering_threshold: args.clustering_threshold.clone(),
+        fading_factor: args.fading_factor.clone(),
+        cleanup_interval: args.cleanup_interval.clone(),
+        intersection_factor: args.intersection_factor.clone(),
+        minimum_weight: args.minimum_weight.clone(),
+        decaying_factor: args.decaying_factor.clone(),
+        beta: args.beta.clone(),
+        mu: args.mu.clone(),
+        epsilon: args.epsilon.clone(),
+        n_samples_init: args.n_samples_init.clone(),
+        stream_speed: args.stream_speed.clone(),
+        n_macro_clusters: args.n_macro_clusters.clone(),
+        max_micro_clusters: args.max_micro_clusters.clone(),
+        micro_cluster_r_factor: args.micro_cluster_r_factor.clone(),
+        time_window: args.time_window.clone(),
+        time_gap: args.time_gap.clone(),
+        halflife: args.halflife.clone(),
+        sigma: args.sigma.clone(),
+        clu_mu: args.clu_mu.clone(),
+    }
+}
+
+fn placeholder_hparams() -> HParams {
+    HParams {
+        k: 1,
+        x: 1,
+        t: 1.0,
+        chi: 1.0,
+        zeta: 0.0,
+        rho: 0.0,
+        target_sampling_rate: 1.0,
+        neutral_ratio: 1.0,
+        max_weight: 2.0,
+        outlier_ref_ratio: 1.0,
+        chi_buffer: 1.0,
+        e: 1,
+    }
+}
+
+fn run_baseline_search_into(
+    args: &Args,
+    files: &[PathBuf],
+    report_root: &Path,
+    holdout: Option<Holdout>,
+    replay: Option<&[baselines::search::BaselineParams]>,
+) -> Result<BaselineSearch> {
+    if args.trial_out.is_some() {
+        bail!("--trial-out cannot be combined with --search");
+    }
+    let algorithm = baselines::search::Algorithm::parse(&args.algorithm)?;
+    let space = baselines::search::build_space(algorithm, &cli_baseline(args))?;
+    prepare_slot(
+        report_root,
+        &args.out_dir,
+        Slot::Search,
+        args.archive,
+        args.overwrite,
+    )?;
+    let mode = args.search.expect("search mode");
+    if replay.is_none() {
+        match mode {
+            SearchMode::Grid => {
+                if args.n_trials.is_some() {
+                    bail!("--n-trials is only valid with --search random, tpe, or de");
+                }
+            }
+            SearchMode::Random | SearchMode::Tpe | SearchMode::De => {
+                if args.n_trials.is_none() {
+                    bail!("--search {} requires --n-trials", mode.as_str());
+                }
+            }
+        }
+    }
+    let mut details = Vec::new();
+    let mut scored: Vec<(baselines::search::BaselineParams, SearchTrialRow)> = Vec::new();
+    let n_hp;
+    let evaluate = |trial_no: usize,
+                    n_trials: usize,
+                    params: &baselines::search::BaselineParams,
+                    details: &mut Vec<SearchDetailRow>|
+     -> Option<SearchTrialRow> {
+        let mut per_seed: Vec<Vec<PointEval>> = Vec::new();
+        for seed in kpi_seeds(args.seed, args.n_repeats) {
+            let mut evals = Vec::new();
+            for path in files {
+                eprintln!(
+                    "trial {trial_no}/{n_trials} seed {seed} {} {}",
+                    params.brief(),
+                    rel_display(&args.data_dir, path)
+                );
+                match eval_baseline_file(args, params, path, seed, holdout) {
+                    Ok(run) => {
+                        let ev = run.eval;
+                        let detail_values = run.detail;
+                        eprintln!(
+                            "  ARI={} NMI={} purity={} ({:.2}s)",
+                            fmt_f(ev.scores.ari),
+                            fmt_f(ev.scores.nmi),
+                            fmt_f(ev.scores.purity),
+                            ev.elapsed_s,
+                        );
+                        details.push(SearchDetailRow {
+                            trial: trial_no,
+                            seed,
+                            hparams: placeholder_hparams(),
+                            detail_values,
+                            eval: ev.clone(),
+                        });
+                        evals.push(ev);
+                    }
+                    Err(err) => {
+                        eprintln!("  skip {}: {err:#}", rel_display(&args.data_dir, path));
+                    }
+                }
+            }
+            if evals.is_empty() {
+                continue;
+            }
+            per_seed.push(evals);
+        }
+        if per_seed.is_empty() {
+            return None;
+        }
+        let (repeat_agg, repeat_param) = validation_repeat(args);
+        let (ari, nmi, purity, ts, roc, ap, elapsed_s, elapsed_min, elapsed_max) =
+            trial_spans(&per_seed, repeat_agg, repeat_param);
+        let mut file_order: Vec<String> = Vec::new();
+        for files_one_seed in &per_seed {
+            for ev in files_one_seed {
+                if !file_order.iter().any(|path| path == &ev.rel_path) {
+                    file_order.push(ev.rel_path.clone());
+                }
+            }
+        }
+        let medians = |pick: fn(&PointEval) -> f64| -> Vec<f64> {
+            file_order
+                .iter()
+                .map(|path| {
+                    let evals: Vec<&PointEval> = per_seed
+                        .iter()
+                        .flat_map(|files_one_seed| files_one_seed.iter())
+                        .filter(|ev| ev.rel_path == *path)
+                        .collect();
+                    span_from(&score_values(&evals, pick)).median
+                })
+                .collect()
+        };
+        let file_ari = medians(|ev| ev.scores.ari);
+        let file_nmi = medians(|ev| ev.scores.nmi);
+        let file_purity = medians(|ev| ev.scores.purity);
+        let file_ts = medians(|ev| ev.scores.ts);
+        let (mean_ari, std_ari) = mean_std(&file_ari);
+        let (mean_nmi, std_nmi) = mean_std(&file_nmi);
+        let (mean_purity, std_purity) = mean_std(&file_purity);
+        let (mean_ts, std_ts) = mean_std(&file_ts);
+        Some(SearchTrialRow {
+            trial: trial_no,
+            hparams: placeholder_hparams(),
+            param_values: params.columns().to_vec(),
+            n_files: file_order.len(),
+            mean_ari,
+            std_ari,
+            mean_nmi,
+            std_nmi,
+            mean_purity,
+            std_purity,
+            mean_ts,
+            std_ts,
+            median_ari: ari.median,
+            min_ari: ari.min,
+            max_ari: ari.max,
+            median_nmi: nmi.median,
+            min_nmi: nmi.min,
+            max_nmi: nmi.max,
+            median_purity: purity.median,
+            min_purity: purity.min,
+            max_purity: purity.max,
+            median_ts: ts.median,
+            min_ts: ts.min,
+            max_ts: ts.max,
+            median_outlier_roc_auc: roc.median,
+            median_outlier_ap: ap.median,
+            kpi_ari: ari.kpi,
+            kpi_nmi: nmi.kpi,
+            kpi_purity: purity.kpi,
+            kpi_ts: ts.kpi,
+            kpi_outlier_roc_auc: roc.kpi,
+            kpi_outlier_ap: ap.kpi,
+            mean_n_unassigned: 0.0,
+            elapsed_s,
+            elapsed_min,
+            elapsed_max,
+        })
+    };
+
+    if let Some(fixed) = replay {
+        n_hp = fixed.len();
+        for (i, params) in fixed.iter().enumerate() {
+            if let Some(row) = evaluate(i + 1, n_hp, params, &mut details) {
+                scored.push((params.clone(), row));
+            }
+        }
+    } else {
+        match mode {
+            SearchMode::Grid => {
+                let trials = baselines::search::expand_grid(&space)?;
+                n_hp = trials.len();
+                for (i, params) in trials.iter().enumerate() {
+                    if let Some(row) = evaluate(i + 1, n_hp, params, &mut details) {
+                        scored.push((params.clone(), row));
+                    }
+                }
+            }
+            SearchMode::Random => {
+                let n = args.n_trials.unwrap();
+                let trials = match args.sample {
+                    SampleKind::Uniform => {
+                        let mut rng = ChaCha8Rng::seed_from_u64(args.search_seed);
+                        baselines::search::sample_random(&space, n, &mut rng)?
+                    }
+                    SampleKind::Sobol => {
+                        baselines::search::sample_sobol(&space, n, args.search_seed)?
+                    }
+                };
+                n_hp = trials.len();
+                for (i, params) in trials.iter().enumerate() {
+                    if let Some(row) = evaluate(i + 1, n_hp, params, &mut details) {
+                        scored.push((params.clone(), row));
+                    }
+                }
+            }
+            SearchMode::Tpe => {
+                let n = args.n_trials.unwrap();
+                n_hp = n;
+                baselines::search::run_tpe(
+                    &space,
+                    n,
+                    args.search_seed,
+                    tpe_search::TpeOptions {
+                        startup: args.tpe_startup,
+                        gamma: args.tpe_gamma,
+                        init_sobol: args.tpe_init == TpeInit::Sobol,
+                        random_frac: args.tpe_random,
+                    },
+                    |trial_no, n_trials, params| {
+                        match evaluate(trial_no, n_trials, params, &mut details) {
+                            Some(row) => {
+                                let score = pick_metric(
+                                    args.metric,
+                                    row.kpi_ari,
+                                    row.kpi_nmi,
+                                    row.kpi_purity,
+                                    row.kpi_ts,
+                                    row.kpi_outlier_roc_auc,
+                                    row.kpi_outlier_ap,
+                                );
+                                scored.push((params.clone(), row));
+                                Ok(Some(score))
+                            }
+                            None => Ok(None),
+                        }
+                    },
+                )?;
+            }
+            SearchMode::De => {
+                let n = args.n_trials.unwrap();
+                n_hp = n;
+                baselines::search::run_de(
+                    &space,
+                    n,
+                    args.search_seed,
+                    Some(args.de_population),
+                    |trial_no, n_trials, params| {
+                        match evaluate(trial_no, n_trials, params, &mut details) {
+                            Some(row) => {
+                                let score = pick_metric(
+                                    args.metric,
+                                    row.kpi_ari,
+                                    row.kpi_nmi,
+                                    row.kpi_purity,
+                                    row.kpi_ts,
+                                    row.kpi_outlier_roc_auc,
+                                    row.kpi_outlier_ap,
+                                );
+                                scored.push((params.clone(), row));
+                                Ok(Some(score))
+                            }
+                            None => Ok(None),
+                        }
+                    },
+                )?;
+            }
+        }
+    }
+    if scored.is_empty() {
+        bail!("search produced no completed trials");
+    }
+    let sequence: Vec<_> = scored.iter().map(|(params, _)| params.clone()).collect();
+    scored.sort_by(|(_, a), (_, b)| {
+        let va = pick_metric(
+            args.metric,
+            a.kpi_ari,
+            a.kpi_nmi,
+            a.kpi_purity,
+            a.kpi_ts,
+            a.kpi_outlier_roc_auc,
+            a.kpi_outlier_ap,
+        );
+        let vb = pick_metric(
+            args.metric,
+            b.kpi_ari,
+            b.kpi_nmi,
+            b.kpi_purity,
+            b.kpi_ts,
+            b.kpi_outlier_roc_auc,
+            b.kpi_outlier_ap,
+        );
+        better_metric(va, vb)
+    });
+    let (weighted_sampling, weighted_observe) = args.ipw_flags();
+    let (repeat_agg, repeat_param) = validation_repeat(args);
+    let trial_rows: Vec<_> = scored.iter().map(|(_, row)| row).collect::<Vec<_>>();
+    // write_search_reports wants a slice of owned rows. Clone the rows.
+    let owned_rows: Vec<SearchTrialRow> = scored.iter().map(|(_, row)| clone_trial(row)).collect();
+    let _ = trial_rows;
+    write_search_reports(
+        report_root,
+        &owned_rows,
+        &details,
+        &SearchMeta {
+            algorithm: algorithm.as_str().to_string(),
+            param_columns: space.column_names(),
+            detail_columns: baselines::search::detail_columns(algorithm),
+            mode,
+            metric: args.metric,
+            n_trials: n_hp,
+            search_seed: args.search_seed,
+            sample: args.sample.as_str().to_string(),
+            tpe_startup: args.tpe_startup,
+            tpe_gamma: args.tpe_gamma,
+            tpe_init: args.tpe_init.as_str().to_string(),
+            tpe_random: args.tpe_random,
+            de_population: args.de_population.to_string(),
+            log_scale: String::new(),
+            window: args.window,
+            score_offset: args.score_offset,
+            seed: args.seed,
+            n_repeats: args.n_repeats,
+            repeat_agg: repeat_agg.as_str().to_string(),
+            repeat_agg_param: repeat_param,
+            batch_mode: args.batch_mode.clone(),
+            chunk_size: args.chunk_size,
+            weighted_sampling,
+            weighted_observe,
+            sample_repair: args.sample_repair.as_str().to_string(),
+            initial_points: args.initial_points.as_ref().map(|p| p.display().to_string()),
+            ratio_agg: args.ratio_agg.as_str().to_string(),
+            outlier_score: args.outlier_score.as_str().to_string(),
+            absolute_outlier_agg: args.absolute_outlier_agg.as_str().to_string(),
+            relative_outlier_agg: args.relative_outlier_agg.as_str().to_string(),
+            label_outliers: args.label_outliers,
+            weight_labels_by_fit: args.weight_labels_by_fit,
+            outlier_ref_prob: args.outlier_ref_prob,
+            reverse_warmup: args.reverse_warmup,
+            compute_ts: args.compute_ts,
+            ts_window: args.ts_window,
+            ts_neighbors: args.ts_neighbors,
+            ts_sigma: args.ts_sigma,
+            data_dir: args.data_dir.display().to_string(),
+            out_dir: args.out_dir.display().to_string(),
+            file: args.file.as_ref().map(|p| p.display().to_string()),
+            glob: args.glob.clone(),
+        },
+    )?;
+    let best = scored[0].0.clone();
+    eprintln!("best trial {}: {}", owned_rows[0].trial, best.brief());
+    Ok(BaselineSearch { sequence, best })
+}
+
+fn clone_trial(row: &SearchTrialRow) -> SearchTrialRow {
+    SearchTrialRow {
+        trial: row.trial,
+        hparams: row.hparams,
+        param_values: row.param_values.clone(),
+        n_files: row.n_files,
+        mean_ari: row.mean_ari,
+        std_ari: row.std_ari,
+        mean_nmi: row.mean_nmi,
+        std_nmi: row.std_nmi,
+        mean_purity: row.mean_purity,
+        std_purity: row.std_purity,
+        mean_ts: row.mean_ts,
+        std_ts: row.std_ts,
+        median_ari: row.median_ari,
+        min_ari: row.min_ari,
+        max_ari: row.max_ari,
+        median_nmi: row.median_nmi,
+        min_nmi: row.min_nmi,
+        max_nmi: row.max_nmi,
+        median_purity: row.median_purity,
+        min_purity: row.min_purity,
+        max_purity: row.max_purity,
+        median_ts: row.median_ts,
+        min_ts: row.min_ts,
+        max_ts: row.max_ts,
+        median_outlier_roc_auc: row.median_outlier_roc_auc,
+        median_outlier_ap: row.median_outlier_ap,
+        kpi_ari: row.kpi_ari,
+        kpi_nmi: row.kpi_nmi,
+        kpi_purity: row.kpi_purity,
+        kpi_ts: row.kpi_ts,
+        kpi_outlier_roc_auc: row.kpi_outlier_roc_auc,
+        kpi_outlier_ap: row.kpi_outlier_ap,
+        mean_n_unassigned: row.mean_n_unassigned,
+        elapsed_s: row.elapsed_s,
+        elapsed_min: row.elapsed_min,
+        elapsed_max: row.elapsed_max,
+    }
 }
 
 /// Search on `holdout` (or the full stream). When `replay` is set, those hyperparameters
@@ -1534,6 +2125,9 @@ fn run_search_into(
         &trial_rows,
         &details,
         &SearchMeta {
+            algorithm: args.algorithm.clone(),
+            param_columns: Vec::new(),
+            detail_columns: Vec::new(),
             mode,
             metric: args.metric,
             n_trials: n_hp,
@@ -1670,13 +2264,9 @@ fn hp_brief(h: &HParams) -> String {
 }
 
 fn apply_arm(args: &Args, arm: &experiment::ArmSpec) -> Result<Args> {
-    if arm.algorithm != "sdo" {
-        bail!(
-            "arm {}: algorithm `{}` is not implemented",
-            arm.name, arm.algorithm
-        );
-    }
+    baselines::search::Algorithm::parse(&arm.algorithm)?;
     let mut out = args.clone();
+    out.algorithm = arm.algorithm.clone();
     if let Some(v) = arm.weighted_sampling {
         out.weighted_sampling = v;
     }
@@ -1831,8 +2421,8 @@ fn run_experiment(args: &Args, files: &[PathBuf], report_root: &Path) -> Result<
         experiment::load_spec(path)?
     } else {
         vec![experiment::ArmSpec {
-            name: "sdo".into(),
-            algorithm: "sdo".into(),
+            name: args.algorithm.clone(),
+            algorithm: args.algorithm.clone(),
             weighted_sampling: None,
             weighted_observe: None,
             sample_repair: None,
@@ -1862,7 +2452,8 @@ fn run_experiment(args: &Args, files: &[PathBuf], report_root: &Path) -> Result<
     };
     let exp_dir = experiment::next_experiment_dir(report_root)?;
     fs::create_dir_all(&exp_dir)?;
-    let mut sequence: Option<Vec<HParams>> = None;
+    let mut sdo_sequence: Option<Vec<HParams>> = None;
+    let mut baseline_sequences: Vec<(String, Vec<baselines::search::BaselineParams>)> = Vec::new();
     let mut compare = Vec::new();
     for arm in &arms {
         let arm_args = apply_arm(args, arm)?;
@@ -1873,18 +2464,36 @@ fn run_experiment(args: &Args, files: &[PathBuf], report_root: &Path) -> Result<
             score_offset: arm_args.score_offset,
         };
         eprintln!("experiment arm {} validation", arm.name);
-        let ordered = run_search_into(
-            &arm_args,
-            files,
-            &dir,
-            Some(holdout),
-            sequence.as_deref(),
-        )?;
-        if sequence.is_none() {
-            sequence = Some(ordered);
-        }
+        let best_model = if arm_args.algorithm == "sdo" {
+            let ordered = run_search_into(
+                &arm_args,
+                files,
+                &dir,
+                Some(holdout),
+                sdo_sequence.as_deref(),
+            )?;
+            if sdo_sequence.is_none() {
+                sdo_sequence = Some(ordered);
+            }
+            ExperimentBest::Sdo(best_hparams(&dir)?)
+        } else {
+            let replay = baseline_sequences
+                .iter()
+                .find(|(name, _)| name == &arm_args.algorithm)
+                .map(|(_, sequence)| sequence.clone());
+            let outcome = run_baseline_search_into(
+                &arm_args,
+                files,
+                &dir,
+                Some(holdout),
+                replay.as_deref(),
+            )?;
+            if replay.is_none() {
+                baseline_sequences.push((arm_args.algorithm.clone(), outcome.sequence));
+            }
+            ExperimentBest::Baseline(outcome.best)
+        };
         let best_trial = best_trial_no(&dir)?;
-        let best_hp = best_hparams(&dir)?;
         let tested = test_args(&arm_args);
         let rel_offset = tested.test_score_offset.unwrap_or(tested.score_offset);
         let phase = Holdout::Test {
@@ -1905,7 +2514,14 @@ fn run_experiment(args: &Args, files: &[PathBuf], report_root: &Path) -> Result<
         for seed in kpi_seeds(tested.seed, tested.n_repeats) {
             let mut evals = Vec::new();
             for path in files {
-                let ev = eval_file(&tested, &best_hp, path, seed, Some(phase))?;
+                let ev = match &best_model {
+                    ExperimentBest::Sdo(hp) => {
+                        eval_file(&tested, TrialChoice::Sdo(hp), path, seed, Some(phase))?
+                    }
+                    ExperimentBest::Baseline(params) => {
+                        eval_file(&tested, TrialChoice::Baseline(params), path, seed, Some(phase))?
+                    }
+                };
                 eprintln!(
                     "  {} ARI={} ({:.2}s)",
                     rel_display(&tested.data_dir, path),
@@ -2020,67 +2636,139 @@ fn best_hparams(dir: &Path) -> Result<HParams> {
     })
 }
 
-fn run_baseline(args: &Args) -> Result<()> {
-    let files = collect_files(args)?;
-    if files.is_empty() {
-        bail!("no input files");
+fn run_baseline_einzel(
+    args: &Args,
+    files: &[PathBuf],
+    report_root: &Path,
+    trial: &TrialId,
+    write_root: &Path,
+) -> Result<()> {
+    if args.viz_only {
+        bail!("--viz-only needs the SDO scatter player");
     }
-    for path in &files {
-        if !path.exists() {
-            bail!("file not found: {}", path.display());
+    let algorithm = baselines::search::Algorithm::parse(&args.algorithm)?;
+    let space = baselines::search::build_space(algorithm, &cli_baseline(args))?;
+    let params = baselines::search::fixed_point(&space)?;
+    let seeds = kpi_seeds(args.seed, args.n_repeats);
+    let mut per_seed: Vec<Vec<PointEval>> = Vec::with_capacity(seeds.len());
+    let mut first_preds: Vec<BaselineFile> = Vec::new();
+    for (rep, seed) in seeds.iter().copied().enumerate() {
+        let mut evals = Vec::with_capacity(files.len());
+        for path in files {
+            eprintln!(
+                "repeat {}/{} seed {seed} {} {}",
+                rep + 1,
+                seeds.len(),
+                params.brief(),
+                rel_display(&args.data_dir, path)
+            );
+            let run = eval_baseline_file(args, &params, path, seed, None)?;
+            eprintln!(
+                "  ARI={} NMI={} purity={} ({:.2}s)",
+                fmt_f(run.eval.scores.ari),
+                fmt_f(run.eval.scores.nmi),
+                fmt_f(run.eval.scores.purity),
+                run.eval.elapsed_s,
+            );
+            if rep == 0 {
+                first_preds.push(run);
+            } else {
+                evals.push(run.eval);
+            }
         }
-        let scores = match args.baseline {
-            Some(BaselineKind::Dbstream) => {
-                let mut model = baselines::DbStream::new(
-                    args.clustering_threshold,
-                    args.fading_factor,
-                    args.cleanup_interval,
-                    args.intersection_factor,
-                    args.minimum_weight,
-                );
-                baselines::score_arff(&mut model, path, args.score_offset)?
-            }
-            Some(BaselineKind::Denstream) => {
-                let mut model = baselines::DenStream::try_new(
-                    args.decaying_factor,
-                    args.beta,
-                    args.mu,
-                    args.epsilon,
-                    args.n_samples_init,
-                    args.stream_speed,
-                )
-                .map_err(anyhow::Error::msg)?;
-                baselines::score_arff(&mut model, path, args.score_offset)?
-            }
-            Some(BaselineKind::Clustream) => {
-                let mut model = baselines::CluStream::new(
-                    args.n_macro_clusters,
-                    args.max_micro_clusters,
-                    args.micro_cluster_r_factor,
-                    args.time_window,
-                    args.time_gap,
-                    args.seed,
-                    0.5,
-                );
-                baselines::score_arff(&mut model, path, args.score_offset)?
-            }
-            None => bail!("--baseline is required"),
-        };
-        println!(
-            "{} ari={:.6} nmi={:.6} purity={:.6}",
-            path.display(),
-            scores.ari,
-            scores.nmi,
-            scores.purity
-        );
+        if rep == 0 {
+            evals = first_preds.iter().map(|run| run.eval.clone()).collect();
+        }
+        per_seed.push(evals);
     }
+    let mut results = Vec::with_capacity(files.len());
+    for (path, run) in files.iter().zip(first_preds) {
+        let fe = FileEval {
+            eval: run.eval,
+            y_true: run.y_true,
+            y_pred: run.y_pred,
+            scores_vec: Vec::new(),
+            viz_features: Vec::new(),
+            viz_y_true: Vec::new(),
+            viz_y_pred: Vec::new(),
+            viz_frames: None,
+            warmup_n: 0,
+        };
+        results.push(write_file_artifacts(args, fe, path, args.seed, write_root, true)?);
+    }
+    let (repeat_agg, repeat_param) = validation_repeat(args);
+    let (ari, nmi, purity, ts, _, _, elapsed_s, elapsed_min, elapsed_max) =
+        trial_spans(&per_seed, repeat_agg, repeat_param);
+    let mut summaries = Vec::with_capacity(results.len());
+    for (i, mut result) in results.into_iter().enumerate() {
+        let (eval, file_ari, file_nmi, file_purity, file_ts) = aggregate_file(&per_seed, i);
+        result.eval = eval;
+        summaries.push(SummaryFile {
+            result,
+            ari: file_ari,
+            nmi: file_nmi,
+            purity: file_purity,
+            ts: file_ts,
+        });
+    }
+    let hp = placeholder_hparams();
+    let (weighted_sampling, weighted_observe) = args.ipw_flags();
+    write_summaries(
+        write_root,
+        &summaries,
+        &TrialKpi {
+            n_repeats: args.n_repeats,
+            viz_seed: None,
+            ari,
+            nmi,
+            purity,
+            ts,
+            elapsed_s,
+            elapsed_min,
+            elapsed_max,
+        },
+        args.window,
+        args.score_offset,
+        &hp,
+        &args.batch_mode,
+        args.chunk_size,
+        weighted_sampling,
+        weighted_observe,
+        args.sample_repair.as_str(),
+        args.ratio_agg.as_str(),
+        args.outlier_score.as_str(),
+        args.absolute_outlier_agg.as_str(),
+        args.relative_outlier_agg.as_str(),
+        args.label_outliers,
+        args.weight_labels_by_fit,
+        args.outlier_ref_prob,
+        args.reverse_warmup,
+    )?;
+    fs::write(write_root.join("params.txt"), params.brief())?;
+    let become_active = trial.is_einzel() || args.activate;
+    if become_active {
+        write_active_trial(report_root, trial)?;
+    }
+    eprintln!(
+        "wrote {} ({}){}",
+        write_root.display(),
+        params.brief(),
+        if become_active {
+            format!("; active={}", trial.as_str())
+        } else {
+            String::new()
+        }
+    );
     Ok(())
 }
 
 fn main() -> Result<()> {
-    let args = Args::parse();
-    if args.baseline.is_some() {
-        return run_baseline(&args);
+    let mut args = Args::parse();
+    if args.algorithm.is_empty() {
+        args.algorithm = args
+            .baseline
+            .map(|kind| kind.as_str().to_string())
+            .unwrap_or_else(|| "sdo".to_string());
     }
     if args.n_repeats == 0 {
         bail!("--n-repeats must be > 0");
@@ -2136,6 +2824,10 @@ fn main() -> Result<()> {
     // Replace only this trial folder (never the report-root eval slot).
     prepare_trial_folder(&write_root, true)?;
     fs::create_dir_all(&write_root).with_context(|| format!("mkdir {}", write_root.display()))?;
+
+    if args.algorithm != "sdo" {
+        return run_baseline_einzel(&args, &files, &report_root, &trial, &write_root);
+    }
 
     let space = search_space(&args)?;
     if space.has_list_or_range() {
@@ -2252,7 +2944,7 @@ fn main() -> Result<()> {
                 evals.push(fe.eval.clone());
                 first_preds.push(fe);
             } else {
-                let ev = eval_file(&args, &hp, path, seed, None)?;
+                let ev = eval_file(&args, TrialChoice::Sdo(&hp), path, seed, None)?;
                 eprintln!(
                     "  ARI={} NMI={} purity={} TS={} ({:.2}s)",
                     fmt_f(ev.scores.ari),

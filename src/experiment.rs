@@ -56,9 +56,9 @@ pub fn load_spec(path: &Path) -> Result<Vec<ArmSpec>> {
         if arm.name.trim().is_empty() {
             bail!("an arm needs a name");
         }
-        if arm.algorithm != "sdo" {
+        if crate::baselines::search::Algorithm::parse(&arm.algorithm).is_err() {
             bail!(
-                "arm {}: algorithm `{}` is not implemented (only sdo)",
+                "arm {}: algorithm `{}` is not implemented (sdo, dbstream, denstream, clustream)",
                 arm.name, arm.algorithm
             );
         }

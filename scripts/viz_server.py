@@ -830,7 +830,16 @@ def parse_spec(key: str, flag: str, raw: object, *, integer: bool, core: bool, s
     if not isinstance(include, bool):
         raise ValueError(f"{key}: include muss true oder false sein")
     ranged = search_on and include
-    int_bounds = (1, 10_000) if key == "e" else (1, 100_000)
+    wide = {
+        "time_window",
+        "max_micro_clusters",
+        "n_macro_clusters",
+        "cleanup_interval",
+        "stream_speed",
+        "n_samples_init",
+        "time_gap",
+    }
+    int_bounds = (1, 10_000) if key == "e" else (1, 10**9) if key in wide else (1, 100_000)
     if ranged and raw.get("mode") == "list":
         parts = [part.strip() for part in str(raw.get("list") or "").split(",")]
         parts = [part for part in parts if part]
@@ -863,7 +872,7 @@ def parse_spec(key: str, flag: str, raw: object, *, integer: bool, core: bool, s
         raw.get("value"),
         key,
         integer=integer,
-        bounds=((1, 10_000) if key == "e" else (1, 100_000)) if integer else None,
+        bounds=int_bounds if integer else None,
     )
     check_float(key, value)
     return {"flag": flag, "arg": value, "log": False, "range": False}
@@ -914,6 +923,9 @@ def validate_params(body: dict) -> dict:
         params["metric"] = metric
     if experiment and search == "off":
         raise ValueError("ein Experiment braucht eine Suche")
+    algorithms = active_algorithms(body, experiment)
+    params["algorithm"] = algorithms[0]
+    params["algorithms"] = algorithms
     params["experiment"] = experiment
     fraction = parse_number(body.get("val_fraction", "0.5"), "val-fraction")
     if experiment and not 0.0 < float(fraction) < 1.0:
@@ -928,7 +940,7 @@ def validate_params(body: dict) -> dict:
     else:
         params["test_score_offset"] = None
     if experiment:
-        params["arms"] = parse_arms(expand_arms(body.get("arm_flags")))
+        params["arms"] = parse_arms(expand_arms(body.get("arm_flags"), algorithms))
         test_metric = body.get("test_metric") or "ari"
         if test_metric not in ("ari", "nmi", "purity", "ts", "outlier-roc-auc", "outlier-ap"):
             raise ValueError("test-metric muss ari, nmi, purity, ts, outlier-roc-auc oder outlier-ap sein")
@@ -940,21 +952,44 @@ def validate_params(body: dict) -> dict:
     if not isinstance(specs, dict):
         raise ValueError("specs fehlt")
     parsed = []
-    for key, flag, integer, core in SPEC_FIELDS:
+    if "sdo" in algorithms:
+        for key, flag, integer, core in SPEC_FIELDS:
+            parsed.append(
+                parse_spec(
+                    key,
+                    flag,
+                    specs.get(key),
+                    integer=integer,
+                    core=core,
+                    search_on=search != "off" and spec_searchable(body, key),
+                )
+            )
+    for algo, key, flag, integer, core, omit in BASELINE_SPEC_FIELDS:
+        if algo not in algorithms:
+            continue
+        raw = specs.get(key)
+        if not isinstance(raw, dict):
+            raw = {}
+        search_on = search != "off" and spec_searchable(body, key)
+        include = raw.get("include", True if core else False)
+        ranged = search_on and include is True
+        if omit and not ranged and not str(raw.get("value") or "").strip():
+            continue
         parsed.append(
             parse_spec(
                 key,
                 flag,
-                specs.get(key),
+                raw,
                 integer=integer,
                 core=core,
-                search_on=search != "off" and spec_searchable(body, key),
+                search_on=search_on,
             )
         )
     if search != "off" and not any(item["range"] for item in parsed):
         raise ValueError("mindestens ein Parameter braucht einen Bereich")
     params["specs"] = parsed
-    params["log_scale"] = [item["flag"] for item in parsed if item["log"]]
+    sdo_flags = {flag for _key, flag, _integer, _core in SPEC_FIELDS}
+    params["log_scale"] = [item["flag"] for item in parsed if item["log"] and item["flag"] in sdo_flags]
     for name, bounds in INT_FIELDS.items():
         if name in ("n_trials", "search_seed", "n_repeats", "tpe_startup", "de_population"):
             continue
@@ -1046,6 +1081,30 @@ def validate_params(body: dict) -> dict:
     return params
 
 
+ALGORITHMS = ("sdo", "dbstream", "denstream", "clustream")
+
+BASELINE_SPEC_FIELDS = (
+    ("dbstream", "clustering_threshold", "clustering-threshold", False, True, False),
+    ("dbstream", "fading_factor", "fading-factor", False, True, False),
+    ("dbstream", "intersection_factor", "intersection-factor", False, True, False),
+    ("dbstream", "minimum_weight", "minimum-weight", False, True, False),
+    ("dbstream", "cleanup_interval", "cleanup-interval", True, False, False),
+    ("denstream", "decaying_factor", "decaying-factor", False, True, False),
+    ("denstream", "beta", "beta", False, True, False),
+    ("denstream", "epsilon", "epsilon", False, True, False),
+    ("denstream", "mu", "mu", False, False, False),
+    ("denstream", "stream_speed", "stream-speed", True, False, False),
+    ("denstream", "n_samples_init", "n-samples-init", True, False, False),
+    ("clustream", "micro_cluster_r_factor", "micro-cluster-r-factor", False, True, False),
+    ("clustream", "halflife", "halflife", False, True, False),
+    ("clustream", "sigma", "sigma", False, True, False),
+    ("clustream", "clu_mu", "clu-mu", False, True, False),
+    ("clustream", "time_gap", "time-gap", True, False, False),
+    ("clustream", "time_window", "time-window", True, False, True),
+    ("clustream", "max_micro_clusters", "max-micro-clusters", True, False, True),
+    ("clustream", "n_macro_clusters", "n-macro-clusters", True, False, True),
+)
+
 ARM_FIELDS = [
     ("weighted_sampling", "sampling", [("true", "an"), ("false", "aus")], True),
     ("weighted_observe", "observe", [("true", "an"), ("false", "aus")], True),
@@ -1065,7 +1124,20 @@ REPEAT_AGG_DEFAULTS = {
 }
 
 
-def expand_arms(flags) -> list[dict]:
+def active_algorithms(body: dict, experiment: bool) -> list[str]:
+    if experiment:
+        raw = body.get("algorithms")
+        if not isinstance(raw, list):
+            return ["sdo"]
+        picked = [token for token in raw if token in ALGORITHMS]
+        return picked or ["sdo"]
+    token = body.get("algorithm") or "sdo"
+    if token not in ALGORITHMS:
+        raise ValueError("algorithm muss sdo, dbstream, denstream oder clustream sein")
+    return [token]
+
+
+def _sdo_arms(flags) -> list[dict]:
     if not isinstance(flags, dict):
         flags = {}
     factors = []
@@ -1103,6 +1175,21 @@ def expand_arms(flags) -> list[dict]:
     return combos
 
 
+def expand_arms(flags, algorithms: list[str] | None = None) -> list[dict]:
+    chosen = [token for token in (algorithms or ["sdo"]) if token in ALGORITHMS] or ["sdo"]
+    baselines = [token for token in chosen if token != "sdo"]
+    arms = _sdo_arms(flags) if "sdo" in chosen else []
+    if baselines:
+        for arm in arms:
+            if arm.get("name") != "sdo":
+                arm["name"] = f"sdo_{arm['name']}"
+        for token in baselines:
+            arms.append({"name": token, "algorithm": token})
+    if not arms:
+        arms = [{"name": "sdo", "algorithm": "sdo"}]
+    return arms
+
+
 def _repeat_param(raw, agg, name):
     if raw in (None, ""):
         return None
@@ -1136,7 +1223,10 @@ def parse_arms(raw) -> list[dict]:
         name = str(item.get("name") or "").strip()
         if not name:
             raise ValueError("ein Arm braucht einen Namen")
-        arm = {"name": name, "algorithm": "sdo"}
+        algorithm = item.get("algorithm") or "sdo"
+        if algorithm not in ALGORITHMS:
+            raise ValueError("algorithm muss sdo, dbstream, denstream oder clustream sein")
+        arm = {"name": name, "algorithm": algorithm}
         for key, (levels, is_bool) in allowed.items():
             if key not in item or item[key] is None:
                 continue
@@ -1170,9 +1260,13 @@ def flag_args(params: dict) -> list[str]:
             ["--test-compute-ts", "true" if params.get("test_compute_ts", True) else "false"]
         )
         arms = params.get("arms") or []
-        custom = len(arms) > 1 or any(len(arm) > 2 for arm in arms)
+        custom = len(arms) > 1 or any(
+            arm.get("algorithm", "sdo") != "sdo" or len(arm) > 2 for arm in arms
+        )
         if custom:
             args.extend(["--experiment-spec", "out/.experiment-spec.json"])
+    elif params.get("algorithm") and params["algorithm"] != "sdo":
+        args.extend(["--baseline", params["algorithm"]])
     if params["search"] != "off":
         args.extend(
             [
