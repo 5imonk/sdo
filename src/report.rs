@@ -668,7 +668,7 @@ pub fn write_search_reports(
     meta: &SearchMeta,
 ) -> Result<()> {
     let mut csv = String::from(
-        "trial,k,x,t,chi,zeta,rho,target_sampling_rate,neutral_ratio,max_weight,outlier_ref_ratio,chi_buffer,e,n_files,mean_ari,std_ari,mean_nmi,std_nmi,mean_purity,std_purity,median_ari,min_ari,max_ari,median_nmi,min_nmi,max_nmi,median_purity,min_purity,max_purity,mean_ts,std_ts,median_ts,min_ts,max_ts,mean_n_unassigned,elapsed_s,elapsed_min,elapsed_max,kpi_ari,kpi_nmi,kpi_purity,kpi_ts,kpi_outlier_roc_auc,kpi_outlier_ap\n",
+        "trial,k,x,t,chi,zeta,rho,target_sampling_rate,neutral_ratio,max_weight,outlier_ref_ratio,chi_buffer,e,n_files,mean_ari,std_ari,mean_nmi,std_nmi,mean_purity,std_purity,median_ari,min_ari,max_ari,median_nmi,min_nmi,max_nmi,median_purity,min_purity,max_purity,mean_ts,std_ts,median_ts,min_ts,max_ts,median_outlier_roc_auc,median_outlier_ap,mean_n_unassigned,elapsed_s,elapsed_min,elapsed_max,kpi_ari,kpi_nmi,kpi_purity,kpi_ts,kpi_outlier_roc_auc,kpi_outlier_ap\n",
     );
     let mut md = String::from("# SDOstream-clust hyperparameter search\n\n");
     md.push_str(&format!(
@@ -747,7 +747,7 @@ small { color: #666; }
 
     for t in trials {
         csv.push_str(&format!(
-            "{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{}\n",
+            "{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{}\n",
             t.trial,
             hparam_csv(&t.hparams),
             t.hparams.e,
@@ -772,6 +772,8 @@ small { color: #666; }
             fmt_score(t.median_ts),
             fmt_score(t.min_ts),
             fmt_score(t.max_ts),
+            fmt_score(t.median_outlier_roc_auc),
+            fmt_score(t.median_outlier_ap),
             fmt_score(t.mean_n_unassigned),
             format!("{:.4}", t.elapsed_s),
             format!("{:.4}", t.elapsed_min),
@@ -941,7 +943,7 @@ small { color: #666; }
     Ok(())
 }
 
-const SEARCH_CSV_HEADER: &str = "trial,k,x,t,chi,zeta,rho,target_sampling_rate,neutral_ratio,max_weight,outlier_ref_ratio,chi_buffer,e,n_files,mean_ari,std_ari,mean_nmi,std_nmi,mean_purity,std_purity,median_ari,min_ari,max_ari,median_nmi,min_nmi,max_nmi,median_purity,min_purity,max_purity,mean_ts,std_ts,median_ts,min_ts,max_ts,mean_n_unassigned,elapsed_s,elapsed_min,elapsed_max,kpi_ari,kpi_nmi,kpi_purity,kpi_ts,kpi_outlier_roc_auc,kpi_outlier_ap\n";
+const SEARCH_CSV_HEADER: &str = "trial,k,x,t,chi,zeta,rho,target_sampling_rate,neutral_ratio,max_weight,outlier_ref_ratio,chi_buffer,e,n_files,mean_ari,std_ari,mean_nmi,std_nmi,mean_purity,std_purity,median_ari,min_ari,max_ari,median_nmi,min_nmi,max_nmi,median_purity,min_purity,max_purity,mean_ts,std_ts,median_ts,min_ts,max_ts,median_outlier_roc_auc,median_outlier_ap,mean_n_unassigned,elapsed_s,elapsed_min,elapsed_max,kpi_ari,kpi_nmi,kpi_purity,kpi_ts,kpi_outlier_roc_auc,kpi_outlier_ap\n";
 const SEARCH_DETAIL_HEADER: &str = "trial,seed,k,x,t,chi,zeta,rho,target_sampling_rate,neutral_ratio,max_weight,outlier_ref_ratio,chi_buffer,e,file,n_rows,n_features,n_eval,n_noise_true,n_unassigned,n_true_clusters,n_pred_clusters,ari,nmi,purity,ts,outlier_roc_auc,outlier_ap,window_ari,window_nmi,window_purity,elapsed_s\n";
 
 /// KPI einzel run (`eN`) joins `search.csv` / `search_detail.csv` so the box plot can use the same rows.
@@ -1025,7 +1027,7 @@ pub fn record_einzel_search(
     let elapsed_min = seed_elapsed.iter().copied().fold(f64::INFINITY, f64::min);
     let elapsed_max = seed_elapsed.iter().copied().fold(f64::NEG_INFINITY, f64::max);
     let summary = format!(
-        "{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{}\n",
+        "{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{}\n",
         trial,
         hparam_csv(hp),
         hp.e,
@@ -1050,6 +1052,8 @@ pub fn record_einzel_search(
         fmt_score(median_of(&seed_ts)),
         fmt_score(seed_ts.iter().copied().fold(f64::INFINITY, f64::min)),
         fmt_score(seed_ts.iter().copied().fold(f64::NEG_INFINITY, f64::max)),
+        fmt_score(median_of(&seed_roc)),
+        fmt_score(median_of(&seed_ap)),
         fmt_score(mean_n_unassigned),
         format!("{elapsed_s:.4}"),
         format!("{elapsed_min:.4}"),

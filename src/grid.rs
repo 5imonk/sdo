@@ -183,6 +183,7 @@ impl UsizeSpec {
     }
 
     /// Inclusive upper bound for `x` given sampled `k` (list entries filtered to `<= k`).
+    #[cfg(test)]
     pub fn capped_for_k(&self, k: usize) -> Option<UsizeSpec> {
         match self {
             Self::Fixed(v) => {

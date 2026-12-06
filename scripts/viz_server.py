@@ -830,8 +830,19 @@ def parse_spec(key: str, flag: str, raw: object, *, integer: bool, core: bool, s
     if not isinstance(include, bool):
         raise ValueError(f"{key}: include muss true oder false sein")
     ranged = search_on and include
+    int_bounds = (1, 10_000) if key == "e" else (1, 100_000)
+    if ranged and raw.get("mode") == "list":
+        parts = [part.strip() for part in str(raw.get("list") or "").split(",")]
+        parts = [part for part in parts if part]
+        if len(parts) < 2:
+            raise ValueError(f"{key}: Liste braucht mindestens zwei Werte")
+        values = []
+        for part in parts:
+            value = parse_number(part, key, integer=integer, bounds=int_bounds if integer else None)
+            check_float(key, value)
+            values.append(value)
+        return {"flag": flag, "arg": ",".join(values), "log": False, "range": True}
     if ranged:
-        int_bounds = (1, 10_000) if key == "e" else (1, 100_000)
         lo = parse_number(raw.get("lo"), f"{key} von", integer=integer, bounds=int_bounds if integer else None)
         hi = parse_number(raw.get("hi"), f"{key} bis", integer=integer, bounds=int_bounds if integer else None)
         if float(lo) > float(hi):

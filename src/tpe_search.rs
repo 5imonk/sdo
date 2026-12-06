@@ -277,6 +277,7 @@ pub fn sample_sobol(space: &SearchSpace, n: usize, search_seed: u64) -> Result<V
 /// Run `n_trials` completed TPE evaluations with [`TpeOptions::default`].
 /// `evaluate` returns `Ok(Some(score))` to complete a trial, `Ok(None)` to fail it,
 /// or `Err` to abort.
+#[cfg(test)]
 pub fn run_tpe_search<F>(
     space: &SearchSpace,
     n_trials: usize,
