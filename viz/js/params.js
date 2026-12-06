@@ -15,8 +15,6 @@ export const DEFAULTS = {
   n_repeats: "1",
   repeat_agg: "penalized-median",
   repeat_agg_param: "",
-  test_repeat_agg: "penalized-median",
-  test_repeat_agg_param: "",
   window: "1000",
   score_offset: "0",
   chunk_size: "16",
@@ -60,7 +58,6 @@ export const DEFAULTS = {
   val_fraction: "0.5",
   test_continue: false,
   test_score_offset: "",
-  test_metric: "ari",
   test_compute_ts: true,
   arm_flags: {},
   algorithm: "sdo",
@@ -262,7 +259,7 @@ export const HELP = {
   window: "Letzte so viele bewertete Punkte für die zusätzlichen ARI, NMI und Purity und für den Schwanz im Scatter. 0 schaltet das Fenster aus.",
   "score-offset": "So viele Punkte am Anfang zählen nicht in ARI, NMI, Purity und TS. Das Modell sieht sie.",
   "compute-ts": "Berechnet den Temporal Silhouette nach jedem Lauf. Aus spart oft viel Zeit; TS bleibt dann leer. Mit Metrik ts muss das an sein.",
-  "test-compute-ts": "Temporal Silhouette im Testschritt. Leer bzw. aus wie bei Validation. Mit test-metric ts muss das an sein.",
+  "test-compute-ts": "Temporal Silhouette im Testschritt. Aus lässt die TS-Spalte leer.",
   "ts-window": "Fenster des gleitenden zeitlichen Schwerpunkts für den Temporal Silhouette. Default 100.",
   "ts-neighbors": "Zeitlich nächste Punkte anderer Cluster für den Temporal Silhouette. Default 1000. Größere Werte werden schnell teuer.",
   "ts-sigma": "Gewicht der Ankunftsstrafe im Temporal Silhouette. Default 1.",
@@ -306,11 +303,8 @@ export const HELP = {
   "n-macro-clusters": "CluStream-Makrocluster. Leer folgt κ, der Zahl der Ground-Truth-Cluster ohne Rauschen.",
   "val-fraction": "Anteil der vorderen Zeilen für die Hyperparameter-Suche. Der Rest ist der Test.",
   "test-continue": "Das Testmodell lernt erst die Validation und läuft dann weiter. Sonst startet der Test frisch, nur mit den gefundenen Hyperparametern.",
-  "test-metric": "Kennzahl des Testschritts. Die Suche sortiert weiter nach der Validierungs-KPI.",
   "repeat-agg": "Wie die Wiederholungen zur KPI werden.",
   "repeat-agg-param": "Stärke des gewählten Operators. Leer lässt seinen Default.",
-  "test-repeat-agg": "Wie die Test-Wiederholungen zur KPI werden.",
-  "test-repeat-agg-param": "Stärke des Test-Operators. Leer lässt seinen Default.",
   "test-score-offset": "Punkte am Anfang des Teststücks, die nicht in die Test-KPI eingehen. Leer übernimmt den Validierungs-Offset.",
   sample: "uniform zieht unabhängig, sobol legt die Punkte gleichmäßiger in den Suchraum.",
   "tpe-startup": "Abgeschlossene Trials, bevor TPE modellbasiert vorschlägt.",
@@ -387,9 +381,7 @@ function armValue(field, token) {
 
 function stampRepeat(params, arm) {
   const param = String(params.repeat_agg_param || "").trim();
-  const testParam = String(params.test_repeat_agg_param || "").trim();
   if (param) arm.repeat_agg_param = Number(param);
-  if (testParam) arm.test_repeat_agg_param = Number(testParam);
   return arm;
 }
 
@@ -489,11 +481,6 @@ export function flagArgs(params) {
     if (params.test_continue) args.push("--test-continue");
     if (String(params.test_score_offset || "").trim()) {
       args.push("--test-score-offset", String(params.test_score_offset).trim());
-    }
-    if (params.test_metric) args.push("--test-metric", params.test_metric);
-    args.push("--test-repeat-agg", params.test_repeat_agg || "penalized-median");
-    if (String(params.test_repeat_agg_param || "").trim()) {
-      args.push("--test-repeat-agg-param", String(params.test_repeat_agg_param).trim());
     }
     args.push("--test-compute-ts", params.test_compute_ts !== false ? "true" : "false");
     const arms = expandArms(params);

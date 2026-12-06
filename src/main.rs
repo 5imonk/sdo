@@ -458,16 +458,6 @@ struct Args {
     /// Score offset of the test step, relative to the first test row.
     #[arg(long)]
     test_score_offset: Option<usize>,
-    /// KPI reported for the test step. The search still ranks by `--metric`.
-    #[arg(long)]
-    test_metric: Option<RankMetric>,
-    /// Repeat aggregator of the test step. Omitted values reuse `--repeat-agg`.
-    #[arg(long, value_enum)]
-    test_repeat_agg: Option<RepeatAggArg>,
-    /// Scalar of `--test-repeat-agg`. Omitted values use that operator's default,
-    /// or `--repeat-agg-param` when the test operator itself is omitted.
-    #[arg(long)]
-    test_repeat_agg_param: Option<f64>,
     /// Last-N window of the test step. Omitted values reuse the validation flags.
     #[arg(long)]
     test_window: Option<usize>,
@@ -1230,13 +1220,6 @@ fn resolved_repeat(agg: RepeatAggArg, param: Option<f64>) -> (RepeatAgg, f64) {
 
 fn validation_repeat(args: &Args) -> (RepeatAgg, f64) {
     resolved_repeat(args.repeat_agg, args.repeat_agg_param)
-}
-
-fn test_repeat(args: &Args) -> (RepeatAgg, f64) {
-    match args.test_repeat_agg {
-        Some(agg) => resolved_repeat(agg, args.test_repeat_agg_param),
-        None => validation_repeat(args),
-    }
 }
 
 fn check_repeat(flag: &str, agg: RepeatAgg, param: f64) -> Result<()> {
@@ -2303,12 +2286,6 @@ fn apply_arm(args: &Args, arm: &experiment::ArmSpec) -> Result<Args> {
     if let Some(v) = arm.repeat_agg_param {
         out.repeat_agg_param = Some(v);
     }
-    if let Some(v) = &arm.test_repeat_agg {
-        out.test_repeat_agg = Some(parse_repeat(v)?);
-    }
-    if let Some(v) = arm.test_repeat_agg_param {
-        out.test_repeat_agg_param = Some(v);
-    }
     if let Some(v) = arm.label_outliers {
         out.label_outliers = v;
     }
@@ -2437,8 +2414,6 @@ fn run_experiment(args: &Args, files: &[PathBuf], report_root: &Path) -> Result<
             weight_labels_by_fit: None,
             repeat_agg: None,
             repeat_agg_param: None,
-            test_repeat_agg: None,
-            test_repeat_agg_param: None,
             test_continue: None,
             test_score_offset: None,
             test_window: None,
@@ -2737,15 +2712,8 @@ fn main() -> Result<()> {
     if args.metric == RankMetric::Ts && !args.compute_ts {
         bail!("--metric ts requires --compute-ts true");
     }
-    let test_metric = args.test_metric.unwrap_or(args.metric);
-    let test_compute_ts = args.test_compute_ts.unwrap_or(args.compute_ts);
-    if test_metric == RankMetric::Ts && !test_compute_ts {
-        bail!("--test-metric ts requires Temporal Silhouette on the test step (--test-compute-ts true or --compute-ts true)");
-    }
     let (repeat_agg, repeat_param) = validation_repeat(&args);
     check_repeat("repeat-agg-param", repeat_agg, repeat_param)?;
-    let (test_agg, test_param) = test_repeat(&args);
-    check_repeat("test-repeat-agg-param", test_agg, test_param)?;
     if !args.outlier_ref_prob.is_finite()
         || args.outlier_ref_prob <= 0.0
         || args.outlier_ref_prob >= 1.0

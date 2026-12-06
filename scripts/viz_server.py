@@ -956,13 +956,8 @@ def validate_params(body: dict) -> dict:
         params["test_score_offset"] = None
     if experiment:
         params["arms"] = parse_arms(expand_arms(body.get("arm_flags"), algorithms))
-        test_metric = body.get("test_metric") or "ari"
-        if test_metric not in ("ari", "nmi", "purity", "ts", "outlier-roc-auc", "outlier-ap"):
-            raise ValueError("test-metric muss ari, nmi, purity, ts, outlier-roc-auc oder outlier-ap sein")
-        params["test_metric"] = test_metric
     else:
         params["arms"] = []
-        params["test_metric"] = None
     specs = body.get("specs")
     if not isinstance(specs, dict):
         raise ValueError("specs fehlt")
@@ -1024,14 +1019,6 @@ def validate_params(body: dict) -> dict:
         raise ValueError("repeat-agg ist ungültig")
     params["repeat_agg"] = repeat
     params["repeat_agg_param"] = _repeat_param(body.get("repeat_agg_param"), repeat, "repeat-agg-param")
-    test_repeat = body.get("test_repeat_agg") or "penalized-median"
-    if test_repeat not in REPEAT_AGG_DEFAULTS:
-        raise ValueError("test-repeat-agg ist ungültig")
-    params["test_repeat_agg"] = test_repeat
-    test_base = test_repeat or repeat
-    params["test_repeat_agg_param"] = _repeat_param(
-        body.get("test_repeat_agg_param"), test_base, "test-repeat-agg-param"
-    )
     if params.get("arms"):
         _stamp_repeat(params)
     for name, default in (
@@ -1078,12 +1065,6 @@ def validate_params(body: dict) -> dict:
     params["ts_sigma"] = ts_sigma
     if params.get("metric") == "ts" and not params["compute_ts"]:
         raise ValueError("metric ts braucht compute-ts")
-    if (
-        params.get("experiment")
-        and params.get("test_metric") == "ts"
-        and not params["test_compute_ts"]
-    ):
-        raise ValueError("test-metric ts braucht test-compute-ts")
     if params["overwrite"] and params["archive"]:
         raise ValueError("overwrite und archive gehen nicht zusammen")
     if params["viz"] and params["no_viz"]:
@@ -1221,8 +1202,6 @@ def _stamp_repeat(params):
     for arm in params["arms"]:
         if params.get("repeat_agg_param") is not None:
             arm["repeat_agg_param"] = params["repeat_agg_param"]
-        if params.get("test_repeat_agg_param") is not None:
-            arm["test_repeat_agg_param"] = params["test_repeat_agg_param"]
 
 
 def parse_arms(raw) -> list[dict]:
@@ -1266,11 +1245,6 @@ def flag_args(params: dict) -> list[str]:
             args.append("--test-continue")
         if params.get("test_score_offset") not in (None, ""):
             args.extend(["--test-score-offset", str(params["test_score_offset"])])
-        if params.get("test_metric"):
-            args.extend(["--test-metric", params["test_metric"]])
-        args.extend(["--test-repeat-agg", params.get("test_repeat_agg") or "penalized-median"])
-        if params.get("test_repeat_agg_param") is not None:
-            args.extend(["--test-repeat-agg-param", str(params["test_repeat_agg_param"])])
         args.extend(
             ["--test-compute-ts", "true" if params.get("test_compute_ts", True) else "false"]
         )

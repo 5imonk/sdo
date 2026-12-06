@@ -711,12 +711,6 @@ export async function mount(root) {
     refreshPreview();
     persist(true);
   });
-  const testMetric = radioValue("test-metric", metricOptions, state.params.test_metric || "ari", (value) => {
-    state.params.test_metric = value;
-    syncTsPanel();
-    refreshPreview();
-    persist(true);
-  });
   const valComputeTs = radioValue(
     "val-compute-ts",
     [
@@ -778,28 +772,6 @@ export async function mount(root) {
     refreshPreview();
     persist(true);
   });
-  const testRepeatAgg = radioValue(
-    "test-repeat-agg",
-    REPEAT_AGGS,
-    state.params.test_repeat_agg || "penalized-median",
-    (value) => {
-      state.params.test_repeat_agg = value;
-      testRepeatParam.placeholder = REPEAT_AGG_DEFAULTS[value] || "";
-      refreshPreview();
-      persist(true);
-    }
-  );
-  const testRepeatParam = el("input", {
-    type: "text",
-    id: "f-test-repeat-param",
-    value: state.params.test_repeat_agg_param || "",
-    placeholder: REPEAT_AGG_DEFAULTS[state.params.test_repeat_agg || "penalized-median"] || "0",
-  });
-  testRepeatParam.addEventListener("input", () => {
-    state.params.test_repeat_agg_param = testRepeatParam.value.trim();
-    refreshPreview();
-    persist(true);
-  });
   const testContinue = radioValue(
     "test-continue",
     [
@@ -814,15 +786,11 @@ export async function mount(root) {
     }
   );
   const repeatHelp = () => REPEAT_AGG_HELP[state.params.repeat_agg || "penalized-median"] || "";
-  const testRepeatHelp = () => REPEAT_AGG_HELP[state.params.test_repeat_agg || "penalized-median"] || "";
   const valOffsetWrap = el("div", { className: "control" }, [paramLabel("score-offset", "score-offset", { for: "f-val-offset" }), valOffset]);
   const valMetricWrap = el("div", { className: "control" }, [paramLabel("metric", "metric"), valMetric.wrap]);
   const repeatAggWrap = el("div", { className: "control" }, [liveLabel("repeat-agg", repeatHelp), repeatAgg.wrap]);
   const repeatParamWrap = el("div", { className: "control" }, [liveLabel("repeat-agg-param", repeatHelp, { for: "f-repeat-param" }), repeatParam]);
   const testOffsetWrap = el("div", { className: "control" }, [paramLabel("test-score-offset", "test-score-offset", { for: "f-test-offset" }), testOffset]);
-  const testMetricWrap = el("div", { className: "control" }, [paramLabel("test-metric", "test-metric"), testMetric.wrap]);
-  const testRepeatAggWrap = el("div", { className: "control" }, [liveLabel("test-repeat-agg", testRepeatHelp), testRepeatAgg.wrap]);
-  const testRepeatParamWrap = el("div", { className: "control" }, [liveLabel("test-repeat-agg-param", testRepeatHelp, { for: "f-test-repeat-param" }), testRepeatParam]);
   const valFields = el("div", { className: "stack" });
   const testFields = el("div", { className: "stack" });
   const experimentPanel = el("details", { className: "panel stack", open: "" }, [
@@ -1108,13 +1076,7 @@ export async function mount(root) {
         repeatAggWrap,
         repeatParamWrap
       );
-      testFields.replaceChildren(
-        testOffsetWrap,
-        testMetricWrap,
-        testComputeTsWrap,
-        testRepeatAggWrap,
-        testRepeatParamWrap
-      );
+      testFields.replaceChildren(testOffsetWrap, testComputeTsWrap);
     } else {
       trialControls.n_repeats.after(
         trialControls.score_offset,
@@ -1135,20 +1097,13 @@ export async function mount(root) {
 
   function syncTsPanel() {
     const metricIsTs = state.params.metric === "ts";
-    const testIsTs = state.params.test_metric === "ts";
     if (metricIsTs && state.params.compute_ts === false) ensureComputeTs(true);
-    if (testIsTs && state.params.test_compute_ts === false) {
-      state.params.test_compute_ts = true;
-      testComputeTs.value = "on";
-    }
     const computeOn = state.params.compute_ts !== false;
     const testComputeOn = state.params.test_compute_ts !== false;
     metric.setOptionDisabled("ts", !computeOn);
     valMetric.setOptionDisabled("ts", !computeOn);
-    testMetric.setOptionDisabled("ts", !testComputeOn);
     computeTs.setOptionDisabled("off", metricIsTs);
     valComputeTs.setOptionDisabled("off", metricIsTs);
-    testComputeTs.setOptionDisabled("off", testIsTs);
     const needed = computeOn || (state.params.experiment && testComputeOn);
     tsPanel.classList.toggle("is-disabled", !needed);
     for (const key of ["ts_window", "ts_neighbors", "ts_sigma"]) {
@@ -1201,7 +1156,6 @@ export async function mount(root) {
     syncAlgorithms();
     if (kind === "experiment" && !prevExperiment) {
       state.params.metric = "ts";
-      state.params.test_metric = state.params.test_metric || "ari";
       ensureComputeTs(true);
       if (!String(state.params.test_score_offset || "").trim()) {
         state.params.test_score_offset = state.params.score_offset;
@@ -1209,7 +1163,6 @@ export async function mount(root) {
       }
       metric.value = "ts";
       valMetric.value = "ts";
-      testMetric.value = state.params.test_metric;
       syncTsPanel();
     }
     syncForks();
@@ -1326,16 +1279,12 @@ export async function mount(root) {
     testOffset.value = next.test_score_offset || next.score_offset || "0";
     testContinue.value = next.test_continue ? "on" : "off";
     valMetric.value = next.metric || "ts";
-    testMetric.value = next.test_metric || "ari";
     computeTs.value = next.compute_ts !== false ? "on" : "off";
     valComputeTs.value = next.compute_ts !== false ? "on" : "off";
     testComputeTs.value = next.test_compute_ts !== false ? "on" : "off";
     repeatAgg.value = next.repeat_agg || "penalized-median";
     repeatParam.value = next.repeat_agg_param || "";
     repeatParam.placeholder = REPEAT_AGG_DEFAULTS[repeatAgg.value] || "0";
-    testRepeatAgg.value = next.test_repeat_agg || "penalized-median";
-    testRepeatParam.value = next.test_repeat_agg_param || "";
-    testRepeatParam.placeholder = REPEAT_AGG_DEFAULTS[testRepeatAgg.value] || "0";
     metric.value = next.metric || "ari";
     syncForks();
     syncAlgorithms();
@@ -1753,7 +1702,6 @@ const TEXT_KEYS = [
   "val_fraction",
   "test_score_offset",
   "repeat_agg_param",
-  "test_repeat_agg_param",
   "ts_window",
   "ts_neighbors",
   "ts_sigma",
@@ -1877,7 +1825,6 @@ function sanitizeParams(raw) {
     base.ratio_agg = raw.ratio_agg;
   }
   if (REPEAT_AGGS.some(([token]) => token === raw.repeat_agg)) base.repeat_agg = raw.repeat_agg;
-  if (REPEAT_AGGS.some(([token]) => token === raw.test_repeat_agg)) base.test_repeat_agg = raw.test_repeat_agg;
   for (const key of ["absolute_outlier_agg", "relative_outlier_agg"]) {
     if (["geometric-mean", "mean", "median", "min", "max"].includes(raw[key])) base[key] = raw[key];
   }
@@ -1910,16 +1857,6 @@ function sanitizeParams(raw) {
       flags[field.key] = { on: true, values };
     }
     base.arm_flags = flags;
-  }
-  if (
-    raw.test_metric === "ari" ||
-    raw.test_metric === "nmi" ||
-    raw.test_metric === "purity" ||
-    raw.test_metric === "ts" ||
-    raw.test_metric === "outlier-roc-auc" ||
-    raw.test_metric === "outlier-ap"
-  ) {
-    base.test_metric = raw.test_metric;
   }
   if (raw.specs && typeof raw.specs === "object") {
     for (const field of [...CORE, ...ADVANCED, ...BASELINE_FIELDS]) {

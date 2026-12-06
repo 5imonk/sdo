@@ -24,8 +24,6 @@ pub struct ArmSpec {
     pub weight_labels_by_fit: Option<bool>,
     pub repeat_agg: Option<String>,
     pub repeat_agg_param: Option<f64>,
-    pub test_repeat_agg: Option<String>,
-    pub test_repeat_agg_param: Option<f64>,
     pub test_continue: Option<bool>,
     pub test_score_offset: Option<usize>,
     pub test_window: Option<usize>,
