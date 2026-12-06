@@ -1,5 +1,6 @@
 import { barChart, boxChart, destroyChart, el } from "../charts.js";
-import { paramLine } from "../params.js";
+import { CLUSTREAM_FIELDS, DBSTREAM_FIELDS, DENSTREAM_FIELDS, paramLine } from "../params.js";
+import { reportFilterBar } from "../report-path.js";
 import { rememberViz } from "./viz.js";
 import { loadCsv } from "../csv.js";
 import { mountLogDock, unmountLogDock } from "../logdock.js";
@@ -83,22 +84,20 @@ export async function mount(root) {
     return;
   }
 
-  const controls = el("div", { className: "controls" });
-  const select = el("select");
-  for (const report of reports) {
-    const label = report.archived ? `${report.id} (Archiv)` : report.id;
-    select.appendChild(el("option", { value: report.id, text: label }));
+  const picker = reportFilterBar(el, reports, { reportLabel: "Bericht" });
+  const select = picker.reportSelect;
+  const fileNote = el("div", { className: "file-note" });
+  picker.bar.querySelector(".report-select").appendChild(fileNote);
+  const linkHost = el("div", { className: "kpi-links" });
+  root.appendChild(el("div", { className: "controls" }, [picker.bar]));
+
+  function fillReports(preferred) {
+    return picker.fill(reports, preferred ?? select.value);
   }
-  const linkHost = el("div", { className: "report-links" });
-  controls.append(
-    el("div", { className: "control report-select" }, [el("label", { text: "Bericht" }), select]),
-    linkHost
-  );
-  root.appendChild(controls);
 
   const stats = el("div", { className: "stats" });
   const statNodes = {};
-  function statGroup(title, items) {
+  function statGroup(title, items, share) {
     const values = el("div", { className: "group-stats" });
     for (const [key, label] of items) {
       const value = el("div", { className: "value", text: "–" });
@@ -109,8 +108,17 @@ export async function mount(root) {
       el("div", { className: "group-label", text: title }),
       values,
     ]);
-    group.style.setProperty("--kpis", String(items.length));
+    group.style.setProperty("--share", String(share));
     return group;
+  }
+  const laufStats = el("div", { className: "group-stats" });
+  for (const [key, label] of [
+    ["elapsed", "Zeit"],
+    ["trial", "Trial"],
+  ]) {
+    const value = el("div", { className: "value", text: "–" });
+    statNodes[key] = value;
+    laufStats.appendChild(el("div", { className: "stat" }, [el("div", { className: "label", text: label }), value]));
   }
   stats.append(
     statGroup("Cluster / Label", [
@@ -118,15 +126,15 @@ export async function mount(root) {
       ["nmi", "NMI"],
       ["purity", "Purity"],
       ["ts", "TS"],
-    ]),
-    statGroup("Lauf", [
-      ["elapsed", "Zeit"],
-      ["trial", "Trial"],
+    ], 5),
+    el("div", { className: "stat-group", style: "--share: 4" }, [
+      el("div", { className: "group-label", text: "Lauf" }),
+      el("div", { className: "lauf-body" }, [laufStats, linkHost]),
     ]),
     statGroup("Outlier", [
       ["roc", "ROC AUC"],
       ["ap", "AP"],
-    ])
+    ], 3)
   );
   root.appendChild(stats);
 
@@ -180,6 +188,14 @@ export async function mount(root) {
   root.appendChild(searchWrap);
   const searchTable = el("div", { className: "table-wrap" });
   root.appendChild(searchTable);
+  const appendCount = el("input", { type: "text", value: "200" });
+  const appendBtn = el("button", { type: "button", text: "Trials anhängen" });
+  const appendWrap = el("div", { className: "controls" }, [
+    el("div", { className: "control" }, [el("label", { text: "weitere Trials" }), appendCount]),
+    appendBtn,
+  ]);
+  appendWrap.hidden = true;
+  root.appendChild(appendWrap);
 
   root.appendChild(el("h3", { text: "Kommando" }));
   const preview = el("pre", { className: "terminal", text: "Noch kein Lauf aus dieser Ansicht." });
@@ -305,9 +321,18 @@ export async function mount(root) {
   }
 
   async function show(id) {
-    const report = reports.find((r) => r.id === id) || reports[0];
+    const report = reports.find((r) => r.id === id);
+    if (!report) {
+      stats.hidden = true;
+      chartRow.hidden = true;
+      searchWrap.hidden = true;
+      searchTable.hidden = true;
+      appendWrap.hidden = true;
+      preview.textContent = "Kein Bericht für diese Filter.";
+      return;
+    }
     indexTrials(report);
-    fillReportLinks(linkHost, report, null);
+    fillReportLinks(linkHost, fileNote, report, null);
     loadReportLog(report.id);
 
     const hasActive = Boolean(report.summary);
@@ -317,6 +342,7 @@ export async function mount(root) {
     chartRow.hidden = !hasActive;
     searchWrap.hidden = !hasSearch;
     searchTable.hidden = !hasSearch;
+    appendWrap.hidden = !(hasSearch && report.replay?.mode === "random" && !report.archived);
     destroyChart(chart);
     destroyChart(outlierChart);
     destroyChart(searchChart);
@@ -339,7 +365,7 @@ export async function mount(root) {
       activePlot = scorePlot(labels, samples, emptyStats);
       paintActive();
       const fileCount = rows.length;
-      fillReportLinks(linkHost, report, fileCount);
+      fillReportLinks(linkHost, fileNote, report, fileCount);
       const kpi = await loadTrialKpi(report.summary);
       const vizOnly = kpi && Number(kpi.n_repeats) === 0;
       const outlierNow = outlierHeadline(rows);
@@ -438,7 +464,7 @@ export async function mount(root) {
           activePlot = scorePlot(files.map((file) => stem(file)), samples, stats);
           chartRow.hidden = false;
           paintActive();
-          fillReportLinks(linkHost, report, files.length);
+          fillReportLinks(linkHost, fileNote, report, files.length);
         } else if (activePlot) {
           const byStem = new Map([...fileBuckets.entries()].map(([file, bucket]) => [stem(file), bucket]));
           const stats = {};
@@ -521,7 +547,7 @@ export async function mount(root) {
           const ap = metricValue(active, "outlier_ap");
           const folderKpi = active.summary ? await loadTrialKpi(active.summary) : null;
           if (!report.summary && active.n_files != null && active.n_files !== "") {
-            fillReportLinks(linkHost, report, Number(active.n_files));
+            fillReportLinks(linkHost, fileNote, report, Number(active.n_files));
           }
           setKpis({
             ari: ari.value,
@@ -595,7 +621,8 @@ export async function mount(root) {
           say(body.error || "Löschen fehlgeschlagen.", "warn");
           return;
         }
-        reports = await reloadReports(select, reports, select.value);
+        reports = await reloadReports(reports);
+        fillReports(select.value);
         await say(`Trial ${row.trial} gelöscht.`);
         await show(select.value);
       } finally {
@@ -671,20 +698,37 @@ export async function mount(root) {
     return tr;
   }
 
+  function hpColumns(row) {
+    const present = (key) => row && row[key] != null && row[key] !== "";
+    const sdo = [
+      ["k", "k", null],
+      ["x", "x", null],
+      ["t", "t", 1],
+      ["chi", "chi", 3],
+      ["zeta", "zeta", 3],
+      ["rho", "rho", 3],
+      ["target_sampling_rate", "rate", 3],
+    ];
+    if (present("k")) return sdo;
+    for (const fields of [DBSTREAM_FIELDS, DENSTREAM_FIELDS, CLUSTREAM_FIELDS]) {
+      if (fields.some((field) => present(field.key))) {
+        return fields
+          .filter((field) => present(field.key))
+          .map((field) => [field.key, field.label, field.integer ? 0 : 3]);
+      }
+    }
+    return sdo;
+  }
+
   function runTable(rows, report, { kind }) {
     const table = el("table", { className: "data" });
     const head = el("tr");
+    const hp = hpColumns(rows[0]);
     const cols = [
       ["", "star"],
       ["", "toggle"],
       ["trial", "num"],
-      ["k", "num"],
-      ["x", "num"],
-      ["t", "num"],
-      ["chi", "num"],
-      ["zeta", "num"],
-      ["rho", "num"],
-      ["rate", "num"],
+      ...hp.map(([, label]) => [label, "num"]),
       ["ARI", "num"],
       ["NMI", "num"],
       ["purity", "num"],
@@ -718,13 +762,12 @@ export async function mount(root) {
         el("td", { className: "star" }, [starCell(report, row)]),
         el("td", { className: "toggle" }, [toggle]),
         el("td", { className: "num", text: String(row.trial) }),
-        el("td", { className: "num", text: String(row.k ?? "") }),
-        el("td", { className: "num", text: String(row.x ?? "") }),
-        el("td", { className: "num", text: fmtParam(row.t, 1) }),
-        el("td", { className: "num", text: fmtParam(row.chi, 3) }),
-        el("td", { className: "num", text: fmtParam(row.zeta, 3) }),
-        el("td", { className: "num", text: fmtParam(row.rho, 3) }),
-        el("td", { className: "num", text: fmtParam(row.target_sampling_rate, 3) }),
+        ...hp.map(([key, , digits]) =>
+          el("td", {
+            className: "num",
+            text: digits == null ? String(row[key] ?? "") : fmtParam(row[key], digits),
+          })
+        ),
         el("td", { className: "num" }, [scoreNode(ari.value, ari.min, ari.max)]),
         el("td", { className: "num" }, [scoreNode(nmi.value, nmi.min, nmi.max)]),
         el("td", { className: "num" }, [scoreNode(purity.value, purity.min, purity.max)]),
@@ -880,7 +923,8 @@ export async function mount(root) {
         say(errBody.error || "Aktiv setzen fehlgeschlagen.", "warn");
         return;
       }
-      reports = await reloadReports(select, reports, select.value);
+      reports = await reloadReports(reports);
+        fillReports(select.value);
       await say(`Trial ${row.trial} ist jetzt der aktive Lauf.`);
       await show(select.value);
     } finally {
@@ -899,7 +943,8 @@ export async function mount(root) {
     vizBusy = true;
     say(`Trial ${row.trial} läuft …`);
     try {
-      reports = await reloadReports(select, reports, select.value);
+      reports = await reloadReports(reports);
+        fillReports(select.value);
       const fresh = reports.find((item) => item.id === report.id) || report;
       const body = replayBody(fresh, row, targetId, {
         trial_out: String(row.trial),
@@ -927,7 +972,8 @@ export async function mount(root) {
         await show(select.value);
         return;
       }
-      reports = await reloadReports(select, reports, select.value);
+      reports = await reloadReports(reports);
+        fillReports(select.value);
       await say(
         activate
           ? `Trial ${row.trial} ist jetzt der aktive Lauf.`
@@ -948,9 +994,61 @@ export async function mount(root) {
     }
   }
 
+  appendBtn.addEventListener("click", () => {
+    const report = reports.find((item) => item.id === select.value);
+    if (!report || vizBusy) return;
+    const extra = Number(appendCount.value.trim());
+    if (!Number.isInteger(extra) || extra < 1) {
+      say("weitere Trials muss eine ganze Zahl ≥ 1 sein.", "warn");
+      return;
+    }
+    appendRandom(report, extra).catch((err) => say(String(err), "warn"));
+  });
+
+  async function appendRandom(report, extra) {
+    vizBusy = true;
+    say(`Hänge ${extra} Trials an ${report.id} …`);
+    try {
+      const resRun = await fetch("/api/search/append", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ report_id: report.id, n_trials: extra }),
+      });
+      const payload = await resRun.json().catch(() => ({}));
+      if (!resRun.ok) {
+        say(payload.error || `Start fehlgeschlagen (HTTP ${resRun.status}).`, "warn");
+        applyRunStatus(payload);
+        return;
+      }
+      applyRunStatus(payload);
+      startPolling();
+      const done = await waitForRun(payload.run_seq);
+      stopPolling();
+      const finalRes = await fetch("/api/run");
+      if (finalRes.ok) applyRunStatus(await finalRes.json());
+      if (!done.ok) {
+        say(done.message, "warn");
+        await show(select.value);
+        return;
+      }
+      reports = await reloadReports(reports);
+        fillReports(select.value);
+      await say(`${extra} Trials angehängt.`);
+      await show(select.value);
+    } finally {
+      vizBusy = false;
+    }
+  }
+
   select.addEventListener("change", () => {
     persistResultsReport(select.value);
     show(select.value).catch((err) => {
+      preview.textContent = String(err);
+    });
+  });
+  picker.onFilter(() => {
+    const id = fillReports();
+    show(id).catch((err) => {
       preview.textContent = String(err);
     });
   });
@@ -959,8 +1057,8 @@ export async function mount(root) {
     (remembered && reports.find((report) => report.id === remembered)) ||
     reports.find((report) => !report.archived) ||
     reports[0];
-  select.value = preferred.id;
-  await show(select.value);
+  const shown = fillReports(preferred?.id || "");
+  await show(shown);
 
   fetch("/api/run")
     .then((r) => (r.ok ? r.json() : null))
@@ -971,22 +1069,19 @@ export async function mount(root) {
     .catch(() => {});
 }
 
-function fillReportLinks(host, report, fileCount) {
+function fillReportLinks(host, note, report, fileCount) {
   const links = [
-    fileLink(report.index, "index.html", "kein aktiver index.html"),
+    fileLink(report.index, "index.html", "kein index.html"),
     fileLink(report.search_html, "search.html", "kein search.html"),
   ];
   const scatters = report.scatters || [];
-  if (!scatters.length) links.push(el("span", { className: "missing", text: "kein Scatter" }));
+  if (!scatters.length) links.push(el("span", { className: "missing", text: "kein scatter.html" }));
   for (const path of scatters) {
-    links.push(el("a", { href: `/${path}`, text: path.split("/").pop() || path, target: "_blank" }));
-  }
-  if (report.archived) links.unshift(el("span", { className: "missing", text: "Archiv" }));
-  const n = Number(fileCount);
-  if (Number.isFinite(n)) {
-    links.unshift(el("span", { className: "missing", text: n === 1 ? "1 Datei" : `${n} Dateien` }));
+    links.push(el("a", { href: `/${path}`, text: "scatter.html", target: "_blank" }));
   }
   host.replaceChildren(...links);
+  const n = Number(fileCount);
+  note.textContent = Number.isFinite(n) ? (n === 1 ? "1 Datei" : `${n} Dateien`) : "";
 }
 
 function fileLink(path, ready, missing) {
@@ -1106,18 +1201,10 @@ async function persistResultsReport(reportId) {
   }
 }
 
-async function reloadReports(select, previous, preferId) {
+async function reloadReports(previous) {
   const res = await fetch("/api/reports");
   if (!res.ok) return previous;
-  const next = (await res.json()).reports;
-  const keep = next.some((item) => item.id === preferId) ? preferId : select.value;
-  select.replaceChildren();
-  for (const report of next) {
-    const label = report.archived ? `${report.id} (Archiv)` : report.id;
-    select.appendChild(el("option", { value: report.id, text: label }));
-  }
-  if (keep) select.value = keep;
-  return next;
+  return (await res.json()).reports;
 }
 
 function stem(file) {

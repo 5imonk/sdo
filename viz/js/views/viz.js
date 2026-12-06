@@ -1,5 +1,6 @@
 import { el } from "../charts.js";
 import { paramLine } from "../params.js";
+import { reportFilterBar } from "../report-path.js";
 
 const PICK_KEY = "sdo-viz-pick";
 
@@ -42,32 +43,26 @@ export async function mount(root) {
     return;
   }
 
-  const controls = el("div", { className: "controls" });
-  const reportSelect = el("select");
-  const trialSelect = el("select");
-  for (const item of playable) {
-    const label = item.report.archived ? `${item.report.id} (Archiv)` : item.report.id;
-    reportSelect.appendChild(el("option", { value: item.report.id, text: label }));
-  }
-  controls.append(
-    el("div", { className: "control report-select" }, [el("label", { text: "Bericht" }), reportSelect]),
-    el("div", { className: "control" }, [el("label", { text: "Trial" }), trialSelect])
-  );
-  root.appendChild(controls);
+  const picker = reportFilterBar(el, playable.map((item) => item.report), { reportLabel: "Bericht" });
+  const reportSelect = picker.reportSelect;
+  const trialSelect = el("select", { className: "kpi-select" });
+  root.appendChild(el("div", { className: "controls" }, [picker.bar]));
 
   const stats = el("div", { className: "stats" });
   const statNodes = {};
-  function statGroup(title, items) {
+  function statGroup(title, items, share) {
     const values = el("div", { className: "group-stats" });
     for (const [key, label] of items) {
       const value = el("div", { className: "value", text: "–" });
       statNodes[key] = value;
       values.appendChild(el("div", { className: "stat" }, [el("div", { className: "label", text: label }), value]));
     }
-    return el("div", { className: "stat-group" }, [
+    const group = el("div", { className: "stat-group" }, [
       el("div", { className: "group-label", text: title }),
       values,
     ]);
+    group.style.setProperty("--share", String(share));
+    return group;
   }
   stats.append(
     statGroup("Cluster / Label", [
@@ -75,11 +70,17 @@ export async function mount(root) {
       ["nmi", "NMI"],
       ["purity", "Purity"],
       ["ts", "TS"],
+    ], 5),
+    el("div", { className: "stat-group", style: "--share: 4" }, [
+      el("div", { className: "group-label", text: "Lauf" }),
+      el("div", { className: "group-stats" }, [
+        el("div", { className: "stat" }, [el("div", { className: "label", text: "Trial" }), trialSelect]),
+      ]),
     ]),
     statGroup("Outlier", [
       ["roc", "ROC AUC"],
       ["ap", "AP"],
-    ])
+    ], 3)
   );
   root.appendChild(stats);
 
@@ -87,20 +88,37 @@ export async function mount(root) {
   const params = el("div", { className: "viz-params" });
   root.append(frame, params);
 
+  function visiblePlayable() {
+    const ids = new Set([...reportSelect.options].map((opt) => opt.value).filter(Boolean));
+    return playable.filter((item) => ids.has(item.report.id));
+  }
+
+  function fillReports(preferred) {
+    picker.fill(
+      playable.map((item) => item.report),
+      preferred ?? reportSelect.value
+    );
+  }
+
   function currentItem() {
-    return playable.find((row) => row.report.id === reportSelect.value) || playable[0];
+    return visiblePlayable().find((row) => row.report.id === reportSelect.value) || visiblePlayable()[0];
   }
 
   function fillTrials(reportId) {
     trialSelect.replaceChildren();
-    const item = playable.find((row) => row.report.id === reportId) || playable[0];
-    for (const trial of item.trials) {
+    const item = visiblePlayable().find((row) => row.report.id === reportId) || visiblePlayable()[0];
+    for (const trial of item?.trials || []) {
       trialSelect.appendChild(el("option", { value: String(trial.trial), text: `Trial ${trial.trial}` }));
     }
   }
 
   function show() {
     const item = currentItem();
+    if (!item) {
+      frame.src = "about:blank";
+      params.textContent = "";
+      return;
+    }
     const trial = item.trials.find((row) => String(row.trial) === trialSelect.value) || item.trials[0];
     if (trial) trialSelect.value = String(trial.trial);
     statNodes.ari.textContent = fmt(trial?.mean_ari);
@@ -119,6 +137,11 @@ export async function mount(root) {
     fillTrials(reportSelect.value);
     show();
   });
+  picker.onFilter(() => {
+    fillReports();
+    fillTrials(reportSelect.value);
+    show();
+  });
   trialSelect.addEventListener("change", show);
 
   let pick = null;
@@ -127,9 +150,10 @@ export async function mount(root) {
   } catch {
     pick = null;
   }
-  const picked = playable.find((item) => item.report.id === pick?.reportId) || playable[0];
-  reportSelect.value = picked.report.id;
-  fillTrials(picked.report.id);
+  fillReports();
+  const picked = visiblePlayable().find((item) => item.report.id === pick?.reportId) || visiblePlayable()[0];
+  if (picked) reportSelect.value = picked.report.id;
+  fillTrials(picked?.report.id);
   if (pick?.trial && [...trialSelect.options].some((opt) => opt.value === String(pick.trial))) {
     trialSelect.value = String(pick.trial);
   }

@@ -10,12 +10,14 @@ import {
 } from "../charts.js";
 import { loadCsv } from "../csv.js";
 import {
+  BASELINE_FIELDS,
   REPEAT_AGG_DEFAULTS,
   REPEAT_AGG_HELP,
   REPEAT_AGGS,
 } from "../params.js";
+import { reportFilterBar } from "../report-path.js";
 import {
-  HP_KEYS,
+  hpColumns,
   METRIC_KEYS,
   RATE_THRESHOLDS,
   defaultAggParam,
@@ -44,6 +46,7 @@ const HP_LABEL = {
   outlier_ref_ratio: "ref_r",
   chi_buffer: "buffer",
   e: "e",
+  ...Object.fromEntries(BASELINE_FIELDS.map((field) => [field.key, field.label])),
 };
 
 const LOG_HINT = new Set(["t", "chi", "zeta", "rho", "target_sampling_rate", "chi_buffer"]);
@@ -129,13 +132,17 @@ export async function mount(root) {
     (id) => id !== ui.primary && reports.some((r) => r.id === id)
   );
 
-  const controls = el("div", { className: "controls searchspace-controls" });
-  const reportSelect = el("select");
-  for (const report of reports) {
-    const label = report.archived ? `${report.id} (Archiv)` : report.id;
-    reportSelect.appendChild(el("option", { value: report.id, text: label }));
+  const picker = reportFilterBar(el, reports, {
+    reportLabel: "Suche",
+    stored: ui,
+  });
+  const reportSelect = picker.reportSelect;
+
+  function fillReports() {
+    Object.assign(ui, picker.values());
+    ui.primary = picker.fill(reports, ui.primary);
   }
-  reportSelect.value = ui.primary;
+  fillReports();
 
   const metricSelect = el("select");
   for (const [key, label] of METRIC_KEYS) {
@@ -154,10 +161,10 @@ export async function mount(root) {
     value: ui.aggParam || "",
     placeholder: REPEAT_AGG_DEFAULTS[ui.agg] || "0",
   });
-  const aggHint = el("div", {
-    className: "field-hint",
-    text: REPEAT_AGG_HELP[ui.agg] || "",
-  });
+  const aggControl = el("div", { className: "control", title: REPEAT_AGG_HELP[ui.agg] || "" }, [
+    el("label", { text: "Repeat-Agg" }),
+    aggSelect,
+  ]);
 
   const maxRateInput = el("input", {
     type: "text",
@@ -169,26 +176,29 @@ export async function mount(root) {
     value: ui.topFrac,
     placeholder: "0.8",
   });
+  let maxRateControl;
 
-  controls.append(
-    el("div", { className: "control report-select" }, [
-      el("label", { text: "Suche" }),
-      reportSelect,
-    ]),
-    el("div", { className: "control" }, [el("label", { text: "Kennzahl" }), metricSelect]),
-    el("div", { className: "control" }, [el("label", { text: "Repeat-Agg" }), aggSelect]),
-    el("div", { className: "control" }, [el("label", { text: "Agg-Param" }), aggParamInput]),
-    el("div", { className: "control" }, [
-      el("label", { text: "Max rate", title: MAX_RATE_HELP }),
-      maxRateInput,
-    ]),
-    el("div", { className: "control" }, [
-      el("label", { text: "Top-Frac", title: TOP_FRAC_HELP }),
-      topFracInput,
-    ]),
-    aggHint
+  root.append(
+    el("div", { className: "controls" }, [picker.bar]),
+    el("div", { className: "controls" }, [
+      el("div", { className: "filter-cluster" }, [
+        el("div", { className: "filter-caption", text: "Auswertung" }),
+        el("div", { className: "filter-group" }, [
+          el("div", { className: "control" }, [el("label", { text: "Kennzahl" }), metricSelect]),
+          aggControl,
+          el("div", { className: "control" }, [el("label", { text: "Agg-Param" }), aggParamInput]),
+          (maxRateControl = el("div", { className: "control" }, [
+            el("label", { text: "Max rate", title: MAX_RATE_HELP }),
+            maxRateInput,
+          ])),
+          el("div", { className: "control" }, [
+            el("label", { text: "Top-Frac", title: TOP_FRAC_HELP }),
+            topFracInput,
+          ]),
+        ]),
+      ]),
+    ])
   );
-  root.appendChild(controls);
 
   const status = el("div", { className: "meta searchspace-status" });
   root.appendChild(status);
@@ -197,6 +207,10 @@ export async function mount(root) {
   root.appendChild(body);
 
   const cache = new Map();
+  let currentKeys = [];
+  function primaryKeys() {
+    return currentKeys;
+  }
 
   async function loadReportData(report) {
     if (cache.has(report.id)) return cache.get(report.id);
@@ -210,7 +224,13 @@ export async function mount(root) {
     } catch {
       hasDetail = false;
     }
-    const packed = { report, searchRows: search.rows, detailRows, hasDetail };
+    const packed = {
+      report,
+      searchRows: search.rows,
+      headers: search.headers,
+      detailRows,
+      hasDetail,
+    };
     cache.set(report.id, packed);
     return packed;
   }
@@ -239,7 +259,8 @@ export async function mount(root) {
       scoreByTrial = scoresFromSearch(data.searchRows, metric);
       notes.push(`${data.report.id}: kein search_detail → Fallback auf search.csv`);
     }
-    const trials = filterTrials(joinTrials(data.searchRows, scoreByTrial), {
+    const keys = hpColumns(data.headers);
+    const trials = filterTrials(joinTrials(data.searchRows, scoreByTrial, keys), {
       maxRate: Number.isFinite(maxRate) ? maxRate : Infinity,
     });
     return {
@@ -248,6 +269,7 @@ export async function mount(root) {
       color: colorAt(colorIndex),
       hasDetail: data.hasDetail,
       trials,
+      keys,
       notes,
     };
   }
@@ -279,15 +301,24 @@ export async function mount(root) {
     const metricLabel = METRIC_KEYS.find(([k]) => k === metric)?.[1] || metric;
 
     aggParamInput.placeholder = REPEAT_AGG_DEFAULTS[agg] || "0";
-    aggHint.textContent = REPEAT_AGG_HELP[agg] || "";
+    const aggHelp = REPEAT_AGG_HELP[agg] || "";
+    aggControl.title = aggHelp;
+    aggSelect.title = aggHelp;
 
-    const primary = await seriesFor(primaryReport, 0, metric, agg, aggParam, maxRate);
+    const hasRate = hpColumns(
+      (await loadReportData(primaryReport)).headers
+    ).includes("target_sampling_rate");
+    if (maxRateControl) maxRateControl.hidden = !hasRate;
+    const rateLimit = hasRate && Number.isFinite(maxRate) ? maxRate : Infinity;
+    const primary = await seriesFor(primaryReport, 0, metric, agg, aggParam, rateLimit);
     status.textContent = [
       `${primary.label} · ${primary.trials.length} Trials nach Filter`,
       `Agg ${agg}${aggParamInput.value.trim() === "" ? "" : ` (${aggParam})`}`,
-      Number.isFinite(maxRate) ? `rate ≤ ${maxRate}` : "ohne rate-Filter",
+      hasRate ? (Number.isFinite(maxRate) ? `rate ≤ ${maxRate}` : "ohne rate-Filter") : null,
       ...primary.notes,
-    ].join(" · ");
+    ]
+      .filter(Boolean)
+      .join(" · ");
 
     if (!primary.trials.length) {
       body.appendChild(
@@ -310,21 +341,27 @@ export async function mount(root) {
       );
     }
 
-    const varied = varyingKeys(primary.trials);
-    if (!Array.isArray(ui.hpImportance)) ui.hpImportance = varied.slice();
-    if (!Array.isArray(ui.hpCorr)) ui.hpCorr = varied.slice();
-    if (!Array.isArray(ui.hpPar)) ui.hpPar = varied.slice();
-    if (!HP_KEYS.includes(ui.scatterHp)) ui.scatterHp = varied[0] || "chi";
+    const paramKeys = primary.keys;
+    currentKeys = paramKeys;
+    const varied = varyingKeys(primary.trials, paramKeys);
+    ui.hpImportance = keptKeys(ui.hpImportance, paramKeys, varied);
+    ui.hpCorr = keptKeys(ui.hpCorr, paramKeys, varied);
+    ui.hpPar = keptKeys(ui.hpPar, paramKeys, varied);
+    if (!paramKeys.includes(ui.scatterHp)) ui.scatterHp = varied[0] || paramKeys[0] || "";
 
     renderHistogram(body, [primary], metricLabel);
     renderScatter(body, primary, metricLabel);
-    await renderImportance(body, primary, metric, agg, aggParam, maxRate, frac);
+    await renderImportance(body, primary, metric, agg, aggParam, rateLimit, frac);
     renderHeatmaps(body, primary, frac);
     renderParCoords(body, primary);
-    renderRateTables(body, [primary], metricLabel);
+    if (hasRate) renderRateTables(body, [primary], metricLabel);
   }
 
   reportSelect.addEventListener("change", () => refresh());
+  picker.onFilter(() => {
+    fillReports();
+    refresh();
+  });
   for (const node of [metricSelect, aggSelect]) {
     node.addEventListener("change", () => refresh());
   }
@@ -341,13 +378,13 @@ export async function mount(root) {
     const current = new Set(ui[listName]);
     if (on) current.add(key);
     else current.delete(key);
-    ui[listName] = HP_KEYS.filter((k) => current.has(k));
+    ui[listName] = (primaryKeys()).filter((k) => current.has(k));
     refresh();
   }
 
   function hpPicker(listName) {
     const box = el("div", { className: "hp-picker" });
-    for (const key of HP_KEYS) {
+    for (const key of primaryKeys()) {
       const cb = el("input", { type: "checkbox", value: key });
       cb.checked = ui[listName].includes(key);
       cb.addEventListener("change", () => toggleKey(listName, key, cb.checked));
@@ -363,7 +400,7 @@ export async function mount(root) {
 
   function renderScatter(host, series, metricLabel) {
     const scatterHpSelect = el("select");
-    for (const key of HP_KEYS) {
+    for (const key of primaryKeys()) {
       scatterHpSelect.appendChild(el("option", { value: key, text: HP_LABEL[key] || key }));
     }
     scatterHpSelect.value = ui.scatterHp;
@@ -545,8 +582,14 @@ export async function mount(root) {
   }
 }
 
-function varyingKeys(trials) {
-  return HP_KEYS.filter((key) => {
+function keptKeys(saved, keys, fallback) {
+  if (!Array.isArray(saved)) return fallback.slice();
+  const kept = saved.filter((key) => keys.includes(key));
+  return kept.length ? kept : fallback.slice();
+}
+
+function varyingKeys(trials, keys) {
+  return keys.filter((key) => {
     const xs = trials.map((t) => t.hparams[key]).filter(Number.isFinite);
     if (xs.length < 2) return false;
     return Math.max(...xs) - Math.min(...xs) > 1e-12;

@@ -948,6 +948,16 @@ export async function mount(root) {
     dbPanel.hidden = !active.has("dbstream");
     denPanel.hidden = !active.has("denstream");
     cluPanel.hidden = !active.has("clustream");
+    const deterministic =
+      active.size > 0 && [...active].every((token) => token === "dbstream" || token === "denstream");
+    const repeats = inputs.n_repeats;
+    if (repeats) {
+      repeats.disabled = deterministic;
+      if (deterministic && state.params.n_repeats !== "1") {
+        repeats.value = "1";
+        state.params.n_repeats = "1";
+      }
+    }
     for (const [token, box] of Object.entries(algoBoxes)) {
       box.checked = (state.params.algorithms || ["sdo"]).includes(token);
     }

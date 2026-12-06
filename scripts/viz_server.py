@@ -473,17 +473,44 @@ def apply_replay_trial(body: dict) -> dict:
     return out
 
 
+def _argv_flags(folder: Path) -> dict[str, str]:
+    path = folder / "search_argv.txt"
+    if not path.is_file():
+        return {}
+    lines = [line.strip() for line in path.read_text(encoding="utf-8", errors="replace").splitlines() if line.strip()]
+    flags: dict[str, str] = {}
+    index = 0
+    while index < len(lines):
+        token = lines[index]
+        if token.startswith("--") and index + 1 < len(lines) and not lines[index + 1].startswith("--"):
+            flags[token[2:]] = lines[index + 1]
+            index += 2
+        else:
+            index += 1
+    return flags
+
+
 def search_replay(folder: Path) -> dict | None:
     page = folder / "search.md"
     if not page.is_file():
         return None
     text = page.read_text(encoding="utf-8", errors="replace")[:4000]
+    head = text.lstrip().splitlines()[0].lower() if text.strip() else ""
+    algorithm = "sdo"
+    for name in ("dbstream", "denstream", "clustream"):
+        if name in head:
+            algorithm = name
+            break
+    sdo = algorithm == "sdo"
+    argv = _argv_flags(folder)
 
-    def num(name: str, default: str) -> str:
+    def num(name: str, default: str | None) -> str | None:
         raw = _backtick(text, name)
-        return raw if raw is not None and raw.isdigit() else default
+        if raw is not None and raw.isdigit():
+            return raw
+        return default
 
-    def flag(name: str, default: bool) -> bool:
+    def flag(name: str, default: bool | None) -> bool | None:
         raw = _backtick(text, name)
         if raw == "true":
             return True
@@ -491,28 +518,41 @@ def search_replay(folder: Path) -> dict | None:
             return False
         return default
 
-    ratio = _backtick(text, "ratio_agg") or "geometric-mean"
-    batch = _backtick(text, "batch-mode") or "parallel"
+    def text_or(name: str, argv_name: str, default: str | None) -> str | None:
+        raw = _backtick(text, name)
+        if raw is not None:
+            return raw
+        if argv_name in argv:
+            return argv[argv_name]
+        return default
+
+    ratio = text_or("ratio_agg", "ratio-agg", "geometric-mean" if sdo else None)
+    batch = text_or("batch-mode", "batch-mode", "parallel" if sdo else None)
+    if batch not in ("parallel", "incremental"):
+        batch = "parallel" if sdo else None
     return {
-        "seed": num("seed", "0"),
-        "n_repeats": num("n-repeats", "1"),
-        "repeat_agg": _backtick(text, "repeat_agg") or "penalized-median",
+        "algorithm": algorithm,
+        "seed": num("seed", argv.get("seed") or ("0" if sdo else None)),
+        "n_repeats": num("n-repeats", argv.get("n-repeats") or ("1" if sdo else None)),
+        "repeat_agg": text_or("repeat_agg", "repeat-agg", "penalized-median" if sdo else None),
         "repeat_agg_param": _backtick(text, "repeat_agg_param") or "",
-        "window": num("window", "1000"),
-        "score_offset": num("score-offset", "0"),
-        "chunk_size": num("chunk-size", "16"),
-        "batch_mode": batch if batch in ("parallel", "incremental") else "parallel",
-        "weighted_sampling": flag("weighted_sampling", True),
-        "weighted_observe": flag("weighted_observe", False),
-        "sample_repair": _backtick(text, "sample_repair") or "full",
+        "window": num("window", argv.get("window") or ("1000" if sdo else None)),
+        "score_offset": num("score-offset", argv.get("score-offset") or ("0" if sdo else None)),
+        "chunk_size": num("chunk-size", "16" if sdo else None),
+        "batch_mode": batch,
+        "weighted_sampling": flag("weighted_sampling", True if sdo else None),
+        "weighted_observe": flag("weighted_observe", False if sdo else None),
+        "sample_repair": text_or("sample_repair", "sample-repair", "full" if sdo else None),
         "ratio_agg": ratio,
-        "outlier_score": _backtick(text, "outlier_score") or "both",
-        "absolute_outlier_agg": _backtick(text, "absolute_outlier_agg") or "median",
-        "relative_outlier_agg": _backtick(text, "relative_outlier_agg") or "geometric-mean",
-        "label_outliers": flag("label_outliers", True),
-        "weight_labels_by_fit": flag("weight_labels_by_fit", True),
-        "outlier_ref_prob": _backtick(text, "outlier_ref_prob") or "0.5",
-        "reverse_warmup": flag("reverse_warmup", False),
+        "outlier_score": text_or("outlier_score", "outlier-score", "both" if sdo else None),
+        "absolute_outlier_agg": text_or("absolute_outlier_agg", "absolute-outlier-agg", "median" if sdo else None),
+        "relative_outlier_agg": text_or(
+            "relative_outlier_agg", "relative-outlier-agg", "geometric-mean" if sdo else None
+        ),
+        "label_outliers": flag("label_outliers", True if sdo else None),
+        "weight_labels_by_fit": flag("weight_labels_by_fit", True if sdo else None),
+        "outlier_ref_prob": text_or("outlier_ref_prob", "outlier-ref-prob", "0.5" if sdo else None),
+        "reverse_warmup": flag("reverse_warmup", False if sdo else None),
         "mode": _backtick(text, "Mode"),
         "metric": _backtick(text, "metric"),
         "n_trials": _backtick(text, "trials"),
@@ -1441,6 +1481,57 @@ def build_commands(target_ids: list[str], params: dict) -> list[list[str]]:
     return commands
 
 
+def build_append_command(report_id: str, extra: int) -> list[str]:
+    if extra < 1 or extra > 10_000:
+        raise ValueError("n_trials außerhalb 1…10000")
+    if report_id.startswith("archive/"):
+        raise ValueError("archivierte Suche lässt sich nicht verlängern")
+    folder = report_folder(report_id)
+    argv_path = folder / "search_argv.txt"
+    if not argv_path.is_file():
+        raise ValueError("search_argv.txt fehlt; diese Suche kann nicht verlängert werden")
+    args = [line.strip() for line in argv_path.read_text(encoding="utf-8").splitlines() if line.strip()]
+    try:
+        mode = args[args.index("--search") + 1]
+    except (ValueError, IndexError) as exc:
+        raise ValueError("gespeicherte Suche hat kein --search") from exc
+    if mode != "random":
+        raise ValueError("nur Random-Suchen lassen sich verlängern")
+    cleaned: list[str] = []
+    skip_value = False
+    for arg in args:
+        if skip_value:
+            skip_value = False
+            continue
+        if arg in ("--overwrite", "--archive"):
+            continue
+        if arg in ("--search-seed", "--n-trials", "--append-trials"):
+            skip_value = True
+            continue
+        cleaned.append(arg)
+    cleaned.extend(["--search-seed", str(secrets.randbits(63)), "--append-trials", str(extra)])
+    return ["cargo", "run", "--release", "--", *cleaned]
+
+
+def start_commands(commands: list[list[str]]) -> dict:
+    with STATE.lock:
+        if STATE.running:
+            raise RuntimeError("es läuft bereits eine Auswertung")
+        STATE.running = True
+        STATE.run_seq += 1
+        STATE.commands = commands
+        STATE.command_lines = [format_command(cmd) for cmd in commands]
+        STATE.log = ""
+        STATE.exit_code = None
+        STATE.stopped = False
+        STATE.target_index = 0
+        STATE.proc = None
+        STATE.stop_requested = False
+        snap = STATE.snapshot()
+    threading.Thread(target=run_worker, daemon=True).start()
+    return snap
+
+
 def run_worker() -> None:
     with STATE.lock:
         commands = list(STATE.commands)
@@ -1736,6 +1827,38 @@ class Handler(SimpleHTTPRequestHandler):
                 return
             self.end_json(200, {"report_id": report_id.strip(), "trial": tid})
             return
+        if path == "/api/search/append":
+            length = int(self.headers.get("Content-Length", "0") or "0")
+            if length > 4096:
+                self.end_json(400, {"error": "Anfrage zu groß"})
+                return
+            try:
+                body = json.loads(self.rfile.read(length).decode("utf-8"))
+            except (UnicodeDecodeError, json.JSONDecodeError):
+                self.end_json(400, {"error": "JSON ungültig"})
+                return
+            if not isinstance(body, dict):
+                self.end_json(400, {"error": "JSON-Objekt erwartet"})
+                return
+            report_id = body.get("report_id")
+            extra = body.get("n_trials")
+            if not isinstance(report_id, str) or not report_id.strip():
+                self.end_json(400, {"error": "report_id fehlt"})
+                return
+            if isinstance(extra, bool) or not isinstance(extra, int):
+                self.end_json(400, {"error": "n_trials muss eine ganze Zahl sein"})
+                return
+            try:
+                command = build_append_command(report_id.strip(), extra)
+                snap = start_commands([command])
+            except ValueError as exc:
+                self.end_json(400, {"error": str(exc)})
+                return
+            except RuntimeError as exc:
+                self.end_json(409, {"error": str(exc)})
+                return
+            self.end_json(202, snap)
+            return
         if path != "/api/run":
             self.end_json(404, {"error": "unbekannt"})
             return
@@ -1761,22 +1884,11 @@ class Handler(SimpleHTTPRequestHandler):
         except ValueError as exc:
             self.end_json(400, {"error": str(exc)})
             return
-        with STATE.lock:
-            if STATE.running:
-                self.end_json(409, {"error": "es läuft bereits eine Auswertung"})
-                return
-            STATE.running = True
-            STATE.run_seq += 1
-            STATE.commands = commands
-            STATE.command_lines = [format_command(cmd) for cmd in commands]
-            STATE.log = ""
-            STATE.exit_code = None
-            STATE.stopped = False
-            STATE.target_index = 0
-            STATE.proc = None
-            STATE.stop_requested = False
-        threading.Thread(target=run_worker, daemon=True).start()
-        snap = STATE.snapshot()
+        try:
+            snap = start_commands(commands)
+        except RuntimeError as exc:
+            self.end_json(409, {"error": str(exc)})
+            return
         self.end_json(202, snap)
 
 

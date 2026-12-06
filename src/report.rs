@@ -676,9 +676,10 @@ pub fn write_search_reports(
     trials: &[SearchTrialRow],
     details: &[SearchDetailRow],
     meta: &SearchMeta,
+    prior_detail: &[String],
 ) -> Result<()> {
     if !meta.param_columns.is_empty() {
-        return write_baseline_search_reports(out_dir, trials, details, meta);
+        return write_baseline_search_reports(out_dir, trials, details, meta, prior_detail);
     }
     let mut csv = String::from(
         "trial,k,x,t,chi,zeta,rho,target_sampling_rate,neutral_ratio,max_weight,outlier_ref_ratio,chi_buffer,e,n_files,mean_ari,std_ari,mean_nmi,std_nmi,mean_purity,std_purity,median_ari,min_ari,max_ari,median_nmi,min_nmi,max_nmi,median_purity,min_purity,max_purity,mean_ts,std_ts,median_ts,min_ts,max_ts,median_outlier_roc_auc,median_outlier_ap,mean_n_unassigned,elapsed_s,elapsed_min,elapsed_max,kpi_ari,kpi_nmi,kpi_purity,kpi_ts,kpi_outlier_roc_auc,kpi_outlier_ap\n",
@@ -720,6 +721,7 @@ pub fn write_search_reports(
         meta.tpe_random,
         meta.de_population,
     ));
+    md.push_str(&extension_note(out_dir));
     md.push_str("| trial | k | x | t | chi | zeta | rho | rate | neutral | max_w | e | median ARI | median NMI | median purity | median TS |\n");
     md.push_str("|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|\n");
 
@@ -942,6 +944,7 @@ small { color: #666; }
         detail.push_str(line);
         detail.push('\n');
     }
+    push_prior_detail(&mut detail, prior_detail);
     md.push_str(&md_tail);
     if let Some(pos) = html.rfind("</body>") {
         html.insert_str(pos, &html_tail);
@@ -961,6 +964,7 @@ fn write_baseline_search_reports(
     trials: &[SearchTrialRow],
     details: &[SearchDetailRow],
     meta: &SearchMeta,
+    prior_detail: &[String],
 ) -> Result<()> {
     let params = meta.param_columns.join(",");
     let detail_params = if meta.detail_columns.is_empty() {
@@ -980,6 +984,7 @@ fn write_baseline_search_reports(
         meta.n_trials,
         meta.search_seed,
     ));
+    md.push_str(&extension_note(out_dir));
     md.push_str(
         "Quantiles `time_window_q` and `max_micro_q` sit in [0, 1]. Per file, the time window is that position in [10, 0.1 · n] and max micro-clusters is that position in [5κ, 20κ]. κ is the number of non-noise ground-truth labels. Resolved values are in `search_detail.csv`.\n\n",
     );
@@ -1087,6 +1092,7 @@ fn write_baseline_search_reports(
             format!("{:.4}", e.elapsed_s),
         ));
     }
+    push_prior_detail(&mut detail, prior_detail);
     fs::write(out_dir.join("search.csv"), csv)?;
     fs::write(out_dir.join("search_detail.csv"), detail)?;
     fs::write(out_dir.join("search.md"), md)?;
@@ -1283,6 +1289,155 @@ fn median_of(xs: &[f64]) -> f64 {
     } else {
         (finite[mid - 1] + finite[mid]) / 2.0
     }
+}
+
+fn extension_note(out_dir: &Path) -> String {
+    let Ok(text) = fs::read_to_string(out_dir.join("search_appends.txt")) else {
+        return String::new();
+    };
+    if text.trim().is_empty() {
+        return String::new();
+    }
+    format!("Verlängerungen:\n\n{text}\n")
+}
+
+fn push_prior_detail(detail: &mut String, prior_detail: &[String]) {
+    for line in prior_detail {
+        detail.push_str(line);
+        if !line.ends_with('\n') {
+            detail.push('\n');
+        }
+    }
+}
+
+/// Numeric search rows already on disk. Einzel rows (`eN`) stay out; the writer keeps those itself.
+pub fn load_prior_trials(path: &Path) -> Result<Vec<SearchTrialRow>> {
+    let Ok(text) = fs::read_to_string(path) else {
+        return Ok(Vec::new());
+    };
+    let mut lines = text.lines();
+    let Some(header) = lines.next() else {
+        return Ok(Vec::new());
+    };
+    let names: Vec<&str> = header.split(',').map(str::trim).collect();
+    let n_files_at = names
+        .iter()
+        .position(|name| *name == "n_files")
+        .context("search.csv ohne Spalte n_files")?;
+    let mut rows = Vec::new();
+    for line in lines {
+        if line.trim().is_empty() {
+            continue;
+        }
+        let cells: Vec<&str> = line.split(',').collect();
+        let trial_text = cells.first().copied().unwrap_or("").trim();
+        if trial_text.starts_with('e') {
+            continue;
+        }
+        let Ok(trial) = trial_text.parse::<usize>() else {
+            continue;
+        };
+        let at = |name: &str| -> f64 {
+            names
+                .iter()
+                .position(|col| *col == name)
+                .and_then(|idx| cells.get(idx))
+                .and_then(|raw| raw.trim().parse().ok())
+                .unwrap_or(f64::NAN)
+        };
+        let at_usize = |name: &str| -> usize { at(name).round().max(0.0) as usize };
+        let sdo = names.get(1).copied() == Some("k");
+        let hparams = if sdo {
+            HParams {
+                k: at_usize("k"),
+                x: at_usize("x"),
+                t: at("t"),
+                chi: at("chi"),
+                zeta: at("zeta"),
+                rho: at("rho"),
+                target_sampling_rate: at("target_sampling_rate"),
+                neutral_ratio: at("neutral_ratio"),
+                max_weight: at("max_weight"),
+                outlier_ref_ratio: at("outlier_ref_ratio"),
+                chi_buffer: at("chi_buffer"),
+                e: at_usize("e"),
+            }
+        } else {
+            HParams {
+                k: 1,
+                x: 1,
+                t: 1.0,
+                chi: 1.0,
+                zeta: 0.0,
+                rho: 0.0,
+                target_sampling_rate: 1.0,
+                neutral_ratio: 1.0,
+                max_weight: 2.0,
+                outlier_ref_ratio: 1.0,
+                chi_buffer: 1.0,
+                e: 1,
+            }
+        };
+        let param_values = if sdo {
+            Vec::new()
+        } else {
+            cells
+                .get(1..n_files_at)
+                .unwrap_or(&[])
+                .iter()
+                .map(|raw| raw.trim().parse().unwrap_or(f64::NAN))
+                .collect()
+        };
+        rows.push(SearchTrialRow {
+            trial,
+            hparams,
+            param_values,
+            n_files: at_usize("n_files"),
+            mean_ari: at("mean_ari"),
+            std_ari: at("std_ari"),
+            mean_nmi: at("mean_nmi"),
+            std_nmi: at("std_nmi"),
+            mean_purity: at("mean_purity"),
+            std_purity: at("std_purity"),
+            mean_ts: at("mean_ts"),
+            std_ts: at("std_ts"),
+            median_ari: at("median_ari"),
+            min_ari: at("min_ari"),
+            max_ari: at("max_ari"),
+            median_nmi: at("median_nmi"),
+            min_nmi: at("min_nmi"),
+            max_nmi: at("max_nmi"),
+            median_purity: at("median_purity"),
+            min_purity: at("min_purity"),
+            max_purity: at("max_purity"),
+            median_ts: at("median_ts"),
+            min_ts: at("min_ts"),
+            max_ts: at("max_ts"),
+            median_outlier_roc_auc: at("median_outlier_roc_auc"),
+            median_outlier_ap: at("median_outlier_ap"),
+            kpi_ari: at("kpi_ari"),
+            kpi_nmi: at("kpi_nmi"),
+            kpi_purity: at("kpi_purity"),
+            kpi_ts: at("kpi_ts"),
+            kpi_outlier_roc_auc: at("kpi_outlier_roc_auc"),
+            kpi_outlier_ap: at("kpi_outlier_ap"),
+            mean_n_unassigned: at("mean_n_unassigned"),
+            elapsed_s: at("elapsed_s"),
+            elapsed_min: at("elapsed_min"),
+            elapsed_max: at("elapsed_max"),
+        });
+    }
+    Ok(rows)
+}
+
+pub fn prior_detail_lines(path: &Path) -> Vec<String> {
+    data_lines(path)
+        .into_iter()
+        .filter(|line| {
+            let trial = trial_field(line);
+            !trial.is_empty() && !trial.starts_with('e')
+        })
+        .collect()
 }
 
 fn trial_field(line: &str) -> &str {

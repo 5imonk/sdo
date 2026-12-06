@@ -317,13 +317,110 @@ details.panel.stack > :not(summary) {
 .controls {
   display: flex;
   flex-wrap: wrap;
-  gap: 0.75rem 1rem;
+  gap: 1.15rem 2rem;
   align-items: end;
+  justify-content: space-between;
   background: var(--panel);
   border: 1px solid var(--border);
   border-radius: 10px;
   padding: 0.85rem 1rem;
   margin-bottom: 1rem;
+}
+
+.filter-cluster {
+  display: flex;
+  flex-direction: column;
+  gap: 0.35rem;
+  min-width: 0;
+}
+
+.filter-caption {
+  font-size: 0.68rem;
+  color: var(--muted);
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  opacity: 0.75;
+}
+
+.filter-group {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.85rem 1.15rem;
+  align-items: end;
+}
+
+.filter-group-params {
+  margin-left: auto;
+}
+
+.report-field-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.4rem;
+}
+
+.archive-toggle {
+  display: flex;
+  margin: 0;
+  opacity: 0.35;
+  cursor: pointer;
+}
+
+.archive-toggle:hover,
+.archive-toggle:has(input:checked) {
+  opacity: 0.9;
+}
+
+.archive-toggle input {
+  width: 0.7rem;
+  height: 0.7rem;
+  margin: 0;
+  accent-color: var(--muted);
+}
+
+.file-note {
+  margin-top: 0.15rem;
+  color: var(--muted);
+  font-size: 0.68rem;
+  line-height: 1.2;
+}
+
+.kpi-select {
+  background: var(--bg);
+  color: var(--text);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 0.25rem 0.4rem;
+  font: inherit;
+  font-family: var(--mono);
+  font-size: 0.9rem;
+  width: 7.5rem;
+  max-width: 100%;
+}
+
+.lauf-body {
+  display: flex;
+  gap: 1rem;
+  align-items: flex-start;
+}
+
+.kpi-links {
+  display: flex;
+  flex-direction: column;
+  gap: 0.15rem;
+  margin-left: auto;
+}
+
+.kpi-links a,
+.kpi-links .missing {
+  font-family: var(--mono);
+  font-size: 0.72rem;
+  line-height: 1.25;
+}
+
+.kpi-links .missing {
+  color: var(--muted);
 }
 
 .control {
@@ -348,7 +445,7 @@ details.panel.stack > :not(summary) {
 }
 
 .report-select {
-  flex: 1 1 18rem;
+  flex: 1 1 100%;
   max-width: 36rem;
 }
 
@@ -714,8 +811,8 @@ details.panel:not([open]) > summary {
 }
 
 .stat-group {
-  flex: var(--kpis, 1) 1 0;
-  min-width: min(100%, calc(var(--kpis, 1) * 6.5rem));
+  flex: var(--share, 1) 1 0;
+  min-width: 0;
   background: var(--panel);
   border: 1px solid var(--border);
   border-radius: 10px;

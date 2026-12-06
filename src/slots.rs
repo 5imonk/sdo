@@ -97,6 +97,8 @@ pub fn search_paths(dir: &Path) -> Vec<PathBuf> {
         "search.html",
         "search_detail.csv",
         "search_run.log",
+        "search_argv.txt",
+        "search_appends.txt",
     ] {
         let path = dir.join(name);
         if path.exists() {

@@ -141,6 +141,36 @@ export const CLUSTREAM_FIELDS = [
 
 export const BASELINE_FIELDS = [...DBSTREAM_FIELDS, ...DENSTREAM_FIELDS, ...CLUSTREAM_FIELDS];
 
+const BASELINE_DISPLAY = BASELINE_FIELDS.map((field) => [field.key, field.label]);
+
+/** SDO-only keys. Hidden in a baseline detail line. */
+const SDO_ONLY_DISPLAY = new Set([
+  "k",
+  "x",
+  "t",
+  "chi",
+  "zeta",
+  "rho",
+  "target_sampling_rate",
+  "neutral_ratio",
+  "max_weight",
+  "e",
+  "chi_buffer",
+  "outlier_score",
+  "outlier_ref_ratio",
+  "outlier_ref_prob",
+  "absolute_outlier_agg",
+  "relative_outlier_agg",
+  "label_outliers",
+  "weight_labels_by_fit",
+  "batch_mode",
+  "chunk_size",
+  "weighted_sampling",
+  "weighted_observe",
+  "sample_repair",
+  "ratio_agg",
+]);
+
 const BASELINE_PRESET = {
   clustering_threshold: { value: "1", lo: "0.1", hi: "3" },
   fading_factor: { value: "0.1", lo: "0.01", hi: "0.5" },
@@ -224,8 +254,17 @@ export const PARAM_DISPLAY = [
 /** Trial values override the shared replay metadata of the report. */
 export function paramLine(trial, replay, sep = " · ") {
   const source = { ...(replay || {}), ...(trial || {}) };
+  const baseline = BASELINE_DISPLAY.filter(([key]) => {
+    const val = source[key];
+    return val != null && val !== "";
+  });
+  const shown = new Set(baseline.map(([key]) => key));
+  const dropSdo = source.algorithm && source.algorithm !== "sdo";
   const bits = [];
+  for (const [key, label] of baseline) bits.push(`${label}=${source[key]}`);
   for (const [key, label] of PARAM_DISPLAY) {
+    if (shown.has(key)) continue;
+    if (dropSdo && SDO_ONLY_DISPLAY.has(key)) continue;
     const val = source[key];
     if (val == null || val === "") continue;
     bits.push(`${label}=${val}`);

@@ -35,10 +35,10 @@ use metrics::{
     window_scores, TsParams,
 };
 use report::{
-    plot_clusters_over_time, plot_label_hist, plot_scores_over_time, write_predictions,
-    record_einzel_search, write_search_reports, write_summaries, FileResult, PointEval, ScoreSpan,
-    SearchDetailRow,
-    SearchMeta, SearchTrialRow, SummaryFile, TrialKpi,
+    load_prior_trials, plot_clusters_over_time, plot_label_hist, plot_scores_over_time,
+    prior_detail_lines, record_einzel_search, write_predictions, write_search_reports,
+    write_summaries, FileResult, PointEval, ScoreSpan, SearchDetailRow, SearchMeta, SearchTrialRow,
+    SummaryFile, TrialKpi,
 };
 use scatter::write_scatter_html;
 use slots::{
@@ -415,6 +415,9 @@ struct Args {
     /// Move the active eval or search slot under `out/archive/…` before writing.
     #[arg(long, default_value_t = false)]
     archive: bool,
+    /// Add this many trials to an existing `--search random` slot. Needs a new `--search-seed`.
+    #[arg(long)]
+    append_trials: Option<usize>,
     /// Write eval artifacts under `trials/trial-<id>/` (`12` or `e3`). Default: next `eN`.
     #[arg(long)]
     trial_out: Option<String>,
@@ -1453,11 +1456,118 @@ fn eval_trial_across_files(
 }
 
 fn run_search(args: &Args, files: &[PathBuf], report_root: &Path) -> Result<()> {
-    if args.algorithm == "sdo" {
-        run_search_into(args, files, report_root, None, None).map(|_| ())
+    let mode = args.search.context("search mode")?;
+    let algo = if args.algorithm.is_empty() {
+        "sdo"
     } else {
-        run_baseline_search_into(args, files, report_root, None, None).map(|_| ())
+        args.algorithm.as_str()
+    };
+    let nested = report_root.join(algo).join(mode.as_str());
+    fs::create_dir_all(&nested).with_context(|| format!("mkdir {}", nested.display()))?;
+    if args.algorithm == "sdo" {
+        run_search_into(args, files, &nested, None, None).map(|_| ())
+    } else {
+        run_baseline_search_into(args, files, &nested, None, None).map(|_| ())
     }
+}
+
+struct SearchResume {
+    trial_offset: usize,
+    draw_n: usize,
+    meta_seed: u64,
+    prior_rows: Vec<SearchTrialRow>,
+    prior_detail: Vec<String>,
+}
+
+fn open_search(args: &Args, report_root: &Path) -> Result<SearchResume> {
+    if let Some(extra) = args.append_trials {
+        if extra == 0 {
+            bail!("--append-trials must be > 0");
+        }
+        if args.search != Some(SearchMode::Random) {
+            bail!("--append-trials requires --search random");
+        }
+        if args.archive || args.overwrite {
+            bail!("--append-trials cannot be combined with --archive or --overwrite");
+        }
+        if args.experiment {
+            bail!("--append-trials cannot be combined with --experiment");
+        }
+        let csv = report_root.join("search.csv");
+        if !csv.is_file() {
+            bail!("--append-trials requires an existing search.csv");
+        }
+        let stored = argv_flag(report_root, "--search-seed")
+            .context("search_argv.txt fehlt; die Suche muss einmal neu geschrieben werden")?;
+        let stored_seed: u64 = stored
+            .parse()
+            .with_context(|| format!("gespeicherter --search-seed ist keine Zahl: {stored}"))?;
+        if args.search_seed == stored_seed {
+            bail!(
+                "--append-trials needs a new --search-seed (the stored seed would repeat the first draws)"
+            );
+        }
+        let prior_rows = load_prior_trials(&csv)?;
+        let trial_offset = prior_rows.iter().map(|row| row.trial).max().unwrap_or(0);
+        return Ok(SearchResume {
+            trial_offset,
+            draw_n: extra,
+            meta_seed: stored_seed,
+            prior_rows,
+            prior_detail: prior_detail_lines(&report_root.join("search_detail.csv")),
+        });
+    }
+    prepare_slot(
+        report_root,
+        &args.out_dir,
+        Slot::Search,
+        args.archive,
+        args.overwrite,
+    )?;
+    Ok(SearchResume {
+        trial_offset: 0,
+        draw_n: args.n_trials.unwrap_or(0),
+        meta_seed: args.search_seed,
+        prior_rows: Vec::new(),
+        prior_detail: Vec::new(),
+    })
+}
+
+fn argv_flag(report_root: &Path, flag: &str) -> Result<String> {
+    let path = report_root.join("search_argv.txt");
+    let text = fs::read_to_string(&path).with_context(|| format!("read {}", path.display()))?;
+    let args: Vec<&str> = text.lines().map(str::trim).filter(|line| !line.is_empty()).collect();
+    let pos = args
+        .iter()
+        .position(|arg| *arg == flag)
+        .with_context(|| format!("{flag} fehlt in {}", path.display()))?;
+    args.get(pos + 1)
+        .map(|value| (*value).to_string())
+        .with_context(|| format!("{flag} ohne Wert in {}", path.display()))
+}
+
+fn note_append(args: &Args, report_root: &Path, resume: &SearchResume) -> Result<()> {
+    let Some(extra) = args.append_trials else {
+        return Ok(());
+    };
+    let first = resume.trial_offset + 1;
+    let last = resume.trial_offset + extra;
+    let note = format!(
+        "- +{extra} trials · search-seed `{}` · ids `{first}`–`{last}`\n",
+        args.search_seed
+    );
+    let path = report_root.join("search_appends.txt");
+    let mut previous = fs::read_to_string(&path).unwrap_or_default();
+    previous.push_str(&note);
+    fs::write(&path, previous).with_context(|| format!("write {}", path.display()))?;
+    Ok(())
+}
+
+fn write_search_argv(report_root: &Path) -> Result<()> {
+    let text = std::env::args().skip(1).collect::<Vec<_>>().join("\n");
+    let path = report_root.join("search_argv.txt");
+    fs::write(&path, text + "\n").with_context(|| format!("write {}", path.display()))?;
+    Ok(())
 }
 
 enum ExperimentBest {
@@ -1523,13 +1633,7 @@ fn run_baseline_search_into(
     }
     let algorithm = baselines::search::Algorithm::parse(&args.algorithm)?;
     let space = baselines::search::build_space(algorithm, &cli_baseline(args))?;
-    prepare_slot(
-        report_root,
-        &args.out_dir,
-        Slot::Search,
-        args.archive,
-        args.overwrite,
-    )?;
+    let resume = open_search(args, report_root)?;
     let mode = args.search.expect("search mode");
     if replay.is_none() {
         match mode {
@@ -1539,7 +1643,7 @@ fn run_baseline_search_into(
                 }
             }
             SearchMode::Random | SearchMode::Tpe | SearchMode::De => {
-                if args.n_trials.is_none() {
+                if args.n_trials.is_none() && args.append_trials.is_none() {
                     bail!("--search {} requires --n-trials", mode.as_str());
                 }
             }
@@ -1686,7 +1790,11 @@ fn run_baseline_search_into(
                 }
             }
             SearchMode::Random => {
-                let n = args.n_trials.unwrap();
+                let n = if args.append_trials.is_some() {
+                    resume.draw_n
+                } else {
+                    args.n_trials.unwrap()
+                };
                 let trials = match args.sample {
                     SampleKind::Uniform => {
                         let mut rng = ChaCha8Rng::seed_from_u64(args.search_seed);
@@ -1696,9 +1804,10 @@ fn run_baseline_search_into(
                         baselines::search::sample_sobol(&space, n, args.search_seed)?
                     }
                 };
-                n_hp = trials.len();
+                let offset = resume.trial_offset;
+                n_hp = offset + trials.len();
                 for (i, params) in trials.iter().enumerate() {
-                    if let Some(row) = evaluate(i + 1, n_hp, params, &mut details) {
+                    if let Some(row) = evaluate(offset + i + 1, n_hp, params, &mut details) {
                         scored.push((params.clone(), row));
                     }
                 }
@@ -1793,10 +1902,30 @@ fn run_baseline_search_into(
     });
     let (weighted_sampling, weighted_observe) = args.ipw_flags();
     let (repeat_agg, repeat_param) = validation_repeat(args);
-    let trial_rows: Vec<_> = scored.iter().map(|(_, row)| row).collect::<Vec<_>>();
-    // write_search_reports wants a slice of owned rows. Clone the rows.
-    let owned_rows: Vec<SearchTrialRow> = scored.iter().map(|(_, row)| clone_trial(row)).collect();
-    let _ = trial_rows;
+    note_append(args, report_root, &resume)?;
+    let mut owned_rows: Vec<SearchTrialRow> = resume.prior_rows;
+    owned_rows.extend(scored.iter().map(|(_, row)| clone_trial(row)));
+    owned_rows.sort_by(|a, b| {
+        let va = pick_metric(
+            args.metric,
+            a.kpi_ari,
+            a.kpi_nmi,
+            a.kpi_purity,
+            a.kpi_ts,
+            a.kpi_outlier_roc_auc,
+            a.kpi_outlier_ap,
+        );
+        let vb = pick_metric(
+            args.metric,
+            b.kpi_ari,
+            b.kpi_nmi,
+            b.kpi_purity,
+            b.kpi_ts,
+            b.kpi_outlier_roc_auc,
+            b.kpi_outlier_ap,
+        );
+        better_metric(va, vb)
+    });
     write_search_reports(
         report_root,
         &owned_rows,
@@ -1808,7 +1937,7 @@ fn run_baseline_search_into(
             mode,
             metric: args.metric,
             n_trials: n_hp,
-            search_seed: args.search_seed,
+            search_seed: resume.meta_seed,
             sample: args.sample.as_str().to_string(),
             tpe_startup: args.tpe_startup,
             tpe_gamma: args.tpe_gamma,
@@ -1845,7 +1974,11 @@ fn run_baseline_search_into(
             file: args.file.as_ref().map(|p| p.display().to_string()),
             glob: args.glob.clone(),
         },
+        &resume.prior_detail,
     )?;
+    if args.append_trials.is_none() {
+        write_search_argv(report_root)?;
+    }
     let best = scored[0].0.clone();
     eprintln!("best trial {}: {}", owned_rows[0].trial, best.brief());
     Ok(BaselineSearch { sequence, best })
@@ -1904,13 +2037,7 @@ fn run_search_into(
     if args.trial_out.is_some() {
         bail!("--trial-out cannot be combined with --search");
     }
-    prepare_slot(
-        report_root,
-        &args.out_dir,
-        Slot::Search,
-        args.archive,
-        args.overwrite,
-    )?;
+    let resume = open_search(args, report_root)?;
     let space = search_space(args)?;
     let mode = args.search.expect("search mode");
     match mode {
@@ -1925,17 +2052,17 @@ fn run_search_into(
             }
         }
         SearchMode::Random => {
-            if args.n_trials.is_none() {
+            if args.n_trials.is_none() && args.append_trials.is_none() {
                 bail!("--search random requires --n-trials");
             }
         }
         SearchMode::Tpe => {
-            if args.n_trials.is_none() {
+            if args.n_trials.is_none() && args.append_trials.is_none() {
                 bail!("--search tpe requires --n-trials");
             }
         }
         SearchMode::De => {
-            if args.n_trials.is_none() {
+            if args.n_trials.is_none() && args.append_trials.is_none() {
                 bail!("--search de requires --n-trials");
             }
         }
@@ -1971,7 +2098,11 @@ fn run_search_into(
             let trials_hp = match mode {
                 SearchMode::Grid => expand_grid(&space)?,
                 SearchMode::Random => {
-                    let n = args.n_trials.unwrap();
+                    let n = if args.append_trials.is_some() {
+                        resume.draw_n
+                    } else {
+                        args.n_trials.unwrap()
+                    };
                     match args.sample {
                         SampleKind::Uniform => {
                             let mut rng = ChaCha8Rng::seed_from_u64(args.search_seed);
@@ -1982,10 +2113,15 @@ fn run_search_into(
                 }
                 SearchMode::Tpe | SearchMode::De => unreachable!(),
             };
-            n_hp = trials_hp.len();
-            trial_rows.reserve(n_hp);
+            let offset = if mode == SearchMode::Random {
+                resume.trial_offset
+            } else {
+                0
+            };
+            n_hp = offset + trials_hp.len();
+            trial_rows.reserve(trials_hp.len());
             for (i, hp) in trials_hp.iter().enumerate() {
-                let trial_no = i + 1;
+                let trial_no = offset + i + 1;
                 if let Some(row) =
                     eval_trial_across_files(args, files, trial_no, n_hp, hp, &mut details, holdout)
                 {
@@ -2079,6 +2215,8 @@ fn run_search_into(
     }
 
     let ordered: Vec<HParams> = trial_rows.iter().map(|row| row.hparams).collect();
+    note_append(args, report_root, &resume)?;
+    trial_rows.extend(resume.prior_rows);
     trial_rows.sort_by(|a, b| {
         let va = pick_metric(
             args.metric,
@@ -2114,7 +2252,7 @@ fn run_search_into(
             mode,
             metric: args.metric,
             n_trials: n_hp,
-            search_seed: args.search_seed,
+            search_seed: resume.meta_seed,
             sample: args.sample.as_str().to_string(),
             tpe_startup: args.tpe_startup,
             tpe_gamma: args.tpe_gamma,
@@ -2161,7 +2299,11 @@ fn run_search_into(
                 }),
             glob: args.glob.clone(),
         },
+        &resume.prior_detail,
     )?;
+    if args.append_trials.is_none() {
+        write_search_argv(report_root)?;
+    }
 
     let best = &trial_rows[0];
     eprintln!(
@@ -2319,7 +2461,22 @@ fn apply_arm(args: &Args, arm: &experiment::ArmSpec) -> Result<Args> {
     if let Some(v) = arm.compute_ts {
         out.compute_ts = v;
     }
+    clamp_deterministic_repeats(&mut out);
     Ok(out)
+}
+
+/// DBSTREAM and DenStream ignore the model seed, so extra repeats repeat the same scores.
+fn clamp_deterministic_repeats(args: &mut Args) {
+    if args.algorithm != "dbstream" && args.algorithm != "denstream" {
+        return;
+    }
+    if args.n_repeats > 1 {
+        eprintln!(
+            "note: {} ignores the model seed; --n-repeats {} wird 1",
+            args.algorithm, args.n_repeats
+        );
+        args.n_repeats = 1;
+    }
 }
 
 fn parse_repeat(s: &str) -> Result<RepeatAggArg> {
@@ -2709,6 +2866,7 @@ fn main() -> Result<()> {
     if args.n_repeats == 0 {
         bail!("--n-repeats must be > 0");
     }
+    clamp_deterministic_repeats(&mut args);
     if args.metric == RankMetric::Ts && !args.compute_ts {
         bail!("--metric ts requires --compute-ts true");
     }

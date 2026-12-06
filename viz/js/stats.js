@@ -147,11 +147,20 @@ export function scoresFromSearch(searchRows, metric) {
   return out;
 }
 
-export function joinTrials(searchRows, scoreByTrial) {
+/** Hyperparameter columns of one search.csv: between `trial` and `n_files`. */
+export function hpColumns(headers) {
+  const names = Array.isArray(headers) ? headers : [];
+  const start = names.indexOf("trial");
+  const end = names.indexOf("n_files");
+  if (start >= 0 && end > start) return names.slice(start + 1, end);
+  return HP_KEYS.slice();
+}
+
+export function joinTrials(searchRows, scoreByTrial, keys = HP_KEYS) {
   return searchRows.map((row) => {
     const trial = String(row.trial);
     const hparams = {};
-    for (const key of HP_KEYS) {
+    for (const key of keys) {
       const v = num(row, key);
       if (Number.isFinite(v)) hparams[key] = v;
     }
