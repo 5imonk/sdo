@@ -1015,7 +1015,7 @@ def validate_params(body: dict) -> dict:
     if float(ts_sigma) < 0.0:
         raise ValueError("ts-sigma muss ≥ 0 sein")
     params["ts_sigma"] = ts_sigma
-    if params["metric"] == "ts" and not params["compute_ts"]:
+    if params.get("metric") == "ts" and not params["compute_ts"]:
         raise ValueError("metric ts braucht compute-ts")
     if (
         params.get("experiment")
