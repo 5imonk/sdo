@@ -33,3 +33,11 @@ Eine direkte Übersetzung von GPL-Code wäre selbst GPL. Für eine freiere Lizen
 - Testdaten von River erzeugen lassen (Eingaben und erwartete Micro-Cluster, fester Seed) und die Rust-Ausgabe dagegen vergleichen. DBSTREAM und DenStream sind deterministisch, CluStream nur bis zur K-Means-Initialisierung.
 - Nachbarsuche über die Micro-Cluster ist der Engpass. Linear reicht am Anfang, bei vielen Micro-Clustern hilft ein k-d-Baum, zum Beispiel das Crate `kiddo`.
 - River wich bei DenStream in der Vergangenheit vom Paper ab. Bei Unklarheiten das Paper neben den Code legen.
+
+## Experimente auf GitHub Actions
+
+`elapsed_s` hängt an der Maschine. Ein Workflow auf einem festen Runner (gleiche CPU-Klasse, wenig Nebenlast) macht Läufe vergleichbar, die lokal auf verschiedenen Rechnern entstehen.
+
+- Ein Workflow startet `cargo run --release` für einen festen Datensatz und lädt `out/` als Artifact hoch. Der Datensatz liegt nicht im Repo (`--data-dir` außerhalb); entweder ein kleines synthetisches Fixture im Workflow erzeugen oder den ARFF aus einem Release/Cache holen.
+- Hosted Runner haben ein Zeitlimit (Größenordnung Stunden) und geteilte Hardware. Geeignet für einen Referenzlauf oder eine kleine Wiederholungsserie, nicht für ein volles Grid oder TPE.
+- Dieselbe Umgebung wäre auch der Ort für Instruction-Counts mit iai-callgrind (siehe `RUNTIME.md`), sobald Valgrind im Image installiert ist. Wanduhr und Instructions dann aus einem Lauf.

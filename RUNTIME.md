@@ -39,3 +39,11 @@ Die drei Baselines fassen Punkte in Mikroclustern zusammen (CF-Vektoren, feste R
 - **Parameter.** CluStream und DenStream brauchen mehrere Schwellen (Radius, \(\mu\), \(\beta\), \(\lambda\), Horizont, \(k\)). SDO koppelt die Anpassung im Wesentlichen an \(k\) und \(T\); \(\chi\), \(\zeta\), \(\rho\) und \(e\) steuern nur den Graphen.
 
 Kurz: Faktor \(k\) Laufzeit gegen eine feste Modellgröße, nicht-konvexe Cluster ohne vorgegebenes \(k\), und Labelkontinuität über Drift. Mit Batch-Rebuild bleibt davon nur noch ein kleiner konstanter Faktor übrig.
+
+## Messen: Idee statt Wanduhr
+
+Die Reports zählen `elapsed_s` (Wanduhr). Für den algorithmischen Vergleich oben ist das rauschig: Cache, Scheduler, parallele Last.
+
+Idee, noch nicht verdrahtet: [iai-callgrind](https://github.com/iai-callgrind/iai-callgrind) (Valgrind Callgrind, Instruction-Counts statt Zeit). Ein fester Ausschnitt des Punktpfads pro Verfahren, dann Instructions als zweite Skala neben `elapsed_s`. Passt zum Kostenmodell (Distanzarbeit, Graph), nicht zur gemessenen Sekunde auf einer Maschine. Valgrind macht echte ARFF-Läufe teuer; eher kurze synthetische Prefixe oder ein eigener Bench-Pfad, nicht jeder Trial im Grid.
+
+Dieselbe Richtung, eine Ebene höher: Experimente auf einem festen GitHub-Actions-Runner laufen lassen, damit die Wanduhr überhaupt vergleichbar ist. Steht in `IDEAS.md`.
