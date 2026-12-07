@@ -1533,10 +1533,11 @@ export async function mount(root) {
         const searching = payload.search !== "off" && !payload.experiment;
         // Einzellläufe landen unter trials/trial-eN — kein Eval-Slot-Dialog.
         if (searching) {
+          const algo = payload.algorithm || "sdo";
           const occupied = targets.some((id) => {
             const target = catalog.targets.find((item) => item.id === id);
             if (!target) return false;
-            const report = byId.get(reportIdForTarget(target));
+            const report = byId.get(`${reportIdForTarget(target)}/${algo}/${payload.search}`);
             if (!report || report.archived) return false;
             return report.search_occupied;
           });
