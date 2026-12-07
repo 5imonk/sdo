@@ -1,4 +1,4 @@
-import { boxChart, colorAt, destroyChart, el } from "../charts.js";
+import { boxChart, colorAt, destroyChart, el, formatDuration, spanWantsLog } from "../charts.js";
 import { loadCsv } from "../csv.js";
 
 const KPIS = [
@@ -25,10 +25,13 @@ const AGG_DEFAULT = {
 };
 
 let chart = null;
+let timeChart = null;
 
 export function unmount() {
   destroyChart(chart);
+  destroyChart(timeChart);
   chart = null;
+  timeChart = null;
 }
 
 export async function mount(root) {
@@ -37,7 +40,7 @@ export async function mount(root) {
       el("h2", { text: "Experimente" }),
       el("div", {
         className: "meta",
-        text: "Dieselbe Auswahl für Boxplot und Matrix. Der Aggregator läuft über die gespeicherten Seeds.",
+        text: "KPI-Boxplot und Matrix teilen Phase und Aggregator. Die Laufzeit darunter nutzt nur die Phase.",
       }),
     ])
   );
@@ -80,7 +83,17 @@ export async function mount(root) {
   const canvas = el("canvas");
   plotHost.appendChild(canvas);
   const tableHost = el("div", { className: "table-wrap" });
-  root.append(budgetLine, plotHost, tableHost);
+  const timeHost = el("section", { className: "chart-wrap" });
+  const timeCanvas = el("canvas");
+  const timePlot = el("div", { className: "plot plot-tall" });
+  timePlot.appendChild(timeCanvas);
+  const timeTable = el("div", { className: "table-wrap" });
+  timeHost.append(
+    el("h3", { text: "Laufzeit" }),
+    timePlot,
+    timeTable
+  );
+  root.append(budgetLine, plotHost, tableHost, timeHost);
 
   let arms = [];
   let open = false;
@@ -153,6 +166,51 @@ export async function mount(root) {
       }
     }
     tableHost.replaceChildren(table);
+
+    const timeValues = (rows, file) =>
+      rows
+        .filter((row) => file == null || row.file === file)
+        .map((row) => Number(row.elapsed_s))
+        .filter((n) => Number.isFinite(n) && n > 0);
+    const timeBoxes = arms.map((arm) => {
+      const rows = arm[phase.value] || [];
+      return files.map((file) => fiveNumber(timeValues(rows, file)));
+    });
+    const yLog = spanWantsLog(timeBoxes.flat().filter(Boolean).flatMap((box) => [box.min, box.max]));
+    destroyChart(timeChart);
+    timeChart = boxChart(timeCanvas.getContext("2d"), {
+      labels: files.map(stem),
+      yTitle: yLog ? "Laufzeit (log)" : "Laufzeit",
+      yLog,
+      ySuggestedMax: null,
+      formatValue: formatDuration,
+      datasets: arms.map((arm, i) => ({
+        label: arm.name,
+        color: colorAt(i),
+        data: timeBoxes[i].map((box) => (box ? box.median : null)),
+        box: timeBoxes[i],
+      })),
+    });
+    const timeRows = el("table", { className: "data" });
+    timeRows.appendChild(
+      el("tr", {}, [el("th", { text: "Datensatz" }), ...arms.map((arm) => el("th", { text: arm.name }))])
+    );
+    const timeGroup = el("tr", {}, [
+      el("td", { text: files.length === 1 ? stem(files[0]) : "alle" }),
+      ...arms.map((arm) => durationCell(timeValues(arm[phase.value] || [], null))),
+    ]);
+    timeRows.appendChild(timeGroup);
+    if (files.length > 1) {
+      for (const file of files) {
+        timeRows.appendChild(
+          el("tr", {}, [
+            el("td", { text: stem(file) }),
+            ...arms.map((arm) => durationCell(timeValues(arm[phase.value] || [], file))),
+          ])
+        );
+      }
+    }
+    timeTable.replaceChildren(timeRows);
   }
 
   async function load() {
@@ -188,6 +246,22 @@ export async function mount(root) {
 
 function field(label, node, extra) {
   return el("div", { className: extra ? `control ${extra}` : "control" }, [el("label", { text: label }), node]);
+}
+
+function durationCell(values) {
+  const cell = el("td", { className: "num" });
+  const box = fiveNumber(values);
+  if (!box) {
+    cell.textContent = "–";
+    return cell;
+  }
+  const wrap = el("span", { className: "score" });
+  wrap.appendChild(document.createTextNode(formatDuration(box.median)));
+  if (box.min !== box.max) {
+    wrap.appendChild(el("span", { className: "spread", text: `${formatDuration(box.min)}–${formatDuration(box.max)}` }));
+  }
+  cell.appendChild(wrap);
+  return cell;
 }
 
 function scoreCell(values, agg, param) {

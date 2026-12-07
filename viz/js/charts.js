@@ -21,7 +21,16 @@ export function destroyChart(chart) {
   if (chart) chart.destroy();
 }
 
-export function barChart(ctx, { labels, datasets, yTitle, suggestedMin = 0, suggestedMax = 1 }) {
+export function barChart(ctx, { labels, datasets, yTitle, suggestedMin = 0, suggestedMax = 1, horizontal = false }) {
+  const options = chartOptions(horizontal ? undefined : yTitle, { suggestedMin, suggestedMax });
+  if (horizontal) {
+    options.indexAxis = "y";
+    const value = options.scales.y;
+    options.scales.y = options.scales.x;
+    options.scales.x = value;
+    options.scales.x.title = { display: !!yTitle, text: yTitle, color: "#8b9aab" };
+    options.scales.y.ticks.maxRotation = 0;
+  }
   return new Chart(ctx, {
     type: "bar",
     data: {
@@ -32,8 +41,25 @@ export function barChart(ctx, { labels, datasets, yTitle, suggestedMin = 0, sugg
         ...ds,
       })),
     },
-    options: chartOptions(yTitle, { suggestedMin, suggestedMax }),
+    options,
   });
+}
+
+/** Seconds as ms / s / min, picked from the magnitude. */
+export function formatDuration(seconds) {
+  if (!Number.isFinite(seconds)) return "–";
+  const abs = Math.abs(seconds);
+  if (abs < 1) return `${Math.round(seconds * 1000)} ms`;
+  if (abs < 60) return `${seconds.toFixed(abs < 10 ? 2 : 1)} s`;
+  const minutes = seconds / 60;
+  return `${minutes.toFixed(Math.abs(minutes) < 10 ? 2 : 1)} min`;
+}
+
+/** Log axis when the positive span covers at least one order of magnitude. */
+export function spanWantsLog(values) {
+  const pos = values.filter((v) => Number.isFinite(v) && v > 0);
+  if (pos.length < 2) return false;
+  return Math.max(...pos) >= 10 * Math.min(...pos);
 }
 
 const boxDraw = {
@@ -80,7 +106,13 @@ const boxDraw = {
 };
 
 /** Grouped box plots. `box` entries are `{min, q1, median, q3, max}` or null (plain bar). */
-export function boxChart(ctx, { labels, datasets, yTitle }) {
+export function boxChart(ctx, { labels, datasets, yTitle, yLog = false, formatValue, ySuggestedMax = 1 }) {
+  const base = chartOptions(yTitle, {
+    suggestedMin: yLog ? undefined : 0,
+    suggestedMax: yLog || ySuggestedMax == null ? undefined : ySuggestedMax,
+  });
+  if (yLog) base.scales.y.type = "logarithmic";
+  const fmt = formatValue || ((v) => (Number.isFinite(v) ? v.toFixed(4) : "–"));
   return new Chart(ctx, {
     type: "bar",
     plugins: [boxDraw],
@@ -96,9 +128,9 @@ export function boxChart(ctx, { labels, datasets, yTitle }) {
       })),
     },
     options: {
-      ...chartOptions(yTitle),
+      ...base,
       plugins: {
-        ...chartOptions(yTitle).plugins,
+        ...base.plugins,
         legend: {
           labels: {
             color: "#c5d0db",
@@ -122,9 +154,9 @@ export function boxChart(ctx, { labels, datasets, yTitle }) {
               const name = item.dataset.label || "";
               if (!stat) {
                 const y = item.parsed?.y;
-                return Number.isFinite(y) ? `${name}: ${y.toFixed(4)}` : name;
+                return Number.isFinite(y) ? `${name}: ${fmt(y)}` : name;
               }
-              return `${name}: Median ${stat.median.toFixed(4)} · Q1 ${stat.q1.toFixed(4)} · Q3 ${stat.q3.toFixed(4)} · ${stat.min.toFixed(4)}–${stat.max.toFixed(4)}`;
+              return `${name}: Median ${fmt(stat.median)} · Q1 ${fmt(stat.q1)} · Q3 ${fmt(stat.q3)} · ${fmt(stat.min)}–${fmt(stat.max)}`;
             },
           },
         },
@@ -133,7 +165,10 @@ export function boxChart(ctx, { labels, datasets, yTitle }) {
   });
 }
 
-function chartOptions(yTitle, { suggestedMin = 0, suggestedMax = 1, xTitle } = {}) {
+function chartOptions(yTitle, opts = {}) {
+  const suggestedMin = Object.prototype.hasOwnProperty.call(opts, "suggestedMin") ? opts.suggestedMin : 0;
+  const suggestedMax = Object.prototype.hasOwnProperty.call(opts, "suggestedMax") ? opts.suggestedMax : 1;
+  const { xTitle } = opts;
   const y = {
     title: { display: !!yTitle, text: yTitle, color: "#8b9aab" },
     ticks: { color: "#8b9aab" },
@@ -180,7 +215,7 @@ export function histogramChart(ctx, { labels, datasets, yTitle = "Anzahl", xTitl
 }
 
 /** Scatter of {x,y} points. Optional log x via `xLog`. */
-export function scatterChart(ctx, { datasets, xTitle, yTitle, xLog = false }) {
+export function scatterChart(ctx, { datasets, xTitle, yTitle, xLog = false, yLog = false, ySuggestedMax = 1 }) {
   return new Chart(ctx, {
     type: "scatter",
     data: {
@@ -207,11 +242,11 @@ export function scatterChart(ctx, { datasets, xTitle, yTitle, xLog = false }) {
           grid: { color: "#2a3542" },
         },
         y: {
+          type: yLog ? "logarithmic" : "linear",
           title: { display: !!yTitle, text: yTitle, color: "#8b9aab" },
           ticks: { color: "#8b9aab" },
           grid: { color: "#2a3542" },
-          suggestedMin: 0,
-          suggestedMax: 1,
+          ...(yLog ? {} : { suggestedMin: 0, ...(ySuggestedMax != null ? { suggestedMax: ySuggestedMax } : {}) }),
         },
       },
     },
