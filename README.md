@@ -106,6 +106,8 @@ python3 scripts/viz_server.py
 
 `#run` sets the eval flags and starts `cargo run --release`. Random and TPE use a core of `k`, `x`, `t`, `chi`, `zeta`, `rho`, `rate` (fixed or a range) and optional `neutral`, `max w`, `e` under Erweitert; float ranges can be log-scaled. `--score-offset` drops the first points from ARI / NMI / purity on every run. Scatter defaults to **on** for a single file and **off** when a target has multiple ARFFs (override with the checkbox / `--viz` / `--no-viz`). The form remembers settings (per dataset, search vs run) in `out/.form-state.json` under gitignored `out/`.
 
+`#searchspace` reads `search.csv` / `search_detail.csv`. Parameter importance is ordinary least squares on the top score fraction, drawn as horizontal bars scaled so the largest `|β|` in each series is 1. A separate block plots `elapsed_s` against one hyperparameter (log time axis when the span is at least 10×) and, for discrete parameter levels, a median / min–max table. `#experiments` keeps score KPIs on their own aggregator; runtime is a second box plot and median table and is not passed through penalized-median, CVaR, or the score number format.
+
 Each report folder keeps **search** artifacts at the root (`search.*`) and **all full eval runs** under `trials/`: Einzellläufe as `trials/trial-e1`, … and search materializations as `trials/trial-<n>/`. `.active-trial` points at the active id (`e3` or `59`). New Einzellläufe append the next `eN` (no archive dialog). Overwriting a search archives/removes `search.*` and numeric `trial-<n>` folders but keeps `trial-e*`. `#results` lists Einzellläufe above the search table; star activates a finished trial folder (or runs it into `trials/`).
 
 ## Expected data

@@ -46,7 +46,7 @@ function optionList(el, select, pairs) {
 }
 
 /** Datensatz, Algorithmus, Modus, Bericht und der Archiv-Schalter. */
-export function reportFilterBar(el, reports, { reportLabel = "Bericht", stored = {} } = {}) {
+export function reportFilterBar(el, reports, { reportLabel = "Bericht", stored = {}, allowNone = false } = {}) {
   const datasetSelect = el("select");
   const algorithmSelect = el("select");
   const modeSelect = el("select");
@@ -97,15 +97,22 @@ export function reportFilterBar(el, reports, { reportLabel = "Bericht", stored =
       (report) => (archiveBox.checked || !report.archived) && matchesReport(report.id, filter)
     );
     reportSelect.replaceChildren();
+    if (allowNone) reportSelect.appendChild(el("option", { value: "", text: "keine" }));
     for (const report of visible) {
       const label = report.archived ? `${report.id} (Archiv)` : report.id;
       reportSelect.appendChild(el("option", { value: report.id, text: label }));
     }
-    if (!visible.length) {
+    if (!visible.length && !allowNone) {
       reportSelect.appendChild(el("option", { value: "", text: "kein Bericht" }));
       return "";
     }
-    const id = visible.some((report) => report.id === preferredId) ? preferredId : visible[0].id;
+    const preferNone = allowNone && (preferredId === "" || preferredId == null);
+    const id =
+      preferNone || !visible.some((report) => report.id === preferredId)
+        ? allowNone
+          ? ""
+          : visible[0].id
+        : preferredId;
     reportSelect.value = id;
     return id;
   }
@@ -119,5 +126,5 @@ export function reportFilterBar(el, reports, { reportLabel = "Bericht", stored =
     }
   }
 
-  return { bar, reportSelect, fill, values, onFilter };
+  return { bar, reportSelect, fill, values, onFilter, archiveBox };
 }

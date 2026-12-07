@@ -1231,6 +1231,19 @@ label.report-check {
   height: 340px;
 }
 
+.runtime-layout {
+  display: grid;
+  grid-template-columns: minmax(0, 1.4fr) minmax(16rem, 0.8fr);
+  gap: 1rem;
+  align-items: start;
+}
+
+@media (max-width: 900px) {
+  .runtime-layout {
+    grid-template-columns: 1fr;
+  }
+}
+
 .searchspace-section .section-head {
   display: flex;
   flex-wrap: wrap;
@@ -1245,6 +1258,96 @@ label.report-check {
   font-size: 0.95rem;
   font-weight: 600;
 }
+
+.searchspace-pickers {
+  width: 100%;
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  align-items: start;
+  column-gap: 1.5rem;
+}
+
+.searchspace-pickers .filter-group {
+  min-width: 0;
+}
+
+.searchspace-pickers .report-select {
+  flex: 1 1 12rem;
+  max-width: none;
+  min-width: 10rem;
+}
+
+.searchspace-compare {
+  margin-left: 0;
+  padding-left: 1.5rem;
+  border-left: 1px solid var(--border);
+}
+
+.searchspace-pair {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 1rem;
+  align-items: start;
+}
+
+.eval-fold {
+  margin-left: auto;
+  min-width: 11rem;
+}
+
+.eval-fold summary {
+  cursor: pointer;
+  color: var(--muted);
+  font-size: 0.72rem;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+
+.eval-fields {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  gap: 0.35rem 0.5rem;
+  align-items: center;
+  margin-top: 0.45rem;
+  padding: 0.55rem 0.65rem;
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+}
+
+.eval-label {
+  display: flex;
+  align-items: center;
+  gap: 0.28rem;
+  font-size: 0.72rem;
+  color: var(--muted);
+}
+
+.eval-broadcast {
+  width: 0.95rem;
+  height: 0.95rem;
+  padding: 0;
+  border: 0;
+  border-radius: 3px;
+  background: color-mix(in srgb, var(--accent, #7eb6ff) 22%, transparent);
+  color: var(--accent, #7eb6ff);
+  font-size: 0.62rem;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.eval-fields select,
+.eval-fields input {
+  background: var(--panel, var(--bg));
+  color: var(--text);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 0.25rem 0.4rem;
+  font: inherit;
+  font-size: 0.78rem;
+  min-width: 0;
+}
+
 
 .section-tools {
   display: flex;
@@ -1373,6 +1476,22 @@ label.hp-check {
 }
 
 @media (max-width: 800px) {
+  .searchspace-pickers {
+    grid-template-columns: 1fr;
+    row-gap: 0.85rem;
+  }
+
+  .searchspace-compare {
+    padding-left: 0;
+    border-left: 0;
+    padding-top: 0.85rem;
+    border-top: 1px solid var(--border);
+  }
+
+  .searchspace-pair {
+    grid-template-columns: 1fr;
+  }
+
   .layout {
     grid-template-columns: 1fr;
   }

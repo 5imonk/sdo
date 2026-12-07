@@ -164,9 +164,11 @@ export function joinTrials(searchRows, scoreByTrial, keys = HP_KEYS) {
       const v = num(row, key);
       if (Number.isFinite(v)) hparams[key] = v;
     }
+    const elapsed = num(row, "elapsed_s");
     return {
       trial,
       score: scoreByTrial.has(trial) ? scoreByTrial.get(trial) : NaN,
+      elapsed,
       hparams,
       rate: Number.isFinite(hparams.target_sampling_rate) ? hparams.target_sampling_rate : NaN,
       k: Number.isFinite(hparams.k) ? hparams.k : NaN,
