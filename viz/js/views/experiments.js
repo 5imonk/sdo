@@ -217,7 +217,11 @@ export async function mount(root) {
     open = false;
     const item = items.find((row) => row.id === experiment.value) || items[0];
     const budget = (await loadCsv("/" + item.budget)).rows[0] || {};
-    budgetLine.textContent = `${budget.n_trials} Trials · ${budget.search} · Seed ${budget.search_seed} · Validierung ${budget.val_fraction} auf ${budget.val_metric} (${budget.val_repeat_agg} ${budget.val_repeat_agg_param}) · ${budget.n_repeats} Seeds`;
+    const done = budget.trials_done && budget.trials_done !== budget.n_trials
+      ? `${budget.trials_done}/${budget.n_trials}`
+      : budget.n_trials;
+    const stopped = budget.stop_reason ? ` · Stopp ${budget.stop_reason}` : "";
+    budgetLine.textContent = `${done} Trials${stopped} · ${budget.search} · Seed ${budget.search_seed} · Validierung ${budget.val_fraction} auf ${budget.val_metric} (${budget.val_repeat_agg} ${budget.val_repeat_agg_param}) · ${budget.n_repeats} Seeds`;
     if ([...kpi.options].some((option) => option.value === budget.val_metric)) kpi.value = budget.val_metric;
     if (budget.val_repeat_agg) agg.value = budget.val_repeat_agg;
     param.value = budget.val_repeat_agg_param ?? "";

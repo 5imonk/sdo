@@ -54,6 +54,10 @@ export const DEFAULTS = {
   tpe_init: "random",
   tpe_random: "0.25",
   de_population: "20",
+  stop_patience: "",
+  stop_min_delta: "0",
+  stop_plateau_window: "",
+  stop_plateau_rel: "",
   experiment: false,
   val_fraction: "0.5",
   test_continue: false,
@@ -351,6 +355,10 @@ export const HELP = {
   "tpe-init": "Startphase gleichverteilt oder mit derselben Sobol-Folge wie sample sobol.",
   "tpe-random": "Wahrscheinlichkeit eines gleichverteilten Vorschlags, nachdem die Startphase vorbei ist.",
   "de-population": "Größe der DE-Population. So viele Trials füllen sie, danach ersetzt ein besserer Punkt einen schlechteren.",
+  "stop-patience": "Abbruch, wenn der beste KPI seit so vielen abgeschlossenen Trials nicht mehr um stop-min-delta steigt. n-trials bleibt das Maximum. Leer lässt die Regel aus.",
+  "stop-min-delta": "Mindestzuwachs der KPI, der die Patience zurücksetzt. 0 zählt jede Verbesserung.",
+  "stop-plateau-window": "Fenster abgeschlossener Trials für das relative Plateau. Zusammen mit stop-plateau-rel. Leer lässt die Regel aus.",
+  "stop-plateau-rel": "Abbruch, wenn der relative Zuwachs des bisherigen Besten über das Fenster darunter liegt. 0.01 ist ein Prozent.",
   viz: "viz schreibt den Scatter, no-viz lässt ihn weg. Eine Suche schreibt keinen Scatter.",
 };
 
@@ -554,6 +562,19 @@ export function flagArgs(params) {
     }
     if (params.search === "de") {
       args.push("--de-population", String(params.de_population || "20").trim());
+    }
+    if (params.search === "tpe" || params.search === "de") {
+      const patience = String(params.stop_patience || "").trim();
+      if (patience) {
+        args.push("--stop-patience", patience);
+        const delta = String(params.stop_min_delta || "").trim();
+        if (delta && delta !== "0") args.push("--stop-min-delta", delta);
+      }
+      const window = String(params.stop_plateau_window || "").trim();
+      const rel = String(params.stop_plateau_rel || "").trim();
+      if (window && rel) {
+        args.push("--stop-plateau-window", window, "--stop-plateau-rel", rel);
+      }
     }
   }
   const logNames = [];

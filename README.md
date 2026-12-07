@@ -231,7 +231,14 @@ Without `--search`, `--k` / `--x` / `--t` / `--chi` / `--zeta` / `--rho` / `--ta
 
 `--log-scale` takes a comma list of float parameters that are `lo:hi` ranges with `lo > 0`: `t`, `chi`, `zeta`, `rho`, `target-sampling-rate`, `neutral-ratio`, `max-weight`. Integer `k`, `x`, and `e` stay linear.
 
-`tpe` uses multivariate Tree-structured Parzen Estimators ([`optimizer`](https://crates.io/crates/optimizer)) and **maximizes** `--metric`. After suggesting `k`, `x` is capped to `≤ k`. Invalid combos are skipped (grid), redrawn (random, up to 100 attempts per trial), or failed-and-retried without counting toward the budget (TPE). `--seed` is the model RNG; `--search-seed` (default `0`) seeds random draws / the TPE sampler. `--n-trials` is required for `random` and `tpe`, forbidden for `grid`.
+`tpe` uses multivariate Tree-structured Parzen Estimators ([`optimizer`](https://crates.io/crates/optimizer)) and **maximizes** `--metric`. `de` is differential evolution. After suggesting `k`, `x` is capped to `≤ k`. Invalid combos are skipped (grid), redrawn (random, up to 100 attempts per trial), or failed-and-retried without counting toward the budget (TPE and DE). `--seed` is the model RNG; `--search-seed` (default `0`) seeds random draws / the sampler. `--n-trials` is required for `random`, `tpe`, and `de`, and forbidden for `grid`. It is the maximum number of completed trials.
+
+TPE and DE can stop earlier. The same flags apply to a standalone search and to the validation search inside `--experiment`. Neither rule runs during the TPE startup (`--tpe-startup`) or the first DE generation (`--de-population`).
+
+- `--stop-patience N` stops after `N` completed trials with no new best. `--stop-min-delta D` (default `0`) is the gain that counts as an improvement: `score > best + D`.
+- `--stop-plateau-window W` and `--stop-plateau-rel R` stop when `(best_now - best_W_ago) / max(|best_W_ago|, 1e-8) < R`. `R = 0.01` is a 1% relative gain. The two flags are set together.
+
+If both rules are set, the one that fires first ends the run, and never after more than `--n-trials` trials. `search.md` records `trials-done`, the stop reason (`budget`, `patience`, or `plateau`), and the policy. An experiment's `budget.csv` keeps `n_trials` as that maximum and adds `trials_done` plus the same stop columns.
 
 Output under the usual report root (`search.html`, `search.csv`, `search_detail.csv`, `search.md`). Search does not write `index.html`, so a later evaluation in the same folder does not replace the search page. `search.csv` is one row per trial (best first); `search_detail.csv` is one row per trial × dataset. Both include `target_sampling_rate`, `neutral_ratio`, `max_weight`, and `e`; Markdown/HTML show the rate as `rate`. Evaluation summaries (`summary.csv` / `summary.md` / `index.html`) record the same hyperparameters plus `batch_mode`, `weighted_sampling`, `weighted_observe`, `ratio_agg`, and `reverse_warmup`. `--batch-mode` / `--chunk-size` / `--score-offset` / `--ratio-agg` / `--reverse-warmup` apply to search as well as a single evaluation. The report headers name `score-offset`.
 

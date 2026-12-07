@@ -6,6 +6,7 @@ mod metrics;
 mod report;
 mod scatter;
 mod slots;
+mod stop;
 mod tpe_search;
 
 use anyhow::{bail, Context, Result};
@@ -293,6 +294,23 @@ struct Args {
     #[arg(long, default_value_t = 20)]
     de_population: usize,
 
+    /// Stop TPE or DE after this many completed trials without a new best.
+    /// `--n-trials` stays the maximum.
+    #[arg(long)]
+    stop_patience: Option<usize>,
+
+    /// Minimum KPI gain that resets `--stop-patience`.
+    #[arg(long, default_value_t = 0.0)]
+    stop_min_delta: f64,
+
+    /// Lookback of the running best for the relative plateau rule.
+    #[arg(long)]
+    stop_plateau_window: Option<usize>,
+
+    /// Stop when the relative gain of the best over `--stop-plateau-window` is below this.
+    #[arg(long)]
+    stop_plateau_rel: Option<f64>,
+
     /// Float ranges drawn uniformly in log space. Names: `t`, `chi`, `zeta`, `rho`,
     /// `target-sampling-rate`, `neutral-ratio`, `max-weight`, `outlier-ref-ratio`.
     /// Each must be a `lo:hi` range with `lo > 0`.
@@ -577,6 +595,52 @@ fn search_space(args: &Args) -> Result<SearchSpace> {
         space.apply_log_scale(&args.log_scale)?;
     }
     Ok(space)
+}
+
+fn stop_policy(args: &Args) -> Result<stop::StopPolicy> {
+    let optimizer = matches!(args.search, Some(SearchMode::Tpe | SearchMode::De));
+    let asked = args.stop_patience.is_some()
+        || args.stop_plateau_window.is_some()
+        || args.stop_plateau_rel.is_some()
+        || args.stop_min_delta != 0.0;
+    if asked && !optimizer {
+        bail!("--stop-patience and --stop-plateau-* are only valid with --search tpe or --search de");
+    }
+    if let Some(n) = args.stop_patience {
+        if n < 1 {
+            bail!("--stop-patience must be >= 1");
+        }
+    }
+    if args.stop_min_delta < 0.0 {
+        bail!("--stop-min-delta must be >= 0");
+    }
+    if args.stop_min_delta > 0.0 && args.stop_patience.is_none() {
+        bail!("--stop-min-delta requires --stop-patience");
+    }
+    match (args.stop_plateau_window, args.stop_plateau_rel) {
+        (None, None) => {}
+        (Some(w), Some(rel)) => {
+            if w < 1 {
+                bail!("--stop-plateau-window must be >= 1");
+            }
+            if !(rel > 0.0) {
+                bail!("--stop-plateau-rel must be > 0");
+            }
+        }
+        _ => bail!("--stop-plateau-window and --stop-plateau-rel must be set together"),
+    }
+    let burn_in = match args.search {
+        Some(SearchMode::Tpe) => args.tpe_startup,
+        Some(SearchMode::De) => args.de_population,
+        _ => 0,
+    };
+    Ok(stop::StopPolicy {
+        patience: args.stop_patience,
+        min_delta: args.stop_min_delta,
+        plateau_window: args.stop_plateau_window,
+        plateau_rel: args.stop_plateau_rel.unwrap_or(0.0),
+        burn_in,
+    })
 }
 
 fn collect_files(args: &Args) -> Result<Vec<PathBuf>> {
@@ -1578,6 +1642,14 @@ enum ExperimentBest {
 struct BaselineSearch {
     sequence: Vec<baselines::search::BaselineParams>,
     best: baselines::search::BaselineParams,
+    trials_done: usize,
+    stop: stop::StopReason,
+}
+
+struct SdoSearch {
+    sequence: Vec<HParams>,
+    trials_done: usize,
+    stop: stop::StopReason,
 }
 
 fn cli_baseline(args: &Args) -> baselines::search::CliBaseline {
@@ -1649,9 +1721,11 @@ fn run_baseline_search_into(
             }
         }
     }
+    let policy = stop_policy(args)?;
     let mut details = Vec::new();
     let mut scored: Vec<(baselines::search::BaselineParams, SearchTrialRow)> = Vec::new();
     let n_hp;
+    let mut optimizer_done: Option<(usize, stop::StopReason)> = None;
     let evaluate = |trial_no: usize,
                     n_trials: usize,
                     params: &baselines::search::BaselineParams,
@@ -1815,7 +1889,7 @@ fn run_baseline_search_into(
             SearchMode::Tpe => {
                 let n = args.n_trials.unwrap();
                 n_hp = n;
-                baselines::search::run_tpe(
+                let run = baselines::search::run_tpe(
                     &space,
                     n,
                     args.search_seed,
@@ -1825,6 +1899,7 @@ fn run_baseline_search_into(
                         init_sobol: args.tpe_init == TpeInit::Sobol,
                         random_frac: args.tpe_random,
                     },
+                    policy,
                     |trial_no, n_trials, params| {
                         match evaluate(trial_no, n_trials, params, &mut details) {
                             Some(row) => {
@@ -1844,15 +1919,17 @@ fn run_baseline_search_into(
                         }
                     },
                 )?;
+                optimizer_done = Some((run.completed.len(), run.stop));
             }
             SearchMode::De => {
                 let n = args.n_trials.unwrap();
                 n_hp = n;
-                baselines::search::run_de(
+                let run = baselines::search::run_de(
                     &space,
                     n,
                     args.search_seed,
                     Some(args.de_population),
+                    policy,
                     |trial_no, n_trials, params| {
                         match evaluate(trial_no, n_trials, params, &mut details) {
                             Some(row) => {
@@ -1872,9 +1949,11 @@ fn run_baseline_search_into(
                         }
                     },
                 )?;
+                optimizer_done = Some((run.completed.len(), run.stop));
             }
         }
     }
+    let (trials_done, stop_reason) = optimizer_done.unwrap_or((n_hp, stop::StopReason::Budget));
     if scored.is_empty() {
         bail!("search produced no completed trials");
     }
@@ -1973,6 +2052,12 @@ fn run_baseline_search_into(
             out_dir: args.out_dir.display().to_string(),
             file: args.file.as_ref().map(|p| p.display().to_string()),
             glob: args.glob.clone(),
+            trials_done,
+            stop_reason: optimizer_stop_label(mode, stop_reason),
+            stop_patience: args.stop_patience,
+            stop_min_delta: args.stop_patience.map(|_| args.stop_min_delta),
+            stop_plateau_window: args.stop_plateau_window,
+            stop_plateau_rel: args.stop_plateau_rel,
         },
         &resume.prior_detail,
     )?;
@@ -1981,7 +2066,26 @@ fn run_baseline_search_into(
     }
     let best = scored[0].0.clone();
     eprintln!("best trial {}: {}", owned_rows[0].trial, best.brief());
-    Ok(BaselineSearch { sequence, best })
+    if stop_reason != stop::StopReason::Budget {
+        eprintln!(
+            "stopped after {trials_done}/{n_hp} trials ({})",
+            stop_reason.as_str()
+        );
+    }
+    Ok(BaselineSearch {
+        sequence,
+        best,
+        trials_done,
+        stop: stop_reason,
+    })
+}
+
+fn optimizer_stop_label(mode: SearchMode, reason: stop::StopReason) -> String {
+    if matches!(mode, SearchMode::Tpe | SearchMode::De) {
+        reason.as_str().to_string()
+    } else {
+        String::new()
+    }
 }
 
 fn clone_trial(row: &SearchTrialRow) -> SearchTrialRow {
@@ -2033,7 +2137,7 @@ fn run_search_into(
     report_root: &Path,
     holdout: Option<Holdout>,
     replay: Option<&[HParams]>,
-) -> Result<Vec<HParams>> {
+) -> Result<SdoSearch> {
     if args.trial_out.is_some() {
         bail!("--trial-out cannot be combined with --search");
     }
@@ -2077,9 +2181,11 @@ fn run_search_into(
         eprintln!("note: --viz-seed is unused with --search (no scatter player)");
     }
 
+    let policy = stop_policy(args)?;
     let mut trial_rows = Vec::new();
     let mut details = Vec::new();
     let n_hp;
+    let mut optimizer_done: Option<(usize, stop::StopReason)> = None;
 
     if let Some(fixed) = replay {
         n_hp = fixed.len();
@@ -2133,7 +2239,7 @@ fn run_search_into(
             let n = args.n_trials.unwrap();
             n_hp = n;
             trial_rows.reserve(n);
-            tpe_search::run_tpe_search_with(
+            let run = tpe_search::run_tpe_search_with(
                 &space,
                 n,
                 args.search_seed,
@@ -2143,6 +2249,7 @@ fn run_search_into(
                     init_sobol: args.tpe_init == TpeInit::Sobol,
                     random_frac: args.tpe_random,
                 },
+                policy,
                 |trial_no, n_trials, hp| {
                 match eval_trial_across_files(
                     args,
@@ -2169,16 +2276,18 @@ fn run_search_into(
                     None => Ok(None),
                 }
             })?;
+            optimizer_done = Some((run.completed.len(), run.stop));
         }
         SearchMode::De => {
             let n = args.n_trials.unwrap();
             n_hp = n;
             trial_rows.reserve(n);
-            tpe_search::run_de_search(
+            let run = tpe_search::run_de_search(
                 &space,
                 n,
                 args.search_seed,
                 Some(args.de_population),
+                policy,
                 |trial_no, n_trials, hp| {
                     match eval_trial_across_files(
                         args,
@@ -2206,10 +2315,12 @@ fn run_search_into(
                     }
                 },
             )?;
+            optimizer_done = Some((run.completed.len(), run.stop));
         }
     }
     }
 
+    let (trials_done, stop_reason) = optimizer_done.unwrap_or((n_hp, stop::StopReason::Budget));
     if trial_rows.is_empty() {
         bail!("search produced no completed trials");
     }
@@ -2298,6 +2409,12 @@ fn run_search_into(
                     }
                 }),
             glob: args.glob.clone(),
+            trials_done,
+            stop_reason: optimizer_stop_label(mode, stop_reason),
+            stop_patience: args.stop_patience,
+            stop_min_delta: args.stop_patience.map(|_| args.stop_min_delta),
+            stop_plateau_window: args.stop_plateau_window,
+            stop_plateau_rel: args.stop_plateau_rel,
         },
         &resume.prior_detail,
     )?;
@@ -2326,7 +2443,17 @@ fn run_search_into(
         "wrote {} (search.csv, search_detail.csv, search.md, search.html)",
         report_root.display()
     );
-    Ok(ordered)
+    if stop_reason != stop::StopReason::Budget {
+        eprintln!(
+            "stopped after {trials_done}/{n_hp} trials ({})",
+            stop_reason.as_str()
+        );
+    }
+    Ok(SdoSearch {
+        sequence: ordered,
+        trials_done,
+        stop: stop_reason,
+    })
 }
 
 #[cfg(test)]
@@ -2590,6 +2717,7 @@ fn run_experiment(args: &Args, files: &[PathBuf], report_root: &Path) -> Result<
     let mut sdo_sequence: Option<Vec<HParams>> = None;
     let mut baseline_sequences: Vec<(String, Vec<baselines::search::BaselineParams>)> = Vec::new();
     let mut n_trials_budget = 0usize;
+    let mut sampled: Option<(usize, stop::StopReason)> = None;
     for arm in &arms {
         let arm_args = apply_arm(args, arm)?;
         let dir = exp_dir.join(experiment::arm_slug(&arm.name));
@@ -2600,7 +2728,7 @@ fn run_experiment(args: &Args, files: &[PathBuf], report_root: &Path) -> Result<
         };
         eprintln!("experiment arm {} validation", arm.name);
         let best_model = if arm_args.algorithm == "sdo" {
-            let ordered = run_search_into(
+            let drawn = run_search_into(
                 &arm_args,
                 files,
                 &dir,
@@ -2608,7 +2736,8 @@ fn run_experiment(args: &Args, files: &[PathBuf], report_root: &Path) -> Result<
                 sdo_sequence.as_deref(),
             )?;
             if sdo_sequence.is_none() {
-                sdo_sequence = Some(ordered);
+                sdo_sequence = Some(drawn.sequence);
+                sampled = Some((drawn.trials_done, drawn.stop));
             }
             ExperimentBest::Sdo(best_hparams(&dir)?)
         } else {
@@ -2624,6 +2753,9 @@ fn run_experiment(args: &Args, files: &[PathBuf], report_root: &Path) -> Result<
                 replay.as_deref(),
             )?;
             if replay.is_none() {
+                if sampled.is_none() {
+                    sampled = Some((outcome.trials_done, outcome.stop));
+                }
                 baseline_sequences.push((arm_args.algorithm.clone(), outcome.sequence));
             }
             ExperimentBest::Baseline(outcome.best)
@@ -2681,15 +2813,23 @@ fn run_experiment(args: &Args, files: &[PathBuf], report_root: &Path) -> Result<
         experiment::write_seeds(&dir, "test.csv", &seed_rows)?;
     }
     let (val_agg, val_param) = validation_repeat(args);
+    let (trials_done, stop_reason) = sampled.unwrap_or((n_trials_budget, stop::StopReason::Budget));
+    let mode = args.search.expect("search mode");
     let budget = experiment::ExperimentBudget {
-        n_trials: n_trials_budget,
-        search: args.search.expect("search mode").as_str().to_string(),
+        n_trials: args.n_trials.unwrap_or(n_trials_budget),
+        search: mode.as_str().to_string(),
         search_seed: args.search_seed,
         fraction,
         val_metric: args.metric.as_str().to_string(),
         val_repeat_agg: val_agg.as_str().to_string(),
         val_repeat_agg_param: val_param,
         n_repeats: args.n_repeats,
+        trials_done,
+        stop_reason: optimizer_stop_label(mode, stop_reason),
+        stop_patience: args.stop_patience,
+        stop_min_delta: args.stop_patience.map(|_| args.stop_min_delta),
+        stop_plateau_window: args.stop_plateau_window,
+        stop_plateau_rel: args.stop_plateau_rel,
     };
     experiment::write_budget(&exp_dir, &budget)?;
     eprintln!("wrote {}", exp_dir.display());

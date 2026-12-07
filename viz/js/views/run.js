@@ -345,7 +345,38 @@ export async function mount(root) {
     el("summary", { text: "Differential Evolution" }),
     dePopWrap,
   ]);
-  searchBar.append(heading("Suche", searchMode.wrap), trialsWrap, tpePanel, dePanel, searchMore);
+  const stopPatience = el("input", { type: "text", id: "f-stop-patience", value: state.params.stop_patience || "" });
+  const stopDelta = el("input", { type: "text", id: "f-stop-min-delta", value: state.params.stop_min_delta || "0" });
+  const stopWindow = el("input", {
+    type: "text",
+    id: "f-stop-plateau-window",
+    value: state.params.stop_plateau_window || "",
+  });
+  const stopRel = el("input", {
+    type: "text",
+    id: "f-stop-plateau-rel",
+    value: state.params.stop_plateau_rel || "",
+  });
+  const stopPanel = el("details", { className: "subpanel" }, [
+    el("summary", { text: "Abbruch" }),
+    el("div", { className: "control", "data-field": "stop-patience" }, [
+      paramLabel("stop-patience", "stop-patience", { for: "f-stop-patience" }),
+      stopPatience,
+    ]),
+    el("div", { className: "control", "data-field": "stop-min-delta" }, [
+      paramLabel("stop-min-delta", "stop-min-delta", { for: "f-stop-min-delta" }),
+      stopDelta,
+    ]),
+    el("div", { className: "control", "data-field": "stop-plateau-window" }, [
+      paramLabel("stop-plateau-window", "stop-plateau-window", { for: "f-stop-plateau-window" }),
+      stopWindow,
+    ]),
+    el("div", { className: "control", "data-field": "stop-plateau-rel" }, [
+      paramLabel("stop-plateau-rel", "stop-plateau-rel", { for: "f-stop-plateau-rel" }),
+      stopRel,
+    ]),
+  ]);
+  searchBar.append(heading("Suche", searchMode.wrap), trialsWrap, tpePanel, dePanel, stopPanel, searchMore);
 
   const specWidgets = {};
 
@@ -1185,11 +1216,16 @@ export async function mount(root) {
     state.params.tpe_gamma = tpeGamma.value.trim();
     state.params.tpe_random = tpeRandom.value.trim();
     state.params.de_population = dePopulation.value.trim();
+    state.params.stop_patience = stopPatience.value.trim();
+    state.params.stop_min_delta = stopDelta.value.trim();
+    state.params.stop_plateau_window = stopWindow.value.trim();
+    state.params.stop_plateau_rel = stopRel.value.trim();
     const searching = state.params.search !== "off";
     searchBar.hidden = !searching;
     sampleWrap.hidden = method !== "random";
     tpePanel.hidden = method !== "tpe";
     dePanel.hidden = method !== "de";
+    stopPanel.hidden = method !== "tpe" && method !== "de";
     if (searching) {
       if (prev === "off") {
         savedScatter = {
@@ -1221,7 +1257,7 @@ export async function mount(root) {
     }
     for (const widget of Object.values(specWidgets)) widget.sync();
   }
-  for (const node of [nTrials, searchSeed, tpeStartup, tpeGamma, tpeRandom, dePopulation]) {
+  for (const node of [nTrials, searchSeed, tpeStartup, tpeGamma, tpeRandom, dePopulation, stopPatience, stopDelta, stopWindow, stopRel]) {
     node.addEventListener("input", () => {
       syncSearch();
       refreshPreview();
@@ -1304,6 +1340,10 @@ export async function mount(root) {
     tpeGamma.value = next.tpe_gamma;
     tpeRandom.value = next.tpe_random;
     dePopulation.value = next.de_population || "20";
+    stopPatience.value = next.stop_patience || "";
+    stopDelta.value = next.stop_min_delta || "0";
+    stopWindow.value = next.stop_plateau_window || "";
+    stopRel.value = next.stop_plateau_rel || "";
     nTrials.value = next.n_trials;
     searchSeed.value = next.search_seed;
     metric.value = next.metric;
@@ -1708,6 +1748,10 @@ const TEXT_KEYS = [
   "tpe_init",
   "tpe_random",
   "de_population",
+  "stop_patience",
+  "stop_min_delta",
+  "stop_plateau_window",
+  "stop_plateau_rel",
   "initial_points",
   "val_fraction",
   "test_score_offset",

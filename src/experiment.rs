@@ -115,12 +115,22 @@ pub struct ExperimentBudget {
     pub val_repeat_agg: String,
     pub val_repeat_agg_param: f64,
     pub n_repeats: usize,
+    /// Completed validation trials. At most `n_trials`.
+    pub trials_done: usize,
+    /// `budget`, `patience`, `plateau`, or empty when the search is not TPE or DE.
+    pub stop_reason: String,
+    pub stop_patience: Option<usize>,
+    pub stop_min_delta: Option<f64>,
+    pub stop_plateau_window: Option<usize>,
+    pub stop_plateau_rel: Option<f64>,
 }
 
 pub fn write_budget(dir: &Path, budget: &ExperimentBudget) -> Result<()> {
     fs::create_dir_all(dir)?;
+    let opt_usize = |value: Option<usize>| value.map(|n| n.to_string()).unwrap_or_default();
+    let opt_f64 = |value: Option<f64>| value.map(fmt).unwrap_or_default();
     let csv = format!(
-        "n_trials,search,search_seed,val_fraction,val_metric,val_repeat_agg,val_repeat_agg_param,n_repeats\n{},{},{},{},{},{},{},{}\n",
+        "n_trials,search,search_seed,val_fraction,val_metric,val_repeat_agg,val_repeat_agg_param,n_repeats,trials_done,stop_reason,stop_patience,stop_min_delta,stop_plateau_window,stop_plateau_rel\n{},{},{},{},{},{},{},{},{},{},{},{},{},{}\n",
         budget.n_trials,
         budget.search,
         budget.search_seed,
@@ -129,6 +139,12 @@ pub fn write_budget(dir: &Path, budget: &ExperimentBudget) -> Result<()> {
         budget.val_repeat_agg,
         fmt(budget.val_repeat_agg_param),
         budget.n_repeats,
+        budget.trials_done,
+        budget.stop_reason,
+        opt_usize(budget.stop_patience),
+        opt_f64(budget.stop_min_delta),
+        opt_usize(budget.stop_plateau_window),
+        opt_f64(budget.stop_plateau_rel),
     );
     fs::write(dir.join("budget.csv"), csv)?;
     Ok(())

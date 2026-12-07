@@ -179,6 +179,39 @@ pub struct SearchMeta {
     pub file: Option<String>,
     /// `--glob` selector used for the search (mutually exclusive with `file`).
     pub glob: Option<String>,
+    /// Completed trials in this optimizer run. For TPE and DE this can be below `n_trials`.
+    pub trials_done: usize,
+    /// `budget`, `patience`, or `plateau`. Empty for grid and random.
+    pub stop_reason: String,
+    pub stop_patience: Option<usize>,
+    pub stop_min_delta: Option<f64>,
+    pub stop_plateau_window: Option<usize>,
+    pub stop_plateau_rel: Option<f64>,
+}
+
+fn optimizer_stop_line(meta: &SearchMeta) -> String {
+    if meta.mode != crate::grid::SearchMode::Tpe && meta.mode != crate::grid::SearchMode::De {
+        return String::new();
+    }
+    let num = |value: Option<usize>| value.map(|n| n.to_string()).unwrap_or_else(|| "off".into());
+    let delta = meta
+        .stop_min_delta
+        .map(|value| value.to_string())
+        .unwrap_or_else(|| "off".into());
+    let rel = meta
+        .stop_plateau_rel
+        .map(|value| value.to_string())
+        .unwrap_or_else(|| "off".into());
+    format!(
+        "trials-done: `{}` / `{}` · stop: `{}` · stop-patience: `{}` · stop-min-delta: `{}` · stop-plateau-window: `{}` · stop-plateau-rel: `{}`\n\n",
+        meta.trials_done,
+        meta.n_trials,
+        meta.stop_reason,
+        num(meta.stop_patience),
+        delta,
+        num(meta.stop_plateau_window),
+        rel,
+    )
 }
 
 pub fn plot_label_hist(path: &Path, y_pred: &[i64]) -> Result<()> {
@@ -721,6 +754,7 @@ pub fn write_search_reports(
         meta.tpe_random,
         meta.de_population,
     ));
+    md.push_str(&optimizer_stop_line(meta));
     md.push_str(&extension_note(out_dir));
     md.push_str("| trial | k | x | t | chi | zeta | rho | rate | neutral | max_w | e | median ARI | median NMI | median purity | median TS |\n");
     md.push_str("|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|\n");
@@ -984,6 +1018,7 @@ fn write_baseline_search_reports(
         meta.n_trials,
         meta.search_seed,
     ));
+    md.push_str(&optimizer_stop_line(meta));
     md.push_str(&extension_note(out_dir));
     md.push_str(
         "Quantiles `time_window_q` and `max_micro_q` sit in [0, 1]. Per file, the time window is that position in [10, 0.1 · n] and max micro-clusters is that position in [5κ, 20κ]. κ is the number of non-noise ground-truth labels. Resolved values are in `search_detail.csv`.\n\n",

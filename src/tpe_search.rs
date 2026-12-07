@@ -14,6 +14,12 @@ use rand::SeedableRng;
 use rand_chacha::ChaCha8Rng;
 
 use crate::grid::{sample_random, FloatSpec, HParams, SearchSpace, UsizeSpec};
+use crate::stop::{StopPolicy, StopReason};
+
+pub struct OptimizerRun<T> {
+    pub completed: Vec<(usize, T, f64)>,
+    pub stop: StopReason,
+}
 
 const MAX_RESAMPLE: usize = 100;
 
@@ -283,11 +289,18 @@ pub fn run_tpe_search<F>(
     n_trials: usize,
     search_seed: u64,
     evaluate: F,
-) -> Result<Vec<(usize, HParams, f64)>>
+) -> Result<OptimizerRun<HParams>>
 where
     F: FnMut(usize, usize, &HParams) -> Result<Option<f64>>,
 {
-    run_tpe_search_with(space, n_trials, search_seed, TpeOptions::default(), evaluate)
+    run_tpe_search_with(
+        space,
+        n_trials,
+        search_seed,
+        TpeOptions::default(),
+        StopPolicy::default(),
+        evaluate,
+    )
 }
 
 /// Same as [`run_tpe_search`] with explicit startup, gamma, Sobol init, and random fraction.
@@ -296,8 +309,9 @@ pub fn run_tpe_search_with<F>(
     n_trials: usize,
     search_seed: u64,
     options: TpeOptions,
+    stop: StopPolicy,
     mut evaluate: F,
-) -> Result<Vec<(usize, HParams, f64)>>
+) -> Result<OptimizerRun<HParams>>
 where
     F: FnMut(usize, usize, &HParams) -> Result<Option<f64>>,
 {
@@ -335,7 +349,15 @@ where
         startup: options.startup,
         space: space.clone(),
     };
-    run_scored_loop(&slots, &study, n_trials, "TPE search", Some(&mut explore), &mut evaluate)
+    run_scored_loop(
+        &slots,
+        &study,
+        n_trials,
+        "TPE search",
+        Some(&mut explore),
+        stop,
+        &mut evaluate,
+    )
 }
 
 /// Differential evolution. The sampler keeps a population, so several good regions can survive.
@@ -345,8 +367,9 @@ pub fn run_de_search<F>(
     n_trials: usize,
     search_seed: u64,
     population: Option<usize>,
+    stop: StopPolicy,
     evaluate: F,
-) -> Result<Vec<(usize, HParams, f64)>>
+) -> Result<OptimizerRun<HParams>>
 where
     F: FnMut(usize, usize, &HParams) -> Result<Option<f64>>,
 {
@@ -363,7 +386,7 @@ where
     }
     // DE replaces a parent only when the trial value is smaller. Minimize `-score`.
     let study: Study<f64> = Study::builder().minimize().sampler(builder.build()).build();
-    run_scored_loop(&slots, &study, n_trials, "DE search", None, evaluate)
+    run_scored_loop(&slots, &study, n_trials, "DE search", None, stop, evaluate)
 }
 
 struct Explore {
@@ -379,8 +402,9 @@ fn run_scored_loop<F>(
     n_trials: usize,
     label: &str,
     mut explore: Option<&mut Explore>,
+    stop: StopPolicy,
     mut evaluate: F,
-) -> Result<Vec<(usize, HParams, f64)>>
+) -> Result<OptimizerRun<HParams>>
 where
     F: FnMut(usize, usize, &HParams) -> Result<Option<f64>>,
 {
@@ -430,13 +454,26 @@ where
                 }
                 study.complete_trial(trial, -score);
                 completed.push((trial_no, hp, score));
+                if completed.len() >= n_trials {
+                    break;
+                }
+                let scores: Vec<f64> = completed.iter().map(|(_, _, score)| *score).collect();
+                if let Some(reason) = stop.early(&scores) {
+                    return Ok(OptimizerRun {
+                        completed,
+                        stop: reason,
+                    });
+                }
             }
             None => {
                 study.fail_trial(trial, "no successful dataset runs");
             }
         }
     }
-    Ok(completed)
+    Ok(OptimizerRun {
+        completed,
+        stop: StopReason::Budget,
+    })
 }
 
 #[cfg(test)]
@@ -484,9 +521,10 @@ mod tests {
         };
         // Score prefers larger zeta; TPE should find something above mid after a few trials.
         let outcomes = run_tpe_search(&space, 24, 7, |_no, _n, hp| Ok(Some(hp.zeta))).unwrap();
-        assert_eq!(outcomes.len(), 24);
-        assert!(outcomes.iter().all(|(_, hp, _)| hp.is_valid()));
+        assert_eq!(outcomes.completed.len(), 24);
+        assert!(outcomes.completed.iter().all(|(_, hp, _)| hp.is_valid()));
         let best = outcomes
+            .completed
             .iter()
             .map(|(_, _, s)| *s)
             .fold(f64::NEG_INFINITY, f64::max);
@@ -528,10 +566,11 @@ mod tests {
                 init_sobol: true,
                 random_frac: 0.0,
             },
+            StopPolicy::default(),
             |_no, _n, hp| Ok(Some(hp.zeta)),
         )
         .unwrap();
-        let suggested: Vec<_> = outcomes.into_iter().map(|(_, hp, _)| hp).collect();
+        let suggested: Vec<_> = outcomes.completed.into_iter().map(|(_, hp, _)| hp).collect();
         assert_eq!(suggested, sobol);
     }
 
@@ -548,10 +587,11 @@ mod tests {
                 init_sobol: false,
                 random_frac: 1.0,
             },
+            StopPolicy::default(),
             |_no, _n, _hp| Ok(Some(0.0)),
         )
         .unwrap();
-        let mut zeta: Vec<_> = outcomes.iter().map(|(_, hp, _)| hp.zeta).collect();
+        let mut zeta: Vec<_> = outcomes.completed.iter().map(|(_, hp, _)| hp.zeta).collect();
         zeta.sort_by(|a, b| a.partial_cmp(b).unwrap());
         let span = zeta.last().unwrap() - zeta.first().unwrap();
         assert!(span > 0.2, "zeta span {span} should stay wide when every trial is uniform");
@@ -559,9 +599,19 @@ mod tests {
 
     #[test]
     fn de_search_maximizes_simple_objective() {
-        let outcomes = run_de_search(&zeta_space(), 24, 9, Some(8), |_no, _n, hp| Ok(Some(hp.zeta))).unwrap();
-        assert_eq!(outcomes.len(), 24);
+        let outcomes = run_de_search(
+            &zeta_space(),
+            24,
+            9,
+            Some(8),
+            StopPolicy::default(),
+            |_no, _n, hp| Ok(Some(hp.zeta)),
+        )
+        .unwrap();
+        assert_eq!(outcomes.completed.len(), 24);
+        assert_eq!(outcomes.stop, StopReason::Budget);
         let best = outcomes
+            .completed
             .iter()
             .map(|(_, _, score)| *score)
             .fold(f64::NEG_INFINITY, f64::max);

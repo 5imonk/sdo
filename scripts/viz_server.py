@@ -933,6 +933,45 @@ def parse_spec(key: str, flag: str, raw: object, *, integer: bool, core: bool, s
     return {"flag": flag, "arg": value, "log": False, "range": False}
 
 
+def parse_stop(body: dict, search: str) -> dict:
+    empty = {
+        "stop_patience": "",
+        "stop_min_delta": "0",
+        "stop_plateau_window": "",
+        "stop_plateau_rel": "",
+    }
+    if search not in ("tpe", "de"):
+        return empty
+    patience = body.get("stop_patience")
+    if patience not in (None, ""):
+        empty["stop_patience"] = parse_number(
+            patience, "stop-patience", integer=True, bounds=(1, 10_000)
+        )
+    delta = body.get("stop_min_delta")
+    if delta not in (None, ""):
+        text = parse_number(delta, "stop-min-delta")
+        if float(text) < 0.0:
+            raise ValueError("stop-min-delta muss >= 0 sein")
+        empty["stop_min_delta"] = text
+    if empty["stop_min_delta"] not in ("", "0") and not empty["stop_patience"]:
+        raise ValueError("stop-min-delta braucht stop-patience")
+    window = body.get("stop_plateau_window")
+    rel = body.get("stop_plateau_rel")
+    has_window = window not in (None, "")
+    has_rel = rel not in (None, "")
+    if has_window != has_rel:
+        raise ValueError("stop-plateau-window und stop-plateau-rel nur gemeinsam")
+    if has_window:
+        empty["stop_plateau_window"] = parse_number(
+            window, "stop-plateau-window", integer=True, bounds=(1, 10_000)
+        )
+        text = parse_number(rel, "stop-plateau-rel")
+        if not float(text) > 0.0:
+            raise ValueError("stop-plateau-rel muss > 0 sein")
+        empty["stop_plateau_rel"] = text
+    return empty
+
+
 def validate_params(body: dict) -> dict:
     search = body.get("search", "off")
     if search not in ("off", "random", "tpe", "de"):
@@ -967,6 +1006,7 @@ def validate_params(body: dict) -> dict:
     params["de_population"] = parse_number(
         raw_pop, "de-population", integer=True, bounds=INT_FIELDS["de_population"]
     )
+    params.update(parse_stop(body, search))
     if search != "off":
         params["n_trials"] = parse_number(body.get("n_trials"), "n-trials", integer=True, bounds=INT_FIELDS["n_trials"])
         params["search_seed"] = parse_number(
@@ -1326,6 +1366,20 @@ def flag_args(params: dict) -> list[str]:
             )
         if params["search"] == "de":
             args.extend(["--de-population", params.get("de_population", "20")])
+        if params["search"] in ("tpe", "de"):
+            if params.get("stop_patience"):
+                args.extend(["--stop-patience", params["stop_patience"]])
+                if params.get("stop_min_delta") not in (None, "", "0"):
+                    args.extend(["--stop-min-delta", params["stop_min_delta"]])
+            if params.get("stop_plateau_window") and params.get("stop_plateau_rel"):
+                args.extend(
+                    [
+                        "--stop-plateau-window",
+                        params["stop_plateau_window"],
+                        "--stop-plateau-rel",
+                        params["stop_plateau_rel"],
+                    ]
+                )
     for spec in params["specs"]:
         args.extend([f"--{spec['flag']}", spec["arg"]])
     if params["log_scale"]:

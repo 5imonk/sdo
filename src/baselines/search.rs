@@ -18,7 +18,8 @@ use rand::SeedableRng;
 use rand_chacha::ChaCha8Rng;
 
 use crate::grid::{quantize_search_float, FloatSpec, UsizeSpec};
-use crate::tpe_search::TpeOptions;
+use crate::stop::{StopPolicy, StopReason};
+use crate::tpe_search::{OptimizerRun, TpeOptions};
 
 const MAX_RESAMPLE: usize = 100;
 const XI: usize = 10;
@@ -831,8 +832,9 @@ pub fn run_tpe<F>(
     n_trials: usize,
     search_seed: u64,
     options: TpeOptions,
+    stop: StopPolicy,
     evaluate: F,
-) -> Result<Vec<(usize, BaselineParams, f64)>>
+) -> Result<OptimizerRun<BaselineParams>>
 where
     F: FnMut(usize, usize, &BaselineParams) -> Result<Option<f64>>,
 {
@@ -860,7 +862,16 @@ where
         options.random_frac,
         options.startup,
     ));
-    run_loop(space, &slots, &study, n_trials, "TPE search", &mut explore, evaluate)
+    run_loop(
+        space,
+        &slots,
+        &study,
+        n_trials,
+        "TPE search",
+        &mut explore,
+        stop,
+        evaluate,
+    )
 }
 
 pub fn run_de<F>(
@@ -868,8 +879,9 @@ pub fn run_de<F>(
     n_trials: usize,
     search_seed: u64,
     population: Option<usize>,
+    stop: StopPolicy,
     evaluate: F,
-) -> Result<Vec<(usize, BaselineParams, f64)>>
+) -> Result<OptimizerRun<BaselineParams>>
 where
     F: FnMut(usize, usize, &BaselineParams) -> Result<Option<f64>>,
 {
@@ -885,7 +897,16 @@ where
         builder = builder.population_size(population);
     }
     let study: Study<f64> = Study::builder().minimize().sampler(builder.build()).build();
-    run_loop(space, &slots, &study, n_trials, "DE search", &mut None, evaluate)
+    run_loop(
+        space,
+        &slots,
+        &study,
+        n_trials,
+        "DE search",
+        &mut None,
+        stop,
+        evaluate,
+    )
 }
 
 fn run_loop<F>(
@@ -895,8 +916,9 @@ fn run_loop<F>(
     n_trials: usize,
     label: &str,
     explore: &mut Option<(ChaCha8Rng, f64, usize)>,
+    stop: StopPolicy,
     mut evaluate: F,
-) -> Result<Vec<(usize, BaselineParams, f64)>>
+) -> Result<OptimizerRun<BaselineParams>>
 where
     F: FnMut(usize, usize, &BaselineParams) -> Result<Option<f64>>,
 {
@@ -940,11 +962,24 @@ where
                 }
                 study.complete_trial(trial, -score);
                 completed.push((trial_no, params, score));
+                if completed.len() >= n_trials {
+                    break;
+                }
+                let scores: Vec<f64> = completed.iter().map(|(_, _, score)| *score).collect();
+                if let Some(reason) = stop.early(&scores) {
+                    return Ok(OptimizerRun {
+                        completed,
+                        stop: reason,
+                    });
+                }
             }
             None => study.fail_trial(trial, "no successful dataset runs"),
         }
     }
-    Ok(completed)
+    Ok(OptimizerRun {
+        completed,
+        stop: StopReason::Budget,
+    })
 }
 
 #[cfg(test)]
