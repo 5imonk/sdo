@@ -13,6 +13,8 @@ Kurzkontext für Arbeit an diesem Workspace. Fachliche Architektur: [ARCHITECTUR
 
 Im Ordner [`thesis/`](thesis/) liegt die LaTeX-Fassung der Thesis (`thesis.tex`). Sie ist für den größten Teil die fachliche Quelle dieses Codes: Semantik, Formeln und Begründungen dort nachschlagen, bevor Annahmen über die Implementierung getroffen werden. Code und Thesis können auseinanderlaufen; bei Widerspruch den Ist-Zustand im Code prüfen und die Abweichung nicht stillschweigend „korrigieren“.
 
+Das Repo der ursprünglichen Thesis-Implementierung liegt unter `../../Master_thesis/pysdoclust-stream` (`Repos/Master_thesis/pysdoclust-stream`). Dieser Workspace ist keine vollständige Kopie davon, folgt aber bei vielen Ideen sehr nah daran. Zum Abgleich der ursprünglichen Semantik dort nachsehen; Abweichungen hier nicht stillschweigend angleichen.
+
 ## Dokumentation aktuell halten
 
 Bei **architekturelevanten** Änderungen (Pipeline-Phasen, Cutoff-/RkNN-Semantik, öffentliche APIs, Config-Defaults, Crate-Grenzen, Dependency-Versionen von mtree) **dieselbe Session** aktualisieren:
