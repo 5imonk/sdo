@@ -1,6 +1,6 @@
 import { barChart, boxChart, destroyChart, el } from "../charts.js";
 import { CLUSTREAM_FIELDS, DBSTREAM_FIELDS, DENSTREAM_FIELDS, paramLine } from "../params.js";
-import { reportFilterBar } from "../report-path.js";
+import { classifyReport, reportFilterBar } from "../report-path.js";
 import { rememberViz } from "./viz.js";
 import { loadCsv } from "../csv.js";
 import { mountLogDock, unmountLogDock } from "../logdock.js";
@@ -1090,10 +1090,19 @@ function fileLink(path, ready, missing) {
 }
 
 function targetIdFor(reportId, targets) {
-  const base = String(reportId).replace(/^archive\//, "").replace(/\/(eval|search)\/[^/]+$/, "");
   const ids = new Set(targets.map((item) => item.id));
-  if (ids.has(base)) return base;
-  if (ids.has(`${base}.arff`)) return `${base}.arff`;
+  const dataset = classifyReport(reportId).dataset;
+  const base = String(reportId).replace(/^archive\//, "").replace(/\/(eval|search)\/[^/]+$/, "");
+  const parts = base.split("/").filter(Boolean);
+  const candidates = dataset ? [dataset] : [];
+  while (parts.length) {
+    candidates.push(parts.join("/"));
+    parts.pop();
+  }
+  for (const id of candidates) {
+    if (ids.has(id)) return id;
+    if (ids.has(`${id}.arff`)) return `${id}.arff`;
+  }
   return null;
 }
 
