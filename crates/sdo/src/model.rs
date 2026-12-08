@@ -321,9 +321,7 @@ impl SdoModel {
         indices.sort_by(|&a, &b| {
             let ca = self.count(a).unwrap_or(0.0);
             let cb = self.count(b).unwrap_or(0.0);
-            cb.partial_cmp(&ca)
-                .unwrap_or(std::cmp::Ordering::Equal)
-                .then_with(|| a.cmp(&b))
+            crate::cmp_f64(cb, ca).then_with(|| a.cmp(&b))
         });
         indices
     }

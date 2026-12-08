@@ -186,9 +186,7 @@ impl SdoStreamModel {
         indices.sort_by(|&a, &b| {
             let ca = self.faded_count_at(a, now);
             let cb = self.faded_count_at(b, now);
-            cb.partial_cmp(&ca)
-                .unwrap_or(std::cmp::Ordering::Equal)
-                .then_with(|| a.cmp(&b))
+            sdo::cmp_f64(cb, ca).then_with(|| a.cmp(&b))
         });
         let pos = self.n_active_observers();
         match indices.get(pos).copied() {

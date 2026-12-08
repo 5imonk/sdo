@@ -46,9 +46,7 @@ impl PartialOrd for QueueItem {
 impl Ord for QueueItem {
     fn cmp(&self, other: &Self) -> Ordering {
         // Max-heap: higher score, then larger size, then smaller min_obs.
-        self.score
-            .partial_cmp(&other.score)
-            .unwrap_or(Ordering::Equal)
+        sdo::cmp_f64(self.score, other.score)
             .then_with(|| self.size.cmp(&other.size))
             .then_with(|| other.min_obs.cmp(&self.min_obs))
             .then_with(|| other.component_idx.cmp(&self.component_idx))

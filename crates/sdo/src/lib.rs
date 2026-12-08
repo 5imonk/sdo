@@ -4,6 +4,7 @@ mod config;
 mod error;
 mod model;
 mod observer;
+mod ord_f64;
 #[cfg(feature = "profile")]
 pub mod profile;
 mod score;
@@ -16,6 +17,7 @@ pub use error::{Result, SdoError};
 pub use model::{ActiveCutoff, ObserverHandle, SdoModel};
 pub use mtree::{DuplicateKey, EntryId, UpdateKeyError};
 pub use observer::{observer_ge, observer_gt};
+pub use ord_f64::cmp_f64;
 #[cfg(feature = "profile")]
 pub use profile::{
     maybe_profile_scope, profile_scope, record_query, SectionGuard, ProfileReport, ProfileSection,

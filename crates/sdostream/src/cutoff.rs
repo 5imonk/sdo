@@ -351,7 +351,7 @@ pub fn median_f64(values: &mut [f64]) -> f64 {
     if values.is_empty() {
         return 0.0;
     }
-    values.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+    values.sort_by(|a, b| sdo::cmp_f64(*a, *b));
     let n = values.len();
     if n % 2 == 1 {
         values[n / 2]

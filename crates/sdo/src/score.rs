@@ -7,7 +7,7 @@ pub use crate::search::score_row;
 
 /// Median of distance slice (caller ensures sorted order not required for small m).
 pub fn median_distances(distances: &mut [f64]) -> f64 {
-    distances.sort_unstable_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+    distances.sort_unstable_by(|a, b| crate::cmp_f64(*a, *b));
     let n = distances.len();
     if n == 0 {
         return 0.0;
