@@ -53,6 +53,24 @@ pub fn observer_is_worse(
     obs_a * age_b < obs_b * age_a
 }
 
+/// Sort key for replacement: faded `obs/age`. Lower is worse.
+///
+/// A single key per observer is a total order. Cross-multiplying the two sides is not:
+/// rounded products can cycle across three observers and abort `sort`.
+fn replacement_rank(obs: f64, age: f64) -> f64 {
+    if age == 0.0 {
+        if obs == 0.0 {
+            0.0
+        } else if obs.is_sign_negative() {
+            f64::NEG_INFINITY
+        } else {
+            f64::INFINITY
+        }
+    } else {
+        obs / age
+    }
+}
+
 /// Up to `limit` live observers, worst-first by faded `obs/age` at `now` (batch replace queue).
 ///
 /// `limit == 0` yields an empty vec. When `limit` is smaller than the observer count, only the
@@ -72,14 +90,15 @@ pub fn observers_worst_first(
     if indices.is_empty() {
         return indices;
     }
+    let rank = |obs: ObserverIndex| {
+        let meta = stream_meta.get(&obs).expect("stream meta");
+        replacement_rank(
+            faded_obs_count(core, meta, obs, fading, now),
+            faded_age(meta, fading, now),
+        )
+    };
     let cmp = |a: &ObserverIndex, b: &ObserverIndex| {
-        if observer_is_worse(core, stream_meta, *a, *b, fading, now) {
-            std::cmp::Ordering::Less
-        } else if observer_is_worse(core, stream_meta, *b, *a, fading, now) {
-            std::cmp::Ordering::Greater
-        } else {
-            a.cmp(b)
-        }
+        sdo::cmp_f64(rank(*a), rank(*b)).then(a.cmp(b))
     };
     let m = limit.min(indices.len());
     if m < indices.len() {
@@ -160,5 +179,41 @@ mod tests {
             fading,
             0.0,
         ));
+        let worst = observers_worst_first(
+            &core,
+            &meta,
+            fading,
+            0.0,
+            [h1.observer_index, h0.observer_index],
+            2,
+        );
+        assert_eq!(worst, vec![h0.observer_index, h1.observer_index]);
+    }
+
+    #[test]
+    fn worst_first_zero_age_does_not_panic() {
+        let mut core = SdoModel::new(&sdo::SdoConfig::new(2, 1, 0.0, 1, 0));
+        let h0 = core.insert_observer(vec![0.0], 0.0, &0u64).unwrap();
+        let h1 = core.insert_observer(vec![1.0], 0.0, &1u64).unwrap();
+        let mut meta = HashMap::new();
+        for obs in [h0.observer_index, h1.observer_index] {
+            meta.insert(
+                obs,
+                StreamMeta {
+                    obs_at: 0.0,
+                    age: 0.0,
+                    age_at: 0.0,
+                },
+            );
+        }
+        let order = observers_worst_first(
+            &core,
+            &meta,
+            0.99,
+            0.0,
+            [h1.observer_index, h0.observer_index],
+            2,
+        );
+        assert_eq!(order, vec![h0.observer_index, h1.observer_index]);
     }
 }
