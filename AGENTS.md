@@ -30,10 +30,10 @@ Eine Anweisung nennt oft nur eine Stelle (CLI-Flag, ein View, ein Plot). Dieselb
 
 Typische Kopplungen, die nicht nur die genannte Datei treffen:
 
-- Neues oder geändertes Hyperparameter-Flag: clap, Config-Durchreichung an `SdoStreamClust`, Search-Space (`grid` / random / TPE), Formular `#run` (`params.js`, `run.js`), Form-State, Spalten in `summary.csv` / `search.csv` / Markdown / `index.html`, Experiment-Ansicht, Shell-Skripte wenn sie den Flag durchreichen.
+- Neues oder geändertes Hyperparameter-Flag: clap, Config-Durchreichung an `SdoStreamClust`, Search-Space (`grid` / random / TPE), Formular `#trial` / `#random` / `#optimizer` (`params.js`, `run.js`), Form-State, Spalten in `summary.csv` / `search.csv` / Markdown / `index.html`, Experiment-Ansicht, Shell-Skripte wenn sie den Flag durchreichen.
 - Metrik oder Ranking (`--metric`, Fenster, `--score-offset`, Rauschen `−1`): `src/metrics.rs`, Search-Ranking, KPI-Tabelle in `#results` und `#experiments`, Report-Header.
 - Scatter-Feld (Observer, Cutoff, Labels, Warmup): JSON aus `scatter.rs` **und** Canvas/Sidebar/Tabelle in `#viz`.
-- Trial-Slots (`trials/trial-*`, `.active-trial`, Search vs. Einzellauf): `src/slots.rs`, `#results`, `#run`, Server.
+- Trial-Slots (`trials/trial-*`, `.active-trial`, Search vs. Einzellauf): `src/slots.rs`, `#results`, `#trial`, Server.
 
 Nach dem Diff kurz gegenprüfen: Flag-Name, Default und Einheit sind in CLI, GUI und Report dieselbe Sache. Ein View, der den Wert nur anzeigt, zählt mit.
 

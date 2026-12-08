@@ -35,6 +35,10 @@ def main() -> None:
             str(cell["arm_shard"]),
             "--arm-shards",
             str(cell["arm_shards"]),
+            "--experiment-shard",
+            str(cell.get("experiment_shard", 1)),
+            "--experiment-shards",
+            str(cell.get("experiment_shards", 1)),
             "--no-viz",
         ]
     )

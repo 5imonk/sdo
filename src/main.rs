@@ -303,6 +303,14 @@ struct Args {
     #[arg(long, default_value_t = 1)]
     arm_shards: usize,
 
+    /// 1-based shard of experiment repetitions (`--n-experiments`).
+    #[arg(long, default_value_t = 1)]
+    experiment_shard: usize,
+
+    /// Number of experiment-repetition shards.
+    #[arg(long, default_value_t = 1)]
+    experiment_shards: usize,
+
     /// Random-search sequence: `uniform` (ChaCha8) or `sobol`.
     #[arg(long, default_value = "uniform")]
     sample: SampleKind,
@@ -390,12 +398,18 @@ struct Args {
     viz_seed: Option<u64>,
     #[arg(long, default_value = "0.2")]
     target_sampling_rate: FloatSpec,
-    /// Density ratio `r` at which complementarity weight is neutral (`w = 1`).
+    /// Sampling density ratio `r` at which complementarity weight is neutral (`w(p) = 1`).
     #[arg(long, default_value = "1.0")]
     neutral_ratio: FloatSpec,
-    /// Asymptotic maximum complementarity weight (`w → max_weight` for large `r`).
+    /// Sampling asymptotic maximum complementarity weight (`w(p) → max_weight` for large `r`).
     #[arg(long, default_value = "2.0")]
     max_weight: FloatSpec,
+    /// Observe density ratio `r` at which complementarity weight is neutral (`w(o) = 1`).
+    #[arg(long, default_value = "1.0")]
+    observe_neutral_ratio: FloatSpec,
+    /// Observe asymptotic maximum complementarity weight (`w(o) → max_weight` for large `r`).
+    #[arg(long, default_value = "2.0")]
+    observe_max_weight: FloatSpec,
     /// Relative outlier score: `both`, `absolute`, or `relative`.
     #[arg(long, value_enum, default_value = "both")]
     outlier_score: OutlierScoreArg,
@@ -492,9 +506,12 @@ struct Args {
     /// ARFF whose first `k` rows become the initial observers. Counts stay random.
     #[arg(long)]
     initial_points: Option<PathBuf>,
-    /// How neighbor ratios `d / cutoff_x` are reduced to complementarity `r`.
+    /// How neighbor ratios `d / cutoff_x` are reduced to sampling complementarity `r`.
     #[arg(long, value_enum, default_value = "geometric-mean")]
     ratio_agg: RatioAgg,
+    /// How neighbor ratios `d / cutoff_x` are reduced to observe complementarity `r`.
+    #[arg(long, value_enum, default_value = "geometric-mean")]
+    observe_ratio_agg: RatioAgg,
     /// Reverse-stream warmup on the same model, then forward eval.
     /// Metrics / SVGs / predictions use the forward pass only; scatter keeps both
     /// (warmup hidden by default, toggle in the player).
@@ -503,6 +520,15 @@ struct Args {
     /// Validation search, then one test evaluation of the winning hyperparameters.
     #[arg(long, default_value_t = false)]
     experiment: bool,
+    /// How often the validation search and the test step are repeated.
+    /// Repetition `r` uses `--search-seed + r` and model seeds from
+    /// `--seed + r * --n-repeats`. The validation split stays the leading fraction.
+    #[arg(long, default_value_t = 1)]
+    n_experiments: usize,
+    /// Reuse this directory (`experiments/exp-<n>`) instead of allocating a new one.
+    /// Relative paths are joined onto `--out-dir`. Each dataset is a subdirectory.
+    #[arg(long)]
+    experiment_dir: Option<PathBuf>,
     /// Leading fraction of each stream used as the validation split. In `(0, 1)`.
     #[arg(long)]
     val_fraction: Option<f64>,
@@ -614,6 +640,8 @@ fn search_space(args: &Args) -> Result<SearchSpace> {
         target_sampling_rate: args.target_sampling_rate.clone(),
         neutral_ratio: args.neutral_ratio.clone(),
         max_weight: args.max_weight.clone(),
+        observe_neutral_ratio: args.observe_neutral_ratio.clone(),
+        observe_max_weight: args.observe_max_weight.clone(),
         outlier_ref_ratio: args.outlier_ref_ratio.clone(),
         chi_buffer: args.chi_buffer.clone(),
         e: args.e.clone(),
@@ -999,8 +1027,10 @@ fn eval_file_with_preds(
     )
     .with_e(hp.e)
     .with_target_sampling_rate(hp.target_sampling_rate)
-    .with_neutral_ratio(hp.neutral_ratio)
-    .with_max_weight(hp.max_weight)
+    .with_sample_neutral_ratio(hp.neutral_ratio)
+    .with_sample_max_weight(hp.max_weight)
+    .with_observe_neutral_ratio(hp.observe_neutral_ratio)
+    .with_observe_max_weight(hp.observe_max_weight)
     .with_chi_buffer(hp.chi_buffer)
     .with_label_outliers(args.label_outliers)
     .with_weight_labels_by_fit(args.weight_labels_by_fit);
@@ -1017,7 +1047,8 @@ fn eval_file_with_preds(
         .with_importance_weighted_sampling(weighted_sampling)
         .with_importance_weighted_observe(weighted_observe)
         .with_sample_repair(args.sample_repair.to_lib())
-        .with_complementarity_ratio_agg(args.ratio_agg.to_lib());
+        .with_sample_ratio_agg(args.ratio_agg.to_lib())
+        .with_observe_ratio_agg(args.observe_ratio_agg.to_lib());
     if let Some(init_path) = &args.initial_points {
         config = config.with_initial(initial_spec(
             init_path,
@@ -1310,6 +1341,7 @@ fn check_shards(args: &Args) -> Result<()> {
         ("file", args.file_shard, args.file_shards),
         ("repeat", args.repeat_shard, args.repeat_shards),
         ("arm", args.arm_shard, args.arm_shards),
+        ("experiment", args.experiment_shard, args.experiment_shards),
     ] {
         if shards == 0 || shard == 0 || shard > shards {
             bail!("--{name}-shard must lie in 1..=--{name}-shards ({shard} of {shards})");
@@ -1751,6 +1783,8 @@ fn placeholder_hparams() -> HParams {
         target_sampling_rate: 1.0,
         neutral_ratio: 1.0,
         max_weight: 2.0,
+        observe_neutral_ratio: 1.0,
+        observe_max_weight: 2.0,
         outlier_ref_ratio: 1.0,
         chi_buffer: 1.0,
         e: 1,
@@ -2001,7 +2035,7 @@ fn run_baseline_search_into(
                         }
                     },
                 )?;
-                    done += run.completed.len();
+                    done = done.max(run.completed.len());
                     stop_reason = run.stop;
                 }
                 only_file.set(None);
@@ -2039,7 +2073,7 @@ fn run_baseline_search_into(
                         }
                     },
                 )?;
-                    done += run.completed.len();
+                    done = done.max(run.completed.len());
                     stop_reason = run.stop;
                 }
                 only_file.set(None);
@@ -2131,6 +2165,7 @@ fn run_baseline_search_into(
             sample_repair: args.sample_repair.as_str().to_string(),
             initial_points: args.initial_points.as_ref().map(|p| p.display().to_string()),
             ratio_agg: args.ratio_agg.as_str().to_string(),
+            observe_ratio_agg: args.observe_ratio_agg.as_str().to_string(),
             outlier_score: args.outlier_score.as_str().to_string(),
             absolute_outlier_agg: args.absolute_outlier_agg.as_str().to_string(),
             relative_outlier_agg: args.relative_outlier_agg.as_str().to_string(),
@@ -2159,6 +2194,10 @@ fn run_baseline_search_into(
         write_search_argv(report_root)?;
     }
     let best = scored[0].0.clone();
+    write_active_trial(
+        report_root,
+        &TrialId::parse(&owned_rows[0].trial.to_string())?,
+    )?;
     eprintln!("best trial {}: {}", owned_rows[0].trial, best.brief());
     if stop_reason != stop::StopReason::Budget {
         eprintln!(
@@ -2380,7 +2419,7 @@ fn run_search_into(
                     None => Ok(None),
                 }
             })?;
-                done += run.completed.len();
+                done = done.max(run.completed.len());
                 stop_reason = run.stop;
             }
             optimizer_done = Some((done, stop_reason));
@@ -2426,7 +2465,7 @@ fn run_search_into(
                     }
                 },
             )?;
-                done += run.completed.len();
+                done = done.max(run.completed.len());
                 stop_reason = run.stop;
             }
             optimizer_done = Some((done, stop_reason));
@@ -2498,6 +2537,7 @@ fn run_search_into(
             sample_repair: args.sample_repair.as_str().to_string(),
             initial_points: args.initial_points.as_ref().map(|p| p.display().to_string()),
             ratio_agg: args.ratio_agg.as_str().to_string(),
+            observe_ratio_agg: args.observe_ratio_agg.as_str().to_string(),
             outlier_score: args.outlier_score.as_str().to_string(),
             absolute_outlier_agg: args.absolute_outlier_agg.as_str().to_string(),
             relative_outlier_agg: args.relative_outlier_agg.as_str().to_string(),
@@ -2537,6 +2577,10 @@ fn run_search_into(
     }
 
     let best = &trial_rows[0];
+    write_active_trial(
+        report_root,
+        &TrialId::parse(&best.trial.to_string())?,
+    )?;
     eprintln!(
         "best trial {}: {} {}_{}={}",
         best.trial,
@@ -2613,7 +2657,7 @@ mod holdout_tests {
 
 fn hp_brief(h: &HParams) -> String {
     format!(
-        "k={} x={} t={} chi={} zeta={} rho={} rate={} neutral={} max_w={} ref_ratio={} chi_buffer={} e={}",
+        "k={} x={} t={} chi={} zeta={} rho={} rate={} neutral={} max_w={} neutral_o={} max_w_o={} ref_ratio={} chi_buffer={} e={}",
         h.k,
         h.x,
         h.t,
@@ -2623,6 +2667,8 @@ fn hp_brief(h: &HParams) -> String {
         h.target_sampling_rate,
         h.neutral_ratio,
         h.max_weight,
+        h.observe_neutral_ratio,
+        h.observe_max_weight,
         h.outlier_ref_ratio,
         h.chi_buffer,
         h.e
@@ -2650,6 +2696,9 @@ fn apply_arm(args: &Args, arm: &experiment::ArmSpec) -> Result<Args> {
     }
     if let Some(v) = &arm.ratio_agg {
         out.ratio_agg = parse_ratio(v)?;
+    }
+    if let Some(v) = &arm.observe_ratio_agg {
+        out.observe_ratio_agg = parse_ratio(v)?;
     }
     if let Some(v) = &arm.outlier_score {
         out.outlier_score = parse_outlier_score(v)?;
@@ -2804,6 +2853,7 @@ fn run_experiment(args: &Args, files: &[PathBuf], report_root: &Path) -> Result<
             batch_mode: None,
             chunk_size: None,
             ratio_agg: None,
+            observe_ratio_agg: None,
             outlier_score: None,
             absolute_outlier_agg: None,
             relative_outlier_agg: None,
@@ -2826,19 +2876,70 @@ fn run_experiment(args: &Args, files: &[PathBuf], report_root: &Path) -> Result<
     let dataset_rel = report_root
         .strip_prefix(&args.out_dir)
         .unwrap_or(report_root);
-    let exp_dir = experiment::next_experiment_dir(&args.out_dir, dataset_rel)?;
+    let exp_dir = if let Some(root) = &args.experiment_dir {
+        let base = if root.is_absolute() {
+            root.clone()
+        } else {
+            args.out_dir.join(root)
+        };
+        base.join(dataset_rel)
+    } else {
+        experiment::next_experiment_dir(&args.out_dir, dataset_rel)?
+    };
     fs::create_dir_all(&exp_dir)?;
+    if args.n_experiments == 0 {
+        bail!("--n-experiments must be at least 1");
+    }
+    if args.experiment_shards > args.n_experiments {
+        bail!(
+            "--experiment-shards ({}) exceeds --n-experiments ({})",
+            args.experiment_shards,
+            args.n_experiments
+        );
+    }
+    for rep in 0..args.n_experiments {
+        if !shard_keep(rep, args.experiment_shard, args.experiment_shards) {
+            continue;
+        }
+        let mut run_args = args.clone();
+        let step = (rep as u64).wrapping_mul(args.n_repeats as u64);
+        run_args.search_seed = args.search_seed.wrapping_add(rep as u64);
+        run_args.seed = args.seed.wrapping_add(step);
+        if let Some(test_seed) = args.test_seed {
+            run_args.test_seed = Some(test_seed.wrapping_add(step));
+        }
+        let run_dir = if args.n_experiments == 1 {
+            exp_dir.clone()
+        } else {
+            exp_dir.join(format!("run-{rep}"))
+        };
+        run_experiment_once(&run_args, files, &arms, &run_dir)?;
+    }
+    eprintln!("wrote {}", exp_dir.display());
+    Ok(())
+}
+
+fn run_experiment_once(
+    args: &Args,
+    files: &[PathBuf],
+    arms: &[experiment::ArmSpec],
+    run_dir: &Path,
+) -> Result<()> {
+    fs::create_dir_all(run_dir)?;
+    let fraction = args.val_fraction.context("val fraction")?;
     let mut sdo_sequence: Option<Vec<HParams>> = None;
     let mut baseline_sequences: Vec<(String, Vec<baselines::search::BaselineParams>)> = Vec::new();
     let mut n_trials_budget = 0usize;
     let mut sampled: Option<(usize, stop::StopReason)> = None;
+    let mut ran_arm = false;
     for (arm_index, arm) in arms.iter().enumerate() {
         if !shard_keep(arm_index, args.arm_shard, args.arm_shards) {
             continue;
         }
         let arm_args = apply_arm(args, arm)?;
-        let dir = exp_dir.join(experiment::arm_slug(&arm.name));
+        let dir = run_dir.join(experiment::arm_slug(&arm.name));
         fs::create_dir_all(&dir)?;
+        ran_arm = true;
         let holdout = Holdout::Validation {
             fraction,
             score_offset: arm_args.score_offset,
@@ -2856,6 +2957,8 @@ fn run_experiment(args: &Args, files: &[PathBuf], report_root: &Path) -> Result<
                 && !matches!(arm_args.search, Some(SearchMode::Tpe | SearchMode::De))
             {
                 sdo_sequence = Some(drawn.sequence);
+            }
+            if sampled.is_none() {
                 sampled = Some((drawn.trials_done, drawn.stop));
             }
             ExperimentBest::Sdo(sdo_winners(&dir)?)
@@ -2938,10 +3041,15 @@ fn run_experiment(args: &Args, files: &[PathBuf], report_root: &Path) -> Result<
                     ts: ev.scores.ts,
                     roc: ev.outlier_roc_auc,
                     ap: ev.outlier_ap,
+                    elapsed_s: ev.elapsed_s,
+                    trials_to_best: None,
                 });
             }
         }
         experiment::write_seeds(&dir, "test.csv", &seed_rows)?;
+    }
+    if !ran_arm {
+        return Ok(());
     }
     let (val_agg, val_param) = validation_repeat(args);
     let (trials_done, stop_reason) = sampled.unwrap_or((n_trials_budget, stop::StopReason::Budget));
@@ -2962,8 +3070,7 @@ fn run_experiment(args: &Args, files: &[PathBuf], report_root: &Path) -> Result<
         stop_plateau_window: args.stop_plateau_window,
         stop_plateau_rel: args.stop_plateau_rel,
     };
-    experiment::write_budget(&exp_dir, &budget)?;
-    eprintln!("wrote {}", exp_dir.display());
+    experiment::write_budget(run_dir, &budget)?;
     Ok(())
 }
 
@@ -2998,6 +3105,16 @@ fn sdo_winners(dir: &Path) -> Result<Vec<(String, HParams)>> {
                 .with_context(|| format!("parse {name}"))
         };
         let cell_usize = |name: &str| -> Result<usize> { Ok(cell(name)?.round() as usize) };
+        let cell_or = |name: &str, fallback: f64| -> Result<f64> {
+            match header.iter().position(|h| *h == name) {
+                Some(idx) => cells
+                    .get(idx)
+                    .context("cell")?
+                    .parse()
+                    .with_context(|| format!("parse {name}")),
+                None => Ok(fallback),
+            }
+        };
         if header.iter().any(|h| *h == "k") {
             out.push((
                 file,
@@ -3011,6 +3128,8 @@ fn sdo_winners(dir: &Path) -> Result<Vec<(String, HParams)>> {
                     target_sampling_rate: cell("target_sampling_rate")?,
                     neutral_ratio: cell("neutral_ratio")?,
                     max_weight: cell("max_weight")?,
+                    observe_neutral_ratio: cell_or("observe_neutral_ratio", cell("neutral_ratio")?)?,
+                    observe_max_weight: cell_or("observe_max_weight", cell("max_weight")?)?,
                     outlier_ref_ratio: cell("outlier_ref_ratio")?,
                     chi_buffer: cell("chi_buffer")?,
                     e: cell_usize("e")?,
@@ -3041,6 +3160,16 @@ fn best_hparams(dir: &Path) -> Result<HParams> {
             .with_context(|| format!("parse {name}"))
     };
     let cell_usize = |name: &str| -> Result<usize> { Ok(cell(name)?.round() as usize) };
+    let cell_or = |name: &str, fallback: f64| -> Result<f64> {
+        match header.iter().position(|h| *h == name) {
+            Some(idx) => first
+                .get(idx)
+                .context("cell")?
+                .parse()
+                .with_context(|| format!("parse {name}")),
+            None => Ok(fallback),
+        }
+    };
     Ok(HParams {
         k: cell_usize("k")?,
         x: cell_usize("x")?,
@@ -3051,6 +3180,8 @@ fn best_hparams(dir: &Path) -> Result<HParams> {
         target_sampling_rate: cell("target_sampling_rate")?,
         neutral_ratio: cell("neutral_ratio")?,
         max_weight: cell("max_weight")?,
+        observe_neutral_ratio: cell_or("observe_neutral_ratio", cell("neutral_ratio")?)?,
+        observe_max_weight: cell_or("observe_max_weight", cell("max_weight")?)?,
         outlier_ref_ratio: cell("outlier_ref_ratio")?,
         chi_buffer: cell("chi_buffer")?,
         e: cell_usize("e")?,
@@ -3157,6 +3288,7 @@ fn run_baseline_einzel(
         weighted_observe,
         args.sample_repair.as_str(),
         args.ratio_agg.as_str(),
+        args.observe_ratio_agg.as_str(),
         args.outlier_score.as_str(),
         args.absolute_outlier_agg.as_str(),
         args.relative_outlier_agg.as_str(),
@@ -3321,6 +3453,7 @@ fn main() -> Result<()> {
             weighted_observe,
             args.sample_repair.as_str(),
             args.ratio_agg.as_str(),
+        args.observe_ratio_agg.as_str(),
             args.outlier_score.as_str(),
             args.absolute_outlier_agg.as_str(),
             args.relative_outlier_agg.as_str(),
@@ -3468,6 +3601,7 @@ fn main() -> Result<()> {
         weighted_observe,
         args.sample_repair.as_str(),
         args.ratio_agg.as_str(),
+        args.observe_ratio_agg.as_str(),
         args.outlier_score.as_str(),
         args.absolute_outlier_agg.as_str(),
         args.relative_outlier_agg.as_str(),

@@ -93,7 +93,67 @@ export function askGithubAction() {
   });
 }
 
-/** Ask archive / overwrite / cancel for an occupied slot. Resolves to "archive", "overwrite", or null. */
+/**
+ * Ziel ist belegt. Resolves to "archive", "delete", or null.
+ * Archivieren behält den bisherigen Stand, Löschen entfernt ihn.
+ */
+export function askRestore(label) {
+  return new Promise((resolve) => {
+    const backdrop = el("div", { className: "modal-backdrop" });
+    const finish = (value) => {
+      backdrop.remove();
+      resolve(value);
+    };
+    const archiveBtn = el("button", { type: "button", className: "primary", text: "Bisherigen archivieren" });
+    const deleteBtn = el("button", { type: "button", className: "danger", text: "Bisherigen löschen" });
+    const cancelBtn = el("button", { type: "button", text: "Abbrechen" });
+    archiveBtn.addEventListener("click", () => finish("archive"));
+    deleteBtn.addEventListener("click", () => finish("delete"));
+    cancelBtn.addEventListener("click", () => finish(null));
+    backdrop.addEventListener("click", (event) => {
+      if (event.target === backdrop) finish(null);
+    });
+    backdrop.appendChild(
+      el("div", { className: "modal" }, [
+        el("h3", { text: "Wiederherstellen" }),
+        el("p", {
+          text: `Für ${label} liegt schon ein aktiver Stand. Der bisherige Stand kann ins Archiv wandern oder gelöscht werden, bevor der archivierte Stand zurückkommt.`,
+        }),
+        el("div", { className: "row-actions" }, [archiveBtn, deleteBtn, cancelBtn]),
+      ])
+    );
+    document.body.appendChild(backdrop);
+    archiveBtn.focus();
+  });
+}
+
+/** Ask whether to delete. Resolves to true or false. */
+export function askDelete(label) {
+  return new Promise((resolve) => {
+    const backdrop = el("div", { className: "modal-backdrop" });
+    const finish = (value) => {
+      backdrop.remove();
+      resolve(value);
+    };
+    const deleteBtn = el("button", { type: "button", className: "danger", text: "Löschen" });
+    const cancelBtn = el("button", { type: "button", text: "Abbrechen" });
+    deleteBtn.addEventListener("click", () => finish(true));
+    cancelBtn.addEventListener("click", () => finish(false));
+    backdrop.addEventListener("click", (event) => {
+      if (event.target === backdrop) finish(false);
+    });
+    backdrop.appendChild(
+      el("div", { className: "modal" }, [
+        el("h3", { text: "Löschen" }),
+        el("p", { text: `${label} wirklich löschen?` }),
+        el("div", { className: "row-actions" }, [deleteBtn, cancelBtn]),
+      ])
+    );
+    document.body.appendChild(backdrop);
+    cancelBtn.focus();
+  });
+}
+
 export function askSlotAction(slotLabel) {
   return new Promise((resolve) => {
     const backdrop = el("div", { className: "modal-backdrop" });

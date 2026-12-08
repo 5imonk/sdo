@@ -39,8 +39,10 @@ def matrix_for(doc: dict) -> dict:
     ]
     repeats = max(1, int(shards.get("repeats") or 1))
     arms = max(1, int(shards.get("arms") or 1))
+    experiments = max(1, int(shards.get("experiments") or 1))
     if doc.get("kind") != "experiment":
         arms = 1
+        experiments = 1
     if search in (None, "off") or search is None and doc.get("kind") == "run":
         trials = 1
     include = []
@@ -50,20 +52,23 @@ def matrix_for(doc: dict) -> dict:
             for file in range(1, file_n + 1):
                 for repeat in range(1, repeats + 1):
                     for arm in range(1, arms + 1):
-                        include.append(
-                            {
-                                "id": f"c{command}-t{trial}-f{file}-r{repeat}-a{arm}",
-                                "command": command,
-                                "trial_shard": trial,
-                                "trial_shards": trials,
-                                "file_shard": file,
-                                "file_shards": file_n,
-                                "repeat_shard": repeat,
-                                "repeat_shards": repeats,
-                                "arm_shard": arm,
-                                "arm_shards": arms,
-                            }
-                        )
+                        for experiment in range(1, experiments + 1):
+                            include.append(
+                                {
+                                    "id": f"c{command}-t{trial}-f{file}-r{repeat}-a{arm}-e{experiment}",
+                                    "command": command,
+                                    "trial_shard": trial,
+                                    "trial_shards": trials,
+                                    "file_shard": file,
+                                    "file_shards": file_n,
+                                    "repeat_shard": repeat,
+                                    "repeat_shards": repeats,
+                                    "arm_shard": arm,
+                                    "arm_shards": arms,
+                                    "experiment_shard": experiment,
+                                    "experiment_shards": experiments,
+                                }
+                            )
     if len(include) > 256:
         raise SystemExit(f"matrix has {len(include)} jobs; GitHub allows 256")
     return {"include": include}

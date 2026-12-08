@@ -17,19 +17,60 @@ import shutil
 import signal
 import subprocess
 import threading
+import time
 from http.server import ThreadingHTTPServer, SimpleHTTPRequestHandler
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
 ROOT = Path(__file__).resolve().parents[1]
-DATA_DIR = (ROOT / ".." / "data").resolve()
-OUT_DIR = ROOT / "out"
+_DATA = (ROOT / ".." / "data").resolve()
+_OUT = ROOT / "out"
+SETTINGS_PATH = ROOT / ".dashboard.json"
 VIZ_DIR = ROOT / "viz"
-FORM_STATE_PATH = OUT_DIR / ".form-state.json"
 HOST = "127.0.0.1"
 PORT = 8766
 LOG_MAX = 64_000
 FORM_STATE_MAX = 512_000
+
+
+def data_dir() -> Path:
+    return _DATA
+
+
+def out_dir() -> Path:
+    return _OUT
+
+
+def form_state_path() -> Path:
+    return out_dir() / ".form-state.json"
+
+
+def load_settings() -> None:
+    global _DATA, _OUT
+    if not SETTINGS_PATH.is_file():
+        return
+    try:
+        raw = json.loads(SETTINGS_PATH.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return
+    if not isinstance(raw, dict):
+        return
+    data = raw.get("data_dir")
+    out = raw.get("out_dir")
+    if isinstance(data, str) and data.strip():
+        _DATA = Path(data).expanduser().resolve()
+    if isinstance(out, str) and out.strip():
+        _OUT = Path(out).expanduser().resolve()
+
+
+def save_settings(data: Path, out: Path) -> None:
+    global _DATA, _OUT
+    _DATA = data
+    _OUT = out
+    SETTINGS_PATH.write_text(
+        json.dumps({"data_dir": str(data), "out_dir": str(out)}, indent=2) + "\n",
+        encoding="utf-8",
+    )
 
 INT_FIELDS = {
     "seed": (0, 2**63 - 1),
@@ -38,6 +79,7 @@ INT_FIELDS = {
     "chunk_size": (1, 1_000_000),
     "n_trials": (1, 10_000),
     "n_repeats": (1, 1_000),
+    "n_experiments": (1, 100),
     "search_seed": (0, 2**63 - 1),
     "tpe_startup": (0, 10_000),
     "de_population": (1, 10_000),
@@ -50,6 +92,8 @@ SPEC_FIELDS = (
     ("rho", "rho", False, True),
     ("neutral_ratio", "neutral-ratio", False, False),
     ("max_weight", "max-weight", False, False),
+    ("observe_neutral_ratio", "observe-neutral-ratio", False, False),
+    ("observe_max_weight", "observe-max-weight", False, False),
     ("t", "t", False, True),
     ("target_sampling_rate", "target-sampling-rate", False, True),
     ("outlier_ref_ratio", "outlier-ref-ratio", False, False),
@@ -112,7 +156,7 @@ STATE = RunState()
 
 def scan_targets() -> list[dict]:
     targets: list[dict] = []
-    synthetic = DATA_DIR / "synthetic"
+    synthetic = data_dir() / "synthetic"
     if synthetic.is_dir():
         for folder in sorted(p for p in synthetic.iterdir() if p.is_dir()):
             files = sorted(folder.glob("*.arff"))
@@ -129,7 +173,7 @@ def scan_targets() -> list[dict]:
                 }
             )
     for top in ("example", "real"):
-        base = DATA_DIR / top
+        base = data_dir() / top
         if not base.is_dir():
             continue
         for folder in sorted(p for p in base.iterdir() if p.is_dir()):
@@ -176,6 +220,8 @@ SPEC_VALUE_KEYS = (
     "target_sampling_rate",
     "neutral_ratio",
     "max_weight",
+    "observe_neutral_ratio",
+    "observe_max_weight",
     "e",
     "outlier_ref_ratio",
     "chi_buffer",
@@ -186,9 +232,9 @@ def report_path(report_id: str) -> Path:
     text = report_id.strip().replace("\\", "/")
     if not text or text.startswith("/") or ".." in text.split("/"):
         raise ValueError("report_id ungültig")
-    folder = (OUT_DIR / text).resolve()
+    folder = (out_dir() / text).resolve()
     try:
-        folder.relative_to(OUT_DIR.resolve())
+        folder.relative_to(out_dir().resolve())
     except ValueError as exc:
         raise ValueError("report_id ungültig") from exc
     return folder
@@ -284,6 +330,7 @@ def mean_summary_metrics(summary: Path) -> dict:
         "weighted_sampling",
         "weighted_observe",
         "ratio_agg",
+        "observe_ratio_agg",
         "outlier_score",
         "absolute_outlier_agg",
         "relative_outlier_agg",
@@ -354,6 +401,42 @@ def build_trial_entry(folder: Path, trial_no: str) -> dict:
     return entry
 
 
+def _ensure_idle() -> None:
+    with STATE.lock:
+        proc = STATE.proc
+        busy = proc is not None and proc.poll() is None
+    if busy:
+        raise ValueError("Ein Lauf ist aktiv")
+
+
+def _under_out(path: Path) -> Path:
+    resolved = path.resolve()
+    resolved.relative_to(out_dir().resolve())
+    return resolved
+
+
+SEARCH_NAMES = (
+    "search.csv",
+    "search_detail.csv",
+    "search.md",
+    "search.html",
+    "search_run.log",
+    "winners.csv",
+)
+
+
+def _search_pieces(folder: Path) -> list[Path]:
+    pieces = [folder / name for name in SEARCH_NAMES if (folder / name).is_file()]
+    trials = folder / "trials"
+    if trials.is_dir():
+        pieces.extend(
+            child
+            for child in trials.iterdir()
+            if child.is_dir() and child.name.startswith("trial-") and not child.name.startswith("trial-e")
+        )
+    return pieces
+
+
 def delete_trial(report_id: str, trial: str) -> None:
     tid = parse_trial_id(trial)
     folder = report_folder(report_id)
@@ -367,6 +450,142 @@ def delete_trial(report_id: str, trial: str) -> None:
         marker = folder / ".active-trial"
         if marker.is_file():
             marker.unlink()
+
+
+def archive_search(report_id: str) -> str:
+    _ensure_idle()
+    folder = _under_out(report_folder(report_id))
+    rel = folder.relative_to(out_dir().resolve())
+    if "archive" in rel.parts:
+        raise ValueError("Archiv ist nur lesbar")
+    pieces = _search_pieces(folder)
+    if not pieces:
+        raise ValueError("Keine Suche in diesem Bericht")
+    dest = out_dir() / "archive" / rel / "search" / str(int(time.time()))
+    dest.mkdir(parents=True, exist_ok=True)
+    for path in pieces:
+        shutil.move(str(path), dest / path.name)
+    marker = folder / ".active-trial"
+    if marker.is_file():
+        text = marker.read_text(encoding="utf-8").strip()
+        if text and not text.startswith("e"):
+            marker.unlink()
+    return dest.relative_to(out_dir()).as_posix()
+
+
+def delete_search(report_id: str) -> None:
+    _ensure_idle()
+    folder = _under_out(report_folder(report_id))
+    rel = folder.relative_to(out_dir().resolve())
+    if "archive" in rel.parts:
+        if len(rel.parts) < 2 or rel.parts[-2] != "search":
+            raise ValueError("Kein Such-Archiv")
+        shutil.rmtree(folder)
+        return
+    pieces = _search_pieces(folder)
+    if not pieces:
+        raise ValueError("Keine Suche in diesem Bericht")
+    for path in pieces:
+        if path.is_dir():
+            shutil.rmtree(path)
+        else:
+            path.unlink()
+    marker = folder / ".active-trial"
+    if marker.is_file():
+        text = marker.read_text(encoding="utf-8").strip()
+        if text and not text.startswith("e"):
+            marker.unlink()
+
+
+def restore_search(report_id: str, displaced: str | None) -> str:
+    _ensure_idle()
+    folder = _under_out(report_folder(report_id))
+    rel = folder.relative_to(out_dir().resolve())
+    if "archive" not in rel.parts or "search" not in rel.parts:
+        raise ValueError("Kein Such-Archiv")
+    live_parts = [part for part in rel.parts[: rel.parts.index("search")] if part != "archive"]
+    if not live_parts:
+        raise ValueError("Ziel unbekannt")
+    live = out_dir().joinpath(*live_parts)
+    live.mkdir(parents=True, exist_ok=True)
+    if _search_pieces(live):
+        live_id = live.relative_to(out_dir()).as_posix()
+        if displaced == "archive":
+            archive_search(live_id)
+        elif displaced == "delete":
+            delete_search(live_id)
+        else:
+            raise ValueError("Am Ziel liegt schon eine Suche")
+    for path in list(folder.iterdir()):
+        shutil.move(str(path), live / path.name)
+    folder.rmdir()
+    return live.relative_to(out_dir()).as_posix()
+
+
+def _experiment_folder(exp_id: str) -> Path:
+    if not isinstance(exp_id, str) or not exp_id.strip() or ".." in exp_id.split("/"):
+        raise ValueError("Experiment unbekannt")
+    folder = _under_out(out_dir() / exp_id.strip())
+    if not folder.is_dir():
+        raise ValueError("Experiment-Ordner nicht gefunden")
+    return folder
+
+
+def archive_experiment(exp_id: str) -> str:
+    _ensure_idle()
+    folder = _experiment_folder(exp_id)
+    rel = folder.relative_to(out_dir().resolve())
+    if "archive" in rel.parts:
+        raise ValueError("Archiv ist nur lesbar")
+    dest = out_dir() / "archive" / rel
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    if dest.exists():
+        dest = dest.parent / f"{dest.name}-{int(time.time())}"
+    shutil.move(str(folder), dest)
+    return dest.relative_to(out_dir()).as_posix()
+
+
+def delete_experiment(exp_id: str) -> None:
+    _ensure_idle()
+    folder = _experiment_folder(exp_id)
+    shutil.rmtree(folder)
+
+
+def restore_experiment(exp_id: str, displaced: str | None) -> str:
+    _ensure_idle()
+    folder = _experiment_folder(exp_id)
+    rel = folder.relative_to(out_dir().resolve())
+    parts = list(rel.parts)
+    if "archive" not in parts:
+        raise ValueError("Kein Archiv")
+    parts.remove("archive")
+    if not parts:
+        raise ValueError("Ziel unbekannt")
+    target = out_dir().joinpath(*parts)
+    if target.exists():
+        live_id = target.relative_to(out_dir()).as_posix()
+        if displaced == "archive":
+            archive_experiment(live_id)
+        elif displaced == "delete":
+            delete_experiment(live_id)
+        else:
+            raise ValueError("Am Ziel liegt schon ein Experiment")
+    target.parent.mkdir(parents=True, exist_ok=True)
+    shutil.move(str(folder), target)
+    return target.relative_to(out_dir()).as_posix()
+
+
+def next_experiment_root() -> str:
+    parent = out_dir() / "experiments"
+    parent.mkdir(parents=True, exist_ok=True)
+    n = 1
+    for entry in parent.iterdir():
+        if not entry.name.startswith("exp-"):
+            continue
+        rest = entry.name[4:]
+        if rest.isdigit():
+            n = max(n, int(rest) + 1)
+    return f"experiments/exp-{n}"
 
 
 def drop_search_trial(folder: Path, trial: str) -> None:
@@ -398,16 +617,29 @@ def read_search_trial(report_id: str, trial: str | int) -> dict[str, str]:
                     "outlier_ref_ratio": "5",
                     "chi_buffer": "1",
                 }
+                copied = {
+                    "observe_neutral_ratio": "neutral_ratio",
+                    "observe_max_weight": "max_weight",
+                }
+
+                def present(key: str) -> bool:
+                    if str(row.get(key, "")).strip():
+                        return True
+                    source = copied.get(key)
+                    return bool(source and str(row.get(source, "")).strip())
+
                 missing = [
                     key
                     for key in SPEC_VALUE_KEYS
-                    if key != "e" and key not in legacy and not str(row.get(key, "")).strip()
+                    if key != "e" and key not in legacy and not present(key)
                 ]
                 if missing:
                     raise ValueError(f"Trial {want}: Spalten fehlen ({', '.join(missing)})")
                 out = {}
                 for key in SPEC_VALUE_KEYS:
                     text = str(row.get(key, "")).strip()
+                    if not text and key in copied:
+                        text = str(row.get(copied[key], "")).strip()
                     out[key] = text or legacy.get(key, "")
                 if not out["e"]:
                     out["e"] = "3"
@@ -447,6 +679,9 @@ def apply_replay_trial(body: dict) -> dict:
     out["chunk_size"] = str(meta.get("chunk_size", out.get("chunk_size", "16")))
     out["batch_mode"] = meta.get("batch_mode") or out.get("batch_mode") or "parallel"
     out["ratio_agg"] = meta.get("ratio_agg") or out.get("ratio_agg") or "geometric-mean"
+    out["observe_ratio_agg"] = (
+        meta.get("observe_ratio_agg") or meta.get("ratio_agg") or out.get("observe_ratio_agg") or "geometric-mean"
+    )
     out["reverse_warmup"] = meta.get("reverse_warmup") is True
     out["weighted_sampling"] = sampling
     out["weighted_observe"] = observe
@@ -527,6 +762,7 @@ def search_replay(folder: Path) -> dict | None:
         return default
 
     ratio = text_or("ratio_agg", "ratio-agg", "geometric-mean" if sdo else None)
+    observe_ratio = text_or("observe_ratio_agg", "observe-ratio-agg", ratio if sdo else None)
     batch = text_or("batch-mode", "batch-mode", "parallel" if sdo else None)
     if batch not in ("parallel", "incremental"):
         batch = "parallel" if sdo else None
@@ -544,6 +780,7 @@ def search_replay(folder: Path) -> dict | None:
         "weighted_observe": flag("weighted_observe", False if sdo else None),
         "sample_repair": text_or("sample_repair", "sample-repair", "full" if sdo else None),
         "ratio_agg": ratio,
+        "observe_ratio_agg": observe_ratio,
         "outlier_score": text_or("outlier_score", "outlier-score", "both" if sdo else None),
         "absolute_outlier_agg": text_or("absolute_outlier_agg", "absolute-outlier-agg", "median" if sdo else None),
         "relative_outlier_agg": text_or(
@@ -582,10 +819,10 @@ def normalize_ui_state(raw: object) -> dict:
 
 
 def load_form_state() -> dict:
-    if not FORM_STATE_PATH.is_file():
+    if not form_state_path().is_file():
         return empty_form_state()
     try:
-        raw = json.loads(FORM_STATE_PATH.read_text(encoding="utf-8"))
+        raw = json.loads(form_state_path().read_text(encoding="utf-8"))
     except (OSError, UnicodeDecodeError, json.JSONDecodeError):
         return empty_form_state()
     return normalize_form_state(raw)
@@ -606,11 +843,11 @@ def normalize_form_state(raw: object) -> dict:
 
 
 def save_form_state(payload: dict) -> None:
-    OUT_DIR.mkdir(parents=True, exist_ok=True)
-    tmp = FORM_STATE_PATH.with_suffix(".tmp")
+    out_dir().mkdir(parents=True, exist_ok=True)
+    tmp = form_state_path().with_suffix(".tmp")
     text = json.dumps(payload, ensure_ascii=False, indent=2) + "\n"
     tmp.write_text(text, encoding="utf-8")
-    tmp.replace(FORM_STATE_PATH)
+    tmp.replace(form_state_path())
 
 
 def eval_slot_occupied(folder: Path) -> bool:
@@ -687,7 +924,7 @@ def append_ui_log(report_id: str, text: str) -> str:
 
 def _under_experiments(folder: Path) -> bool:
     try:
-        rel = folder.relative_to(OUT_DIR)
+        rel = folder.relative_to(out_dir())
     except ValueError:
         return False
     return "experiments" in rel.parts
@@ -702,7 +939,7 @@ def _origin(rel: str) -> dict:
 
 def _is_experiment_budget(budget: Path) -> bool:
     try:
-        parts = budget.parent.relative_to(OUT_DIR).parts
+        parts = budget.parent.relative_to(out_dir()).parts
     except ValueError:
         return False
     if not parts:
@@ -715,39 +952,121 @@ def _is_experiment_budget(budget: Path) -> bool:
     return index + 1 < len(parts) and parts[index + 1].startswith("exp-")
 
 
-def list_experiments() -> list[dict]:
-    if not OUT_DIR.is_dir():
+_RUN_DIR = re.compile(r"^run-\d+$")
+
+
+def _search_trials(arm_dir: Path) -> list[dict]:
+    path = arm_dir / "search.csv"
+    if not path.is_file():
         return []
-    found = []
-    for budget in OUT_DIR.rglob("budget.csv"):
+    lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
+    if len(lines) < 2:
+        return []
+    header = lines[0].split(",")
+    try:
+        file_at = header.index("file")
+        trial_at = header.index("trial")
+    except ValueError:
+        return []
+    seen: dict[str, set[str]] = {}
+    for line in lines[1:]:
+        if not line:
+            continue
+        cells = line.split(",")
+        if file_at >= len(cells) or trial_at >= len(cells):
+            continue
+        seen.setdefault(cells[file_at], set()).add(cells[trial_at])
+    return [{"file": name, "n": len(trials)} for name, trials in sorted(seen.items())]
+
+
+def list_experiments() -> list[dict]:
+    if not out_dir().is_dir():
+        return []
+    groups: dict[str, dict] = {}
+    for budget in out_dir().rglob("budget.csv"):
         if not _is_experiment_budget(budget):
             continue
         folder = budget.parent
+        rel_parts = list(folder.relative_to(out_dir()).parts)
+        key = folder.relative_to(out_dir()).as_posix()
+        dataset = folder.name
+        for index, part in enumerate(rel_parts):
+            if part.startswith("exp-"):
+                key = "/".join(rel_parts[: index + 1])
+                dataset = "/".join(rel_parts[index + 1 :]) or part
+                break
+        run_id = ""
+        if _RUN_DIR.match(folder.name):
+            run_id = folder.name
+            parent_parts = dataset.split("/")
+            dataset = "/".join(parent_parts[:-1]) if len(parent_parts) > 1 else parent_parts[0]
+            if dataset == run_id:
+                dataset = folder.parent.name
         arms = []
         for child in sorted(path for path in folder.iterdir() if path.is_dir()):
-            arm = {"name": child.name}
+            if _RUN_DIR.match(child.name):
+                continue
+            arm = {"name": child.name, "trials": _search_trials(child)}
             test = child / "test.csv"
             validation = child / "validation.csv"
+            argv = child / "search_argv.txt"
             if test.is_file():
                 arm["test"] = test.relative_to(ROOT).as_posix()
             if validation.is_file():
                 arm["validation"] = validation.relative_to(ROOT).as_posix()
+            if argv.is_file():
+                arm["argv"] = argv.relative_to(ROOT).as_posix()
             if "test" in arm or "validation" in arm:
                 arms.append(arm)
-        found.append(
-            {
-                "id": folder.relative_to(OUT_DIR).as_posix(),
-                "budget": budget.relative_to(ROOT).as_posix(),
-                "arms": arms,
-                **_origin(folder.relative_to(OUT_DIR).as_posix()),
+        group = groups.get(key)
+        if group is None:
+            group = {
+                "id": key,
+                "datasets": [],
+                "archived": key.startswith("archive/") or "/archive/" in key,
+                **_origin(key),
             }
-        )
+            groups[key] = group
+        budget_row = {}
+        budget_lines = budget.read_text(encoding="utf-8", errors="replace").splitlines()
+        if len(budget_lines) >= 2:
+            budget_row = dict(zip(budget_lines[0].split(","), budget_lines[1].split(",")))
+        run = {
+            "id": run_id,
+            "budget": budget.relative_to(ROOT).as_posix(),
+            "arms": arms,
+            "n_trials": budget_row.get("n_trials", ""),
+            "trials_done": budget_row.get("trials_done", ""),
+        }
+        existing = next((row for row in group["datasets"] if row["id"] == dataset), None)
+        if existing is None:
+            group["datasets"].append(
+                {
+                    "id": dataset,
+                    "budget": run["budget"],
+                    "arms": arms,
+                    "runs": [run],
+                }
+            )
+        else:
+            existing["runs"].append(run)
+    found = list(groups.values())
+    for item in found:
+        item["datasets"].sort(key=lambda row: row["id"])
+        for row in item["datasets"]:
+            row["runs"].sort(key=lambda run: run["id"])
+            first_run = row["runs"][0]
+            row["budget"] = first_run["budget"]
+            row["arms"] = first_run["arms"]
+        first = item["datasets"][0]
+        item["budget"] = first["budget"]
+        item["arms"] = first["arms"]
     found.sort(key=lambda item: item["id"])
     return found
 
 
 def list_reports() -> list[dict]:
-    if not OUT_DIR.is_dir():
+    if not out_dir().is_dir():
         return []
     found: dict[str, dict] = {}
 
@@ -768,7 +1087,7 @@ def list_reports() -> list[dict]:
         return found[key]
 
     def trial_parent(folder: Path) -> tuple[str, str] | None:
-        parts = folder.relative_to(OUT_DIR).parts
+        parts = folder.relative_to(out_dir()).parts
         if len(parts) >= 2 and parts[-2] == "trials" and parts[-1].startswith("trial-"):
             parent = "/".join(parts[:-2])
             if not parent:
@@ -776,7 +1095,7 @@ def list_reports() -> list[dict]:
             return parent, parts[-1].removeprefix("trial-")
         return None
 
-    for summary in OUT_DIR.rglob("summary.csv"):
+    for summary in out_dir().rglob("summary.csv"):
         folder = summary.parent
         if _under_experiments(folder):
             continue
@@ -787,11 +1106,11 @@ def list_reports() -> list[dict]:
         parent_key, trial_no = trial
         item = slot(parent_key)
         item["trials"].append(build_trial_entry(folder, trial_no))
-    for search in OUT_DIR.rglob("search.csv"):
+    for search in out_dir().rglob("search.csv"):
         folder = search.parent
         if _under_experiments(folder):
             continue
-        rel = folder.relative_to(OUT_DIR).as_posix()
+        rel = folder.relative_to(out_dir()).as_posix()
         if trial_parent(folder) is not None:
             continue
         item = slot(rel)
@@ -800,7 +1119,7 @@ def list_reports() -> list[dict]:
         if page.is_file():
             item["search_html"] = page.relative_to(ROOT).as_posix()
     for key, item in found.items():
-        folder = OUT_DIR / key
+        folder = out_dir() / key
         if folder.is_dir():
             item["replay"] = search_replay(folder)
             active = read_active_trial(folder)
@@ -866,9 +1185,15 @@ def parse_number(raw: object, name: str, *, integer: bool = False, bounds: tuple
 
 def check_float(name: str, text: str) -> None:
     value = float(text)
-    if name in ("t", "target_sampling_rate", "neutral_ratio", "outlier_ref_ratio") and value <= 0:
+    if name in (
+        "t",
+        "target_sampling_rate",
+        "neutral_ratio",
+        "observe_neutral_ratio",
+        "outlier_ref_ratio",
+    ) and value <= 0:
         raise ValueError(f"{name} muss > 0 sein")
-    if name == "max_weight" and value <= 1:
+    if name in ("max_weight", "observe_max_weight") and value <= 1:
         raise ValueError(f"{name} muss > 1 sein")
     if name == "chi" and value <= 0:
         raise ValueError("chi muss > 0 sein")
@@ -894,7 +1219,9 @@ def spec_searchable(body: dict, key: str) -> bool:
     score = body.get("outlier_score") or "both"
     labels = body.get("label_outliers", True) is not False
     if key in ("neutral_ratio", "max_weight"):
-        return sampling or observe
+        return sampling
+    if key in ("observe_neutral_ratio", "observe_max_weight"):
+        return observe
     if key == "outlier_ref_ratio":
         return score in ("both", "relative") or labels
     return True
@@ -1116,6 +1443,10 @@ def validate_params(body: dict) -> dict:
     if ratio not in ("geometric-mean", "max", "min", "mean", "median"):
         raise ValueError("ratio-agg ist ungültig")
     params["ratio_agg"] = ratio
+    observe_ratio = body.get("observe_ratio_agg", "geometric-mean")
+    if observe_ratio not in ("geometric-mean", "max", "min", "mean", "median"):
+        raise ValueError("observe-ratio-agg ist ungültig")
+    params["observe_ratio_agg"] = observe_ratio
     repeat = body.get("repeat_agg", "penalized-median")
     if repeat not in REPEAT_AGG_DEFAULTS:
         raise ValueError("repeat-agg ist ungültig")
@@ -1141,6 +1472,12 @@ def validate_params(body: dict) -> dict:
     params["outlier_ref_prob"] = prob
     params["n_repeats"] = parse_number(
         body.get("n_repeats", "1"), "n-repeats", integer=True, bounds=INT_FIELDS["n_repeats"]
+    )
+    params["n_experiments"] = parse_number(
+        body.get("n_experiments", "1"),
+        "n-experiments",
+        integer=True,
+        bounds=INT_FIELDS["n_experiments"],
     )
     raw_viz_seed = body.get("viz_seed")
     if raw_viz_seed not in (None, ""):
@@ -1208,6 +1545,7 @@ ARM_FIELDS = [
     ("weighted_observe", "observe", [("true", "an"), ("false", "aus")], True),
     ("sample_repair", "repair", [("full", "full"), ("candidate", "candidate"), ("frozen", "frozen")], False),
     ("ratio_agg", "ratio", [("geometric-mean", "geometric-mean"), ("mean", "mean"), ("median", "median"), ("min", "min"), ("max", "max")], False),
+    ("observe_ratio_agg", "ratio_o", [("geometric-mean", "geometric-mean"), ("mean", "mean"), ("median", "median"), ("min", "min"), ("max", "max")], False),
     ("absolute_outlier_agg", "abs", [("geometric-mean", "geometric-mean"), ("mean", "mean"), ("median", "median"), ("min", "min"), ("max", "max")], False),
     ("relative_outlier_agg", "rel", [("geometric-mean", "geometric-mean"), ("mean", "mean"), ("median", "median"), ("min", "min"), ("max", "max")], False),
     ("label_outliers", "labels", [("true", "an"), ("false", "aus")], True),
@@ -1343,6 +1681,7 @@ def flag_args(params: dict) -> list[str]:
     args: list[str] = []
     if params.get("experiment"):
         args.extend(["--experiment", "--val-fraction", str(params.get("val_fraction", "0.5"))])
+        args.extend(["--n-experiments", str(params.get("n_experiments", "1"))])
         if params.get("test_continue"):
             args.append("--test-continue")
         if params.get("test_score_offset") not in (None, ""):
@@ -1434,6 +1773,8 @@ def flag_args(params: dict) -> list[str]:
         args.extend(["--ts-sigma", str(params.get("ts_sigma", "1"))])
     if params.get("ratio_agg", "geometric-mean") != "geometric-mean":
         args.extend(["--ratio-agg", params["ratio_agg"]])
+    if params.get("observe_ratio_agg", "geometric-mean") != "geometric-mean":
+        args.extend(["--observe-ratio-agg", params["observe_ratio_agg"]])
     args.extend(["--outlier-score", params.get("outlier_score", "both")])
     args.extend(["--outlier-ref-prob", params.get("outlier_ref_prob", "0.5")])
     args.extend(["--absolute-outlier-agg", params.get("absolute_outlier_agg", "median")])
@@ -1511,8 +1852,8 @@ def build_commands(target_ids: list[str], params: dict) -> list[list[str]]:
         arms = params.get("arms") or []
         custom = len(arms) > 1 or any(len(arm) > 2 for arm in arms)
         if custom:
-            OUT_DIR.mkdir(parents=True, exist_ok=True)
-            (OUT_DIR / ".experiment-spec.json").write_text(
+            out_dir().mkdir(parents=True, exist_ok=True)
+            (out_dir() / ".experiment-spec.json").write_text(
                 json.dumps({"arms": arms}),
                 encoding="utf-8",
             )
@@ -1522,7 +1863,7 @@ def build_commands(target_ids: list[str], params: dict) -> list[list[str]]:
         "--release",
         "--",
         "--data-dir",
-        str(DATA_DIR),
+        str(data_dir()),
         "--out-dir",
         params.get("out_dir", "out"),
     ]
@@ -1539,6 +1880,7 @@ def build_commands(target_ids: list[str], params: dict) -> list[list[str]]:
             continue
         stripped.append(arg)
     commands = []
+    experiment_root = next_experiment_root() if params.get("experiment") else None
     for target_id in target_ids:
         target = catalog[target_id]
         cmd = head + list(stripped)
@@ -1549,6 +1891,8 @@ def build_commands(target_ids: list[str], params: dict) -> list[list[str]]:
             cmd.extend(["--trial-out", trial])
         elif params.get("trial_out") is not None:
             raise ValueError("trial_out geht nicht mit search")
+        if experiment_root:
+            cmd.extend(["--experiment-dir", experiment_root])
         if target["kind"] == "glob":
             cmd.extend(["--glob", target["glob"]])
         else:
@@ -1617,7 +1961,10 @@ def write_scenario(body: dict, params: dict) -> dict:
         "files": _shard_count(body.get("file_shards", 1), "file-shards"),
         "repeats": _shard_count(body.get("repeat_shards", 1), "repeat-shards"),
         "arms": _shard_count(body.get("arm_shards", 1), "arm-shards") if experiment else 1,
+        "experiments": _shard_count(body.get("experiment_shards", 1), "experiment-shards") if experiment else 1,
     }
+    if experiment:
+        shards["experiments"] = min(shards["experiments"], max(1, int(params.get("n_experiments") or 1)))
     catalog = {item["id"]: item for item in scan_targets()}
     commands = [_strip_run_flags(cmd) for cmd in build_commands(targets, params)]
     shards["file_counts"] = [int(catalog[item].get("n_files") or 1) for item in targets]
@@ -1626,6 +1973,7 @@ def write_scenario(body: dict, params: dict) -> dict:
         * shards["files"]
         * shards["repeats"]
         * shards["arms"]
+        * shards["experiments"]
         * max(1, len(commands))
     )
     if jobs > 256:
@@ -1834,8 +2182,11 @@ class Handler(SimpleHTTPRequestHandler):
         if path == "/api/datasets":
             self.end_json(
                 200,
-                {"data_dir": str(DATA_DIR), "targets": scan_targets()},
+                {"data_dir": str(data_dir()), "targets": scan_targets()},
             )
+            return
+        if path == "/api/settings":
+            self.end_json(200, {"data_dir": str(data_dir()), "out_dir": str(out_dir())})
             return
         if path == "/api/reports":
             self.end_json(200, {"reports": list_reports()})
@@ -2035,6 +2386,82 @@ class Handler(SimpleHTTPRequestHandler):
                 return
             self.end_json(200, {"report_id": report_id.strip(), "trial": tid})
             return
+        if path in ("/api/report/archive", "/api/report/restore", "/api/report/delete-search", "/api/experiment/archive", "/api/experiment/restore", "/api/experiment/delete", "/api/settings"):
+            length = int(self.headers.get("Content-Length", "0") or "0")
+            if length > 8192:
+                self.end_json(400, {"error": "Anfrage zu groß"})
+                return
+            try:
+                body = json.loads(self.rfile.read(length).decode("utf-8")) if length else {}
+            except (UnicodeDecodeError, json.JSONDecodeError):
+                self.end_json(400, {"error": "JSON ungültig"})
+                return
+            if not isinstance(body, dict):
+                self.end_json(400, {"error": "JSON-Objekt erwartet"})
+                return
+            try:
+                if path == "/api/settings":
+                    data_raw = body.get("data_dir")
+                    out_raw = body.get("out_dir")
+                    if not isinstance(data_raw, str) or not data_raw.strip():
+                        raise ValueError("Datenpfad fehlt")
+                    if not isinstance(out_raw, str) or not out_raw.strip():
+                        raise ValueError("Berichtspfad fehlt")
+                    data = Path(data_raw).expanduser().resolve()
+                    out = Path(out_raw).expanduser().resolve()
+                    if not data.is_dir():
+                        raise ValueError("Datenpfad ist kein Verzeichnis")
+                    out.mkdir(parents=True, exist_ok=True)
+                    save_settings(data, out)
+                    self.end_json(200, {"data_dir": str(data), "out_dir": str(out)})
+                    return
+                if path == "/api/report/archive":
+                    report_id = body.get("report_id")
+                    if not isinstance(report_id, str) or not report_id.strip():
+                        raise ValueError("report_id fehlt")
+                    dest = archive_search(report_id.strip())
+                    self.end_json(200, {"archived": dest})
+                    return
+                if path == "/api/report/restore":
+                    report_id = body.get("report_id")
+                    if not isinstance(report_id, str) or not report_id.strip():
+                        raise ValueError("report_id fehlt")
+                    displaced = body.get("displaced")
+                    if displaced is not None and displaced not in ("archive", "delete"):
+                        raise ValueError("displaced unbekannt")
+                    dest = restore_search(report_id.strip(), displaced)
+                    self.end_json(200, {"restored": dest})
+                    return
+                if path == "/api/report/delete-search":
+                    report_id = body.get("report_id")
+                    if not isinstance(report_id, str) or not report_id.strip():
+                        raise ValueError("report_id fehlt")
+                    delete_search(report_id.strip())
+                    self.end_json(200, {"deleted": report_id.strip()})
+                    return
+                exp_id = body.get("id")
+                if not isinstance(exp_id, str) or not exp_id.strip():
+                    raise ValueError("id fehlt")
+                if path == "/api/experiment/archive":
+                    dest = archive_experiment(exp_id.strip())
+                    self.end_json(200, {"archived": dest})
+                    return
+                if path == "/api/experiment/restore":
+                    displaced = body.get("displaced")
+                    if displaced is not None and displaced not in ("archive", "delete"):
+                        raise ValueError("displaced unbekannt")
+                    dest = restore_experiment(exp_id.strip(), displaced)
+                    self.end_json(200, {"restored": dest})
+                    return
+                delete_experiment(exp_id.strip())
+                self.end_json(200, {"deleted": exp_id.strip()})
+                return
+            except ValueError as exc:
+                self.end_json(400, {"error": str(exc)})
+                return
+            except OSError as exc:
+                self.end_json(500, {"error": str(exc)})
+                return
         if path == "/api/search/append":
             length = int(self.headers.get("Content-Length", "0") or "0")
             if length > 4096:
@@ -2132,8 +2559,9 @@ def stop_run() -> None:
 
 
 def main() -> None:
-    if not DATA_DIR.is_dir():
-        raise SystemExit(f"Datenverzeichnis fehlt: {DATA_DIR}")
+    load_settings()
+    if not data_dir().is_dir():
+        raise SystemExit(f"Datenverzeichnis fehlt: {data_dir()}")
     server = ThreadingHTTPServer((HOST, PORT), Handler)
     print(f"sdo-eval Oberfläche: http://{HOST}:{PORT}/viz/")
     try:

@@ -3,15 +3,25 @@ import { mount as results, unmount as unmountResults } from "./views/results.js"
 import { mount as viz, unmount as unmountViz } from "./views/viz.js";
 import { mount as experiments, unmount as unmountExperiments } from "./views/experiments.js";
 import { mount as searchspace, unmount as unmountSearchspace } from "./views/searchspace.js";
+import { mount as settings, unmount as unmountSettings } from "./views/settings.js";
 
 const ROUTES = {
-  "": run,
-  run: run,
-  results: results,
-  viz: viz,
-  searchspace: searchspace,
-  experiments: experiments,
+  "": runPage("trial"),
+  run: runPage("trial"),
+  trial: runPage("trial"),
+  random: runPage("random"),
+  optimizer: runPage("optimizer"),
+  experiment: runPage("experiment"),
+  results,
+  viz,
+  searchspace,
+  experiments,
+  settings,
 };
+
+function runPage(mode) {
+  return (root) => run(root, mode);
+}
 
 const root = document.getElementById("view");
 const navLinks = [...document.querySelectorAll("nav a.nav-link")];
@@ -22,12 +32,14 @@ async function render() {
   unmountViz();
   unmountExperiments();
   unmountSearchspace();
-  const hash = (location.hash || "#run").replace(/^#/, "");
-  const mount = ROUTES[hash] || run;
+  unmountSettings();
+  let hash = (location.hash || "#trial").replace(/^#/, "");
+  if (hash === "run" || hash === "") hash = "trial";
+  const mount = ROUTES[hash] || ROUTES.trial;
   root.innerHTML = "";
   navLinks.forEach((a) => {
     const id = (a.getAttribute("href") || "").replace(/^#/, "");
-    a.classList.toggle("active", id === hash || (hash === "" && id === "run"));
+    a.classList.toggle("active", id === hash);
   });
   try {
     await mount(root);

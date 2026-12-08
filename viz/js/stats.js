@@ -10,6 +10,8 @@ export const HP_KEYS = [
   "target_sampling_rate",
   "neutral_ratio",
   "max_weight",
+  "observe_neutral_ratio",
+  "observe_max_weight",
   "outlier_ref_ratio",
   "chi_buffer",
   "e",

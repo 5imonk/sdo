@@ -1,5 +1,6 @@
 /target/
 /out/
+/.dashboard.json
 **/*.svg
 __pycache__/
 *.pyc
