@@ -1,6 +1,6 @@
 # AGENTS.md — Hinweise für KI-Agenten und Beiträger
 
-Kurzkontext für Arbeit an diesem Workspace. Nutzer-Einstieg: [README.md](README.md). Bibliothek und Thesis: Geschwister-Checkout `../sdo`.
+Kurzkontext für Arbeit an diesem Workspace. Was die App kann und welche Laufarten, Views und Artefakte es gibt: [APP.md](APP.md) — dort zuerst lesen, bevor eine Aufgabe nur aus dem Diff erraten wird. Nutzer-Einstieg (Flags, Defaults, Beispiele): [README.md](README.md). Bibliothek und Thesis: Geschwister-Checkout `../sdo`.
 
 ## Workspace
 
@@ -40,6 +40,8 @@ Nach dem Diff kurz gegenprüfen: Flag-Name, Default und Einheit sind in CLI, GUI
 ## Dokumentation aktuell halten
 
 Bei Änderungen, die der Nutzer sieht (Flags, Defaults, Report-Dateien, Dashboard-Verhalten, Datenlayout), **dieselbe Session** [README.md](README.md) am Ist-Zustand nachziehen (Tabellen, Beispiele, Oberflächen-Abschnitt). Doc-only ist ok, wenn der Code schon voraus ist.
+
+[APP.md](APP.md) ist der Fähigkeiten-Überblick für neue Aufgaben (Laufarten, Metriken, Artefakte, Dashboard-Views). Sie **mitziehen**, sobald sich ändert, was die App kann oder welche Oberflächen und Report-Dateien es gibt — nicht erst, wenn ein Flag-Default wandert. Reine Flag-Defaults und Beispiele bleiben in der README.
 
 Kleine lokale Fixes (Tippfehler, private Hilfe ohne Wirkung auf CLI, Reports oder `viz/`) brauchen keine Doc-Runde. Keine neuen Markdown-Dateien außer explizit gewünscht.
 
