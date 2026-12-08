@@ -132,8 +132,8 @@ export async function mount(root, pageMode = "trial") {
     type: "text",
     value: store.ui.scenario || "",
   });
-  const shardLabels = { trial: "Trials", file: "Dateien", repeat: "Wiederholungen", arm: "Arme" };
-  const shardInputs = ["file", "trial", "repeat", "arm"].map((key) => {
+  const shardLabels = { trial: "Trials", file: "Dateien", repeat: "Wiederholungen", arm: "Arme", experiment: "Läufe" };
+  const shardInputs = ["file", "trial", "repeat", "arm", "experiment"].map((key) => {
     const input = el("input", {
       type: "number",
       min: "1",
@@ -778,6 +778,7 @@ export async function mount(root, pageMode = "trial") {
       fitWrap,
     ]),
   ]);
+  const nExperiments = el("input", { type: "text", id: "f-n-experiments", value: state.params.n_experiments || "1" });
   const valFraction = el("input", { type: "text", id: "f-val-fraction", value: state.params.val_fraction || "0.5" });
   const valOffset = el("input", { type: "text", id: "f-val-offset", value: state.params.score_offset });
   const testOffset = el("input", { type: "text", id: "f-test-offset", value: state.params.test_score_offset || state.params.score_offset });
@@ -883,6 +884,7 @@ export async function mount(root, pageMode = "trial") {
   experimentToggle.addEventListener("click", (event) => event.stopPropagation());
   const experimentPanel = el("details", { className: "panel stack", open: "" }, [
     el("summary", { text: "Experiment" }),
+    el("div", { className: "control" }, [paramLabel("Läufe", "n-experiments", { for: "f-n-experiments" }), nExperiments]),
     el("div", { className: "control" }, [paramLabel("Validierungsanteil", "val-fraction", { for: "f-val-fraction" }), valFraction]),
     el("div", { className: "control" }, [paramLabel("Fortsetzen", "test-continue"), testContinue.wrap]),
     el("details", { className: "subpanel", open: "" }, [
@@ -903,6 +905,12 @@ export async function mount(root, pageMode = "trial") {
   });
   inputs.score_offset.addEventListener("input", () => {
     valOffset.value = state.params.score_offset;
+  });
+  nExperiments.addEventListener("input", () => {
+    state.params.n_experiments = nExperiments.value.trim();
+    syncPlace();
+    refreshPreview();
+    persist(true);
   });
   valFraction.addEventListener("input", () => {
     state.params.val_fraction = valFraction.value.trim();
@@ -1350,6 +1358,7 @@ export async function mount(root, pageMode = "trial") {
     }
     if (key === "repeat") return Math.max(1, Number(state.params.n_repeats) || 1);
     if (key === "arm") return state.params.experiment ? Math.max(1, expandArms(state.params).length) : 1;
+    if (key === "experiment") return state.params.experiment ? Math.max(1, Number(state.params.n_experiments) || 1) : 1;
     return 64;
   }
 
@@ -1360,7 +1369,7 @@ export async function mount(root, pageMode = "trial") {
     startBtn.textContent = "▶";
     startBtn.title = "Start";
     for (const item of shardInputs) {
-      const show = github && (item.key !== "arm" || state.params.experiment);
+      const show = github && ((item.key !== "arm" && item.key !== "experiment") || state.params.experiment);
       item.wrap.hidden = !show;
       const max = shardMax(item.key);
       item.input.max = String(max);
@@ -1377,7 +1386,7 @@ export async function mount(root, pageMode = "trial") {
     for (const item of shardInputs) {
       const max = shardMax(item.key);
       let count = Math.round(Number(item.input.value) || 1);
-      if (!state.params.experiment && item.key === "arm") count = 1;
+      if (!state.params.experiment && (item.key === "arm" || item.key === "experiment")) count = 1;
       if (state.params.search === "tpe" || state.params.search === "de") {
         if (item.key === "trial") count = 1;
       }
@@ -1448,6 +1457,7 @@ export async function mount(root, pageMode = "trial") {
     experimentOn.checked = pageMode === "experiment";
     if (next.search === "de" || next.search === "tpe") searchMode.value = next.search;
     else if (next.search_method === "de" || next.search_method === "tpe") searchMode.value = next.search_method;
+    nExperiments.value = next.n_experiments || "1";
     valFraction.value = next.val_fraction || "0.5";
     valOffset.value = next.score_offset ?? "";
     testOffset.value = next.test_score_offset || next.score_offset || "0";
@@ -1896,6 +1906,7 @@ const TEXT_KEYS = [
   "stop_plateau_window",
   "stop_plateau_rel",
   "initial_points",
+  "n_experiments",
   "val_fraction",
   "test_score_offset",
   "repeat_agg_param",

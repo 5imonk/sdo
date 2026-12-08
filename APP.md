@@ -18,7 +18,7 @@ Dieselbe CLI, unterschieden über Flags:
 
 1. **Einzelauswertung** (ohne `--search` und ohne `--experiment`). Ein `--file` oder ein `--glob` über eine Familie. Feste Hyperparameter. Schreibt Summary, SVG-Plots und optional den Scatter-Player.
 2. **Hyperparameter-Suche** (`--search grid|random|tpe|de`). Listen und Bereiche sind nur hier erlaubt. Keine SVGs, keine Prediction-CSV, kein Scatter. Ranking über `--metric` (Default `ari`); bei einem Glob der Mittelwert über die Dateien. TPE und DE können vor `--n-trials` per Patience oder Plateau stoppen.
-3. **Experiment** (`--experiment`). Vergleicht Arme (SDO und/oder Baselines) auf einem Datensatz: Suchbudget, Seeds, Aggregatoren (u. a. penalized-median, CVaR). Artefakte liegen in einem eigenen Experiment-Ordner (`budget.csv`, Seed-Tabellen), nicht im Search-Slot eines Einzellaufs.
+3. **Experiment** (`--experiment`). Vergleicht Arme (SDO und/oder Baselines) auf einem Datensatz: Suchbudget, Seeds, Aggregatoren (u. a. penalized-median, CVaR). `--n-experiments` wiederholt Val-Suche und Test mit versetztem Such- und Modell-Seed (`run-<r>/`, sobald es mehr als einen Lauf gibt). Artefakte liegen in einem eigenen Experiment-Ordner (`budget.csv`, Seed-Tabellen), nicht im Search-Slot eines Einzellaufs.
 
 Shell-Schleifen: `scripts/run_synthetic.sh` (jede Familie unter `synthetic/`) und `scripts/run_example_real.sh` (`example/` und `real/`). Extra-Flags werden durchgereicht.
 
@@ -48,7 +48,7 @@ Statisches Dashboard, Deutsch, kein npm. Server: `python3 scripts/viz_server.py`
 | `#optimizer` | Hyperparametersuche mit TPE oder DE |
 | `#experiment` | Experiment starten: Validierung, Test und Arme |
 | `#results` | Einzelläufe und Search-Trials; Stern setzt den aktiven Trial; Spalten sortierbar. Suche archivieren, wiederherstellen oder löschen |
-| `#experiments` | KPI-Tabelle und Laufzeit über Experiment-Arme, Datensätze eines Starts gemeinsam. Experiment archivieren, wiederherstellen oder löschen |
+| `#experiments` | KPI-Tabelle, Laufzeit und Suchaufwand über Experiment-Arme. Ordner und Datensatz filtern die Tabellen und Grafiken. Datensätze eines Starts bleiben ein Experiment. Experiment archivieren, wiederherstellen oder löschen |
 | `#searchspace` | `search.csv`: Importance, Laufzeit, Vergleich nach Datensatz oder Algorithmus |
 | `#viz` | Scatter-Player eines fertigen Trials |
 | `#settings` | Pfade für Daten und Berichte |

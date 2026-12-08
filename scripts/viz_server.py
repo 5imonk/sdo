@@ -79,6 +79,7 @@ INT_FIELDS = {
     "chunk_size": (1, 1_000_000),
     "n_trials": (1, 10_000),
     "n_repeats": (1, 1_000),
+    "n_experiments": (1, 100),
     "search_seed": (0, 2**63 - 1),
     "tpe_startup": (0, 10_000),
     "de_population": (1, 10_000),
@@ -928,6 +929,33 @@ def _is_experiment_budget(budget: Path) -> bool:
     return index + 1 < len(parts) and parts[index + 1].startswith("exp-")
 
 
+_RUN_DIR = re.compile(r"^run-\d+$")
+
+
+def _search_trials(arm_dir: Path) -> list[dict]:
+    path = arm_dir / "search.csv"
+    if not path.is_file():
+        return []
+    lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
+    if len(lines) < 2:
+        return []
+    header = lines[0].split(",")
+    try:
+        file_at = header.index("file")
+        trial_at = header.index("trial")
+    except ValueError:
+        return []
+    seen: dict[str, set[str]] = {}
+    for line in lines[1:]:
+        if not line:
+            continue
+        cells = line.split(",")
+        if file_at >= len(cells) or trial_at >= len(cells):
+            continue
+        seen.setdefault(cells[file_at], set()).add(cells[trial_at])
+    return [{"file": name, "n": len(trials)} for name, trials in sorted(seen.items())]
+
+
 def list_experiments() -> list[dict]:
     if not out_dir().is_dir():
         return []
@@ -936,7 +964,7 @@ def list_experiments() -> list[dict]:
         if not _is_experiment_budget(budget):
             continue
         folder = budget.parent
-        rel_parts = folder.relative_to(out_dir()).parts
+        rel_parts = list(folder.relative_to(out_dir()).parts)
         key = folder.relative_to(out_dir()).as_posix()
         dataset = folder.name
         for index, part in enumerate(rel_parts):
@@ -944,15 +972,27 @@ def list_experiments() -> list[dict]:
                 key = "/".join(rel_parts[: index + 1])
                 dataset = "/".join(rel_parts[index + 1 :]) or part
                 break
+        run_id = ""
+        if _RUN_DIR.match(folder.name):
+            run_id = folder.name
+            parent_parts = dataset.split("/")
+            dataset = "/".join(parent_parts[:-1]) if len(parent_parts) > 1 else parent_parts[0]
+            if dataset == run_id:
+                dataset = folder.parent.name
         arms = []
         for child in sorted(path for path in folder.iterdir() if path.is_dir()):
-            arm = {"name": child.name}
+            if _RUN_DIR.match(child.name):
+                continue
+            arm = {"name": child.name, "trials": _search_trials(child)}
             test = child / "test.csv"
             validation = child / "validation.csv"
+            argv = child / "search_argv.txt"
             if test.is_file():
                 arm["test"] = test.relative_to(ROOT).as_posix()
             if validation.is_file():
                 arm["validation"] = validation.relative_to(ROOT).as_posix()
+            if argv.is_file():
+                arm["argv"] = argv.relative_to(ROOT).as_posix()
             if "test" in arm or "validation" in arm:
                 arms.append(arm)
         group = groups.get(key)
@@ -964,16 +1004,37 @@ def list_experiments() -> list[dict]:
                 **_origin(key),
             }
             groups[key] = group
-        group["datasets"].append(
-            {
-                "id": dataset,
-                "budget": budget.relative_to(ROOT).as_posix(),
-                "arms": arms,
-            }
-        )
+        budget_row = {}
+        budget_lines = budget.read_text(encoding="utf-8", errors="replace").splitlines()
+        if len(budget_lines) >= 2:
+            budget_row = dict(zip(budget_lines[0].split(","), budget_lines[1].split(",")))
+        run = {
+            "id": run_id,
+            "budget": budget.relative_to(ROOT).as_posix(),
+            "arms": arms,
+            "n_trials": budget_row.get("n_trials", ""),
+            "trials_done": budget_row.get("trials_done", ""),
+        }
+        existing = next((row for row in group["datasets"] if row["id"] == dataset), None)
+        if existing is None:
+            group["datasets"].append(
+                {
+                    "id": dataset,
+                    "budget": run["budget"],
+                    "arms": arms,
+                    "runs": [run],
+                }
+            )
+        else:
+            existing["runs"].append(run)
     found = list(groups.values())
     for item in found:
         item["datasets"].sort(key=lambda row: row["id"])
+        for row in item["datasets"]:
+            row["runs"].sort(key=lambda run: run["id"])
+            first_run = row["runs"][0]
+            row["budget"] = first_run["budget"]
+            row["arms"] = first_run["arms"]
         first = item["datasets"][0]
         item["budget"] = first["budget"]
         item["arms"] = first["arms"]
@@ -1377,6 +1438,12 @@ def validate_params(body: dict) -> dict:
     params["n_repeats"] = parse_number(
         body.get("n_repeats", "1"), "n-repeats", integer=True, bounds=INT_FIELDS["n_repeats"]
     )
+    params["n_experiments"] = parse_number(
+        body.get("n_experiments", "1"),
+        "n-experiments",
+        integer=True,
+        bounds=INT_FIELDS["n_experiments"],
+    )
     raw_viz_seed = body.get("viz_seed")
     if raw_viz_seed not in (None, ""):
         params["viz_seed"] = parse_number(
@@ -1578,6 +1645,7 @@ def flag_args(params: dict) -> list[str]:
     args: list[str] = []
     if params.get("experiment"):
         args.extend(["--experiment", "--val-fraction", str(params.get("val_fraction", "0.5"))])
+        args.extend(["--n-experiments", str(params.get("n_experiments", "1"))])
         if params.get("test_continue"):
             args.append("--test-continue")
         if params.get("test_score_offset") not in (None, ""):
@@ -1855,7 +1923,10 @@ def write_scenario(body: dict, params: dict) -> dict:
         "files": _shard_count(body.get("file_shards", 1), "file-shards"),
         "repeats": _shard_count(body.get("repeat_shards", 1), "repeat-shards"),
         "arms": _shard_count(body.get("arm_shards", 1), "arm-shards") if experiment else 1,
+        "experiments": _shard_count(body.get("experiment_shards", 1), "experiment-shards") if experiment else 1,
     }
+    if experiment:
+        shards["experiments"] = min(shards["experiments"], max(1, int(params.get("n_experiments") or 1)))
     catalog = {item["id"]: item for item in scan_targets()}
     commands = [_strip_run_flags(cmd) for cmd in build_commands(targets, params)]
     shards["file_counts"] = [int(catalog[item].get("n_files") or 1) for item in targets]
@@ -1864,6 +1935,7 @@ def write_scenario(body: dict, params: dict) -> dict:
         * shards["files"]
         * shards["repeats"]
         * shards["arms"]
+        * shards["experiments"]
         * max(1, len(commands))
     )
     if jobs > 256:

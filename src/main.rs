@@ -303,6 +303,14 @@ struct Args {
     #[arg(long, default_value_t = 1)]
     arm_shards: usize,
 
+    /// 1-based shard of experiment repetitions (`--n-experiments`).
+    #[arg(long, default_value_t = 1)]
+    experiment_shard: usize,
+
+    /// Number of experiment-repetition shards.
+    #[arg(long, default_value_t = 1)]
+    experiment_shards: usize,
+
     /// Random-search sequence: `uniform` (ChaCha8) or `sobol`.
     #[arg(long, default_value = "uniform")]
     sample: SampleKind,
@@ -503,6 +511,11 @@ struct Args {
     /// Validation search, then one test evaluation of the winning hyperparameters.
     #[arg(long, default_value_t = false)]
     experiment: bool,
+    /// How often the validation search and the test step are repeated.
+    /// Repetition `r` uses `--search-seed + r` and model seeds from
+    /// `--seed + r * --n-repeats`. The validation split stays the leading fraction.
+    #[arg(long, default_value_t = 1)]
+    n_experiments: usize,
     /// Reuse this directory (`experiments/exp-<n>`) instead of allocating a new one.
     /// Relative paths are joined onto `--out-dir`. Each dataset is a subdirectory.
     #[arg(long)]
@@ -1314,6 +1327,7 @@ fn check_shards(args: &Args) -> Result<()> {
         ("file", args.file_shard, args.file_shards),
         ("repeat", args.repeat_shard, args.repeat_shards),
         ("arm", args.arm_shard, args.arm_shards),
+        ("experiment", args.experiment_shard, args.experiment_shards),
     ] {
         if shards == 0 || shard == 0 || shard > shards {
             bail!("--{name}-shard must lie in 1..=--{name}-shards ({shard} of {shards})");
@@ -2005,7 +2019,7 @@ fn run_baseline_search_into(
                         }
                     },
                 )?;
-                    done += run.completed.len();
+                    done = done.max(run.completed.len());
                     stop_reason = run.stop;
                 }
                 only_file.set(None);
@@ -2043,7 +2057,7 @@ fn run_baseline_search_into(
                         }
                     },
                 )?;
-                    done += run.completed.len();
+                    done = done.max(run.completed.len());
                     stop_reason = run.stop;
                 }
                 only_file.set(None);
@@ -2388,7 +2402,7 @@ fn run_search_into(
                     None => Ok(None),
                 }
             })?;
-                done += run.completed.len();
+                done = done.max(run.completed.len());
                 stop_reason = run.stop;
             }
             optimizer_done = Some((done, stop_reason));
@@ -2434,7 +2448,7 @@ fn run_search_into(
                     }
                 },
             )?;
-                done += run.completed.len();
+                done = done.max(run.completed.len());
                 stop_reason = run.stop;
             }
             optimizer_done = Some((done, stop_reason));
@@ -2849,17 +2863,59 @@ fn run_experiment(args: &Args, files: &[PathBuf], report_root: &Path) -> Result<
         experiment::next_experiment_dir(&args.out_dir, dataset_rel)?
     };
     fs::create_dir_all(&exp_dir)?;
+    if args.n_experiments == 0 {
+        bail!("--n-experiments must be at least 1");
+    }
+    if args.experiment_shards > args.n_experiments {
+        bail!(
+            "--experiment-shards ({}) exceeds --n-experiments ({})",
+            args.experiment_shards,
+            args.n_experiments
+        );
+    }
+    for rep in 0..args.n_experiments {
+        if !shard_keep(rep, args.experiment_shard, args.experiment_shards) {
+            continue;
+        }
+        let mut run_args = args.clone();
+        let step = (rep as u64).wrapping_mul(args.n_repeats as u64);
+        run_args.search_seed = args.search_seed.wrapping_add(rep as u64);
+        run_args.seed = args.seed.wrapping_add(step);
+        if let Some(test_seed) = args.test_seed {
+            run_args.test_seed = Some(test_seed.wrapping_add(step));
+        }
+        let run_dir = if args.n_experiments == 1 {
+            exp_dir.clone()
+        } else {
+            exp_dir.join(format!("run-{rep}"))
+        };
+        run_experiment_once(&run_args, files, &arms, &run_dir)?;
+    }
+    eprintln!("wrote {}", exp_dir.display());
+    Ok(())
+}
+
+fn run_experiment_once(
+    args: &Args,
+    files: &[PathBuf],
+    arms: &[experiment::ArmSpec],
+    run_dir: &Path,
+) -> Result<()> {
+    fs::create_dir_all(run_dir)?;
+    let fraction = args.val_fraction.context("val fraction")?;
     let mut sdo_sequence: Option<Vec<HParams>> = None;
     let mut baseline_sequences: Vec<(String, Vec<baselines::search::BaselineParams>)> = Vec::new();
     let mut n_trials_budget = 0usize;
     let mut sampled: Option<(usize, stop::StopReason)> = None;
+    let mut ran_arm = false;
     for (arm_index, arm) in arms.iter().enumerate() {
         if !shard_keep(arm_index, args.arm_shard, args.arm_shards) {
             continue;
         }
         let arm_args = apply_arm(args, arm)?;
-        let dir = exp_dir.join(experiment::arm_slug(&arm.name));
+        let dir = run_dir.join(experiment::arm_slug(&arm.name));
         fs::create_dir_all(&dir)?;
+        ran_arm = true;
         let holdout = Holdout::Validation {
             fraction,
             score_offset: arm_args.score_offset,
@@ -2877,6 +2933,8 @@ fn run_experiment(args: &Args, files: &[PathBuf], report_root: &Path) -> Result<
                 && !matches!(arm_args.search, Some(SearchMode::Tpe | SearchMode::De))
             {
                 sdo_sequence = Some(drawn.sequence);
+            }
+            if sampled.is_none() {
                 sampled = Some((drawn.trials_done, drawn.stop));
             }
             ExperimentBest::Sdo(sdo_winners(&dir)?)
@@ -2965,6 +3023,9 @@ fn run_experiment(args: &Args, files: &[PathBuf], report_root: &Path) -> Result<
         }
         experiment::write_seeds(&dir, "test.csv", &seed_rows)?;
     }
+    if !ran_arm {
+        return Ok(());
+    }
     let (val_agg, val_param) = validation_repeat(args);
     let (trials_done, stop_reason) = sampled.unwrap_or((n_trials_budget, stop::StopReason::Budget));
     let mode = args.search.expect("search mode");
@@ -2984,8 +3045,7 @@ fn run_experiment(args: &Args, files: &[PathBuf], report_root: &Path) -> Result<
         stop_plateau_window: args.stop_plateau_window,
         stop_plateau_rel: args.stop_plateau_rel,
     };
-    experiment::write_budget(&exp_dir, &budget)?;
-    eprintln!("wrote {}", exp_dir.display());
+    experiment::write_budget(run_dir, &budget)?;
     Ok(())
 }
 

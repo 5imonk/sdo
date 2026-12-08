@@ -1,4 +1,4 @@
-import { boxChart, colorAt, destroyChart, el, formatDuration, spanWantsLog } from "../charts.js";
+import { barChart, boxChart, colorAt, destroyChart, el, formatDuration, spanWantsLog } from "../charts.js";
 import { loadCsv } from "../csv.js";
 import { askDelete, askRestore } from "../dialog.js";
 import { eyeToggle, iconButton } from "../icons.js";
@@ -28,12 +28,15 @@ const AGG_DEFAULT = {
 
 let chart = null;
 let timeChart = null;
+let effortChart = null;
 
 export function unmount() {
   destroyChart(chart);
   destroyChart(timeChart);
+  destroyChart(effortChart);
   chart = null;
   timeChart = null;
+  effortChart = null;
 }
 
 const EXP_ARCHIVE_KEY = "sdo-show-experiment-archive";
@@ -64,6 +67,7 @@ export async function mount(root) {
   const experiment = el("select");
   const showArchive = eyeToggle("Archiv anzeigen", sessionStorage.getItem(EXP_ARCHIVE_KEY) === "1");
   const dataset = el("select");
+  const folder = el("select");
   const phase = el("select");
   phase.append(el("option", { value: "test", text: "Test" }), el("option", { value: "validation", text: "Validation" }));
   const kpi = el("select");
@@ -84,6 +88,7 @@ export async function mount(root) {
         ]),
         experiment,
       ]),
+      field("Ordner", folder),
       field("Datensatz", dataset),
       field("Phase", phase),
       field("KPI", kpi),
@@ -106,35 +111,69 @@ export async function mount(root) {
     timePlot,
     timeTable
   );
-  root.append(budgetLine, plotHost, tableHost, timeHost);
+  const effortHost = el("section", { className: "chart-wrap" });
+  const effortCanvas = el("canvas");
+  const effortPlot = el("div", { className: "plot" });
+  effortPlot.appendChild(effortCanvas);
+  const effortTable = el("div", { className: "table-wrap" });
+  effortHost.append(el("h3", { text: "Suchaufwand" }), effortPlot, effortTable);
+  const commandHost = el("details", { className: "panel" }, [
+    el("summary", { text: "Kommando" }),
+    el("pre", { className: "terminal" }),
+  ]);
+  root.append(budgetLine, plotHost, tableHost, timeHost, effortHost, commandHost);
 
   let arms = [];
-  let open = false;
+  let openPaths = new Set();
+  let pathsReady = false;
+  let policy = {};
+  let runCount = 1;
 
-  function valuesFor(rows, file) {
+  function valuesFor(rows, files) {
     const key = kpi.value;
+    const wanted = files ? new Set(files) : null;
     return rows
-      .filter((row) => file == null || row.file === file)
+      .filter((row) => !wanted || wanted.has(row.file))
       .map((row) => Number(row[key]))
       .filter((n) => Number.isFinite(n));
   }
 
-  function render() {
+  function timeFor(rows, files) {
+    const wanted = files ? new Set(files) : null;
+    return rows
+      .filter((row) => !wanted || wanted.has(row.file))
+      .map((row) => Number(row.elapsed_s))
+      .filter((n) => Number.isFinite(n) && n >= 0);
+  }
+
+  function selectedFiles() {
     const files = [];
     for (const arm of arms) {
-      const rows = arm[phase.value] || [];
-      for (const row of rows) {
-        if (row.file != null && row.file !== "" && !files.includes(row.file)) files.push(row.file);
+      for (const row of arm[phase.value] || []) {
+        if (row.file && !files.includes(row.file)) files.push(row.file);
       }
     }
-    const paramValue = param.value === "" ? AGG_DEFAULT[agg.value] ?? 0 : Number(param.value);
-    const boxes = arms.map((arm) => {
-      const rows = arm[phase.value] || [];
-      return files.map((file) => fiveNumber(valuesFor(rows, file)));
+    return files.filter((file) => {
+      if (dataset.value !== "all" && file !== dataset.value && !file.startsWith(`${dataset.value}/`)) return false;
+      if (folder.value !== "all" && file !== folder.value && !file.startsWith(`${folder.value}/`)) return false;
+      return true;
     });
+  }
+
+  function render() {
+    const files = selectedFiles();
+    const tree = buildTree(files);
+    if (!pathsReady) {
+      openPaths = defaultOpen(tree);
+      pathsReady = true;
+    }
+    const nodes = visibleNodes(tree, openPaths);
+    const paramValue = param.value === "" ? AGG_DEFAULT[agg.value] ?? 0 : Number(param.value);
+    const nodeFiles = nodes.map((node) => filesUnder(node));
+    const boxes = arms.map((arm) => nodeFiles.map((group) => fiveNumber(valuesFor(arm[phase.value] || [], group))));
     destroyChart(chart);
     chart = boxChart(canvas.getContext("2d"), {
-      labels: files.map(stem),
+      labels: nodes.map((node) => node.label),
       yTitle: KPIS.find(([value]) => value === kpi.value)?.[1] || kpi.value,
       datasets: arms.map((arm, i) => ({
         label: arm.name,
@@ -145,54 +184,17 @@ export async function mount(root) {
     });
 
     const table = el("table", { className: "data" });
-    table.appendChild(
-      el("tr", {}, [el("th", { text: "Datensatz" }), ...arms.map((arm) => el("th", { text: arm.name }))])
+    table.appendChild(headerRow(arms));
+    appendTree(table, tree, 0, (group) =>
+      arms.map((arm) => scoreCell(valuesFor(arm[phase.value] || [], group), agg.value, paramValue))
     );
-    const groupCells = arms.map((arm) =>
-      scoreCell(valuesFor(arm[phase.value] || [], null), agg.value, paramValue)
-    );
-    const groupRow = el("tr", {}, [
-      el("td", {}, [
-        files.length > 1
-          ? el("button", {
-              type: "button",
-              className: "linkish",
-              text: `${open ? "▾" : "▸"} ${groupLabel(experiment.value)}`,
-              onclick: () => {
-                open = !open;
-                render();
-              },
-            })
-          : document.createTextNode(files.length === 1 ? stem(files[0]) : groupLabel(experiment.value)),
-      ]),
-      ...groupCells,
-    ]);
-    table.appendChild(groupRow);
-    if (open && files.length > 1) {
-      for (const file of files) {
-        table.appendChild(
-          el("tr", {}, [
-            el("td", { text: stem(file) }),
-            ...arms.map((arm) => scoreCell(valuesFor(arm[phase.value] || [], file), agg.value, paramValue)),
-          ])
-        );
-      }
-    }
     tableHost.replaceChildren(table);
 
-    const timeValues = (rows, file) =>
-      rows
-        .filter((row) => file == null || row.file === file)
-        .map((row) => Number(row.elapsed_s))
-        .filter((n) => Number.isFinite(n) && n >= 0);
-    const timeBoxes = arms.map((arm) => {
-      const rows = arm[phase.value] || [];
-      return files.map((file) => fiveNumber(timeValues(rows, file)));
-    });
+    const timeBoxes = arms.map((arm) => nodeFiles.map((group) => fiveNumber(timeFor(arm[phase.value] || [], group))));
     const yLog = spanWantsLog(timeBoxes.flat().filter(Boolean).flatMap((box) => [box.min, box.max]));
     destroyChart(timeChart);
     timeChart = boxChart(timeCanvas.getContext("2d"), {
-      labels: files.map(stem),
+      labels: nodes.map((node) => node.label),
       yTitle: yLog ? "Laufzeit (log)" : "Laufzeit",
       yLog,
       ySuggestedMax: null,
@@ -205,25 +207,67 @@ export async function mount(root) {
       })),
     });
     const timeRows = el("table", { className: "data" });
-    timeRows.appendChild(
-      el("tr", {}, [el("th", { text: "Datensatz" }), ...arms.map((arm) => el("th", { text: arm.name }))])
-    );
-    const timeGroup = el("tr", {}, [
-      el("td", { text: files.length === 1 ? stem(files[0]) : "alle" }),
-      ...arms.map((arm) => durationCell(timeValues(arm[phase.value] || [], null))),
-    ]);
-    timeRows.appendChild(timeGroup);
-    if (files.length > 1) {
-      for (const file of files) {
-        timeRows.appendChild(
-          el("tr", {}, [
-            el("td", { text: stem(file) }),
-            ...arms.map((arm) => durationCell(timeValues(arm[phase.value] || [], file))),
-          ])
-        );
-      }
-    }
+    timeRows.appendChild(headerRow(arms));
+    appendTree(timeRows, tree, 0, (group) => arms.map((arm) => durationCell(timeFor(arm[phase.value] || [], group))));
     timeTable.replaceChildren(timeRows);
+
+    const effortRows = el("table", { className: "data" });
+    effortRows.appendChild(headerRow(arms));
+    appendTree(effortRows, tree, 0, (group) => arms.map((arm) => countCell(trialCounts(arm, group))));
+    effortTable.replaceChildren(effortRows);
+    const effortMax = Math.max(1, ...arms.flatMap((arm) => nodeFiles.map((group) => medianCount(trialCounts(arm, group)) || 0)));
+    destroyChart(effortChart);
+    effortChart = barChart(effortCanvas.getContext("2d"), {
+      labels: nodes.map((node) => node.label),
+      yTitle: "Trials",
+      suggestedMin: 0,
+      suggestedMax: effortMax,
+      datasets: arms.map((arm, i) => ({
+        label: arm.name,
+        color: colorAt(i),
+        data: nodeFiles.map((group) => medianCount(trialCounts(arm, group))),
+      })),
+    });
+    const stop = policy.stop_reason && policy.stop_reason !== "budget" ? ` · ${titleCase(policy.stop_reason)}` : "";
+    const runs = runCount > 1 ? ` · ${runCount} Läufe` : "";
+    budgetLine.textContent = policy.n_trials
+      ? `${String(policy.search || "–").toUpperCase()} · max ${policy.n_trials} Trials${stop} · Val ${policy.val_fraction || "–"} · ${policy.val_metric || "–"}, ${policy.val_repeat_agg || "–"} ${policy.val_repeat_agg_param || ""} · ${policy.n_repeats || "–"} Wiederholungen${runs}`
+      : "";
+  }
+
+  function appendTree(table, node, depth, cellsFor) {
+    const folders = [...node.children.values()];
+    for (const child of folders) {
+      const group = filesUnder(child);
+      const opened = openPaths.has(child.path);
+      table.appendChild(
+        el("tr", {}, [
+          el("td", {}, [
+            el("button", {
+              type: "button",
+              className: "linkish",
+              style: `padding-left:${depth}rem`,
+              text: `${opened ? "▾" : "▸"} ${child.name}`,
+              onclick: () => {
+                if (opened) openPaths.delete(child.path);
+                else openPaths.add(child.path);
+                render();
+              },
+            }),
+          ]),
+          ...cellsFor(group),
+        ])
+      );
+      if (opened) appendTree(table, child, depth + 1, cellsFor);
+    }
+    for (const file of node.files) {
+      table.appendChild(
+        el("tr", {}, [
+          el("td", { style: `padding-left:${depth + 0.5}rem`, text: stem(file) }),
+          ...cellsFor([file]),
+        ])
+      );
+    }
   }
 
   function fillDatasets(item) {
@@ -240,51 +284,101 @@ export async function mount(root) {
   }
 
   async function load() {
-    open = false;
+    openPaths = new Set();
+    pathsReady = false;
     const item = items.find((row) => row.id === experiment.value);
     if (!item) {
       budgetLine.textContent = "";
       arms = [];
+      policy = {};
       render();
       return;
     }
     fillDatasets(item);
-    const sets = (item.datasets || []).filter((set) => dataset.value === "all" || set.id === dataset.value);
-    const chosen = sets[0];
-    const budget = chosen ? (await loadCsv("/" + chosen.budget)).rows[0] || {} : {};
-    const done = budget.trials_done && budget.trials_done !== budget.n_trials
-      ? `${budget.trials_done}/${budget.n_trials}`
-      : budget.n_trials;
-    const stopped = budget.stop_reason ? ` · Stopp ${budget.stop_reason}` : "";
-    budgetLine.textContent = `${done || "–"} Trials${stopped} · ${budget.search || "–"} · Seed ${budget.search_seed || "–"} · Validierung ${budget.val_fraction || "–"} auf ${budget.val_metric || "–"} (${budget.val_repeat_agg || "–"} ${budget.val_repeat_agg_param || ""}) · ${budget.n_repeats || "–"} Seeds`;
-    if ([...kpi.options].some((option) => option.value === budget.val_metric)) kpi.value = budget.val_metric;
-    if (budget.val_repeat_agg) agg.value = budget.val_repeat_agg;
-    param.value = budget.val_repeat_agg_param ?? "";
-    const prefix = sets.length > 1;
+    const sets = item.datasets || [];
+    fillFolders(sets);
+    runCount = Math.max(1, ...sets.map((set) => (set.runs || []).length || 1));
+    const chosen = sets.find((set) => dataset.value === "all" || set.id === dataset.value) || sets[0];
+    const budgetPath = chosen?.runs?.[0]?.budget || chosen?.budget;
+    policy = budgetPath ? (await loadCsv("/" + budgetPath)).rows[0] || {} : {};
+    if ([...kpi.options].some((option) => option.value === policy.val_metric)) kpi.value = policy.val_metric;
+    if (policy.val_repeat_agg) agg.value = policy.val_repeat_agg;
+    param.value = policy.val_repeat_agg_param ?? "";
     const byName = new Map();
+    const argv = [];
     for (const set of sets) {
-      for (const arm of set.arms || []) {
-        if (!byName.has(arm.name)) byName.set(arm.name, { name: arm.name, test: [], validation: [] });
-        const bucket = byName.get(arm.name);
-        for (const phaseName of ["test", "validation"]) {
-          if (!arm[phaseName]) continue;
-          const rows = (await loadCsv("/" + arm[phaseName])).rows;
-          for (const row of rows) {
-            bucket[phaseName].push(prefix && row.file ? { ...row, file: `${set.id}/${row.file}` } : row);
+      const runs = set.runs?.length ? set.runs : [{ id: "", arms: set.arms || [] }];
+      const multi = runs.length > 1;
+      for (const run of runs) {
+        const prefix = multi && run.id ? `${set.id}/${run.id}` : set.id;
+        for (const arm of run.arms || []) {
+          if (!byName.has(arm.name)) byName.set(arm.name, { name: arm.name, test: [], validation: [], trials: new Map() });
+          const bucket = byName.get(arm.name);
+          for (const phaseName of ["test", "validation"]) {
+            if (!arm[phaseName]) continue;
+            const rows = (await loadCsv("/" + arm[phaseName])).rows;
+            for (const row of rows) {
+              bucket[phaseName].push(row.file ? { ...row, file: `${prefix}/${row.file}` } : row);
+            }
           }
+          const cap = Number(run.n_trials);
+          const done = Number(run.trials_done);
+          const fallback = Number.isFinite(done) && (!Number.isFinite(cap) || done <= cap) ? done : null;
+          const counted = new Set();
+          for (const trial of arm.trials || []) {
+            if (!trial.file) continue;
+            const key = `${prefix}/${trial.file}`;
+            bucket.trials.set(key, Number(trial.n));
+            counted.add(key);
+          }
+          if (fallback != null) {
+            for (const row of bucket.test.concat(bucket.validation)) {
+              if (row.file && row.file.startsWith(`${prefix}/`) && !counted.has(row.file) && !bucket.trials.has(row.file)) {
+                bucket.trials.set(row.file, fallback);
+              }
+            }
+          }
+          if (arm.argv && !argv.includes(arm.argv)) argv.push(arm.argv);
         }
       }
     }
     arms = [...byName.values()];
+    const pre = commandHost.querySelector("pre");
+    const texts = [];
+    for (const path of argv) {
+      const res = await fetch("/" + path);
+      if (res.ok) texts.push((await res.text()).trim());
+    }
+    pre.textContent = texts.filter(Boolean).join("\n\n");
+    commandHost.hidden = !pre.textContent;
     render();
   }
 
-  for (const node of [phase, kpi, agg, param, dataset]) {
-    node.addEventListener("change", render);
+  function fillFolders(sets) {
+    const previous = folder.value;
+    const prefixes = new Set();
+    for (const set of sets) prefixes.add(set.id);
+    for (const id of [...prefixes]) {
+      const parts = id.split("/");
+      for (let i = 1; i < parts.length; i++) prefixes.add(parts.slice(0, i).join("/"));
+    }
+    folder.replaceChildren(el("option", { value: "all", text: "alle" }));
+    for (const prefix of [...prefixes].sort()) folder.appendChild(el("option", { value: prefix, text: prefix }));
+    folder.value = [...folder.options].some((option) => option.value === previous) ? previous : "all";
+    folder.parentElement.hidden = prefixes.size < 2;
+  }
+
+  for (const node of [phase, kpi, agg, param, dataset, folder]) {
+    node.addEventListener("change", () => {
+      openPaths = new Set();
+      pathsReady = false;
+      render();
+    });
     node.addEventListener("input", render);
   }
   experiment.addEventListener("change", () => {
     dataset.value = "all";
+    folder.value = "all";
     load().catch((err) => {
       tableHost.replaceChildren(el("div", { className: "msg warn", text: String(err) }));
     });
@@ -461,7 +555,77 @@ function stem(file) {
   return base.replace(/\.arff$/, "");
 }
 
-function groupLabel(id) {
-  const parts = String(id).split("/");
-  return parts[parts.length - 1] || id;
+function titleCase(value) {
+  const text = String(value || "");
+  return text ? text.charAt(0).toUpperCase() + text.slice(1) : "";
+}
+
+function headerRow(arms) {
+  return el("tr", {}, [el("th", { text: "Datensatz" }), ...arms.map((arm) => el("th", { className: "num", text: arm.name }))]);
+}
+
+function buildTree(files) {
+  const root = { name: "", path: "", children: new Map(), files: [] };
+  for (const file of files) {
+    const parts = String(file).split("/");
+    let node = root;
+    for (let i = 0; i < parts.length - 1; i++) {
+      const path = parts.slice(0, i + 1).join("/");
+      if (!node.children.has(parts[i])) {
+        node.children.set(parts[i], { name: parts[i], path, children: new Map(), files: [] });
+      }
+      node = node.children.get(parts[i]);
+    }
+    node.files.push(file);
+  }
+  return root;
+}
+
+function defaultOpen(root) {
+  const open = new Set();
+  let node = root;
+  while (node.children.size === 1 && node.files.length === 0) {
+    const only = [...node.children.values()][0];
+    open.add(only.path);
+    node = only;
+  }
+  return open;
+}
+
+function filesUnder(node) {
+  if (node.leaf) return [node.path];
+  const out = [...node.files];
+  for (const child of node.children.values()) out.push(...filesUnder(child));
+  return out;
+}
+
+function visibleNodes(node, openPaths) {
+  const out = [];
+  for (const child of node.children.values()) {
+    if (openPaths.has(child.path)) out.push(...visibleNodes(child, openPaths));
+    else out.push({ ...child, label: child.name });
+  }
+  for (const file of node.files) out.push({ path: file, leaf: true, label: stem(file), children: new Map(), files: [] });
+  return out;
+}
+
+function trialCounts(arm, files) {
+  return files.map((file) => arm.trials?.get(file)).filter((n) => Number.isFinite(n));
+}
+
+function medianCount(values) {
+  const box = fiveNumber(values);
+  return box ? box.median : null;
+}
+
+function countCell(values) {
+  const cell = el("td", { className: "num" });
+  if (!values.length) {
+    cell.textContent = "–";
+    return cell;
+  }
+  const lo = Math.min(...values);
+  const hi = Math.max(...values);
+  cell.textContent = lo === hi ? String(lo) : `${lo}–${hi}`;
+  return cell;
 }

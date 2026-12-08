@@ -59,6 +59,7 @@ export const DEFAULTS = {
   stop_plateau_window: "",
   stop_plateau_rel: "",
   experiment: false,
+  n_experiments: "1",
   val_fraction: "0.5",
   test_continue: false,
   test_score_offset: "",
@@ -525,6 +526,7 @@ export function flagArgs(params) {
   const args = [];
   if (params.experiment) {
     args.push("--experiment", "--val-fraction", params.val_fraction || "0.5");
+    args.push("--n-experiments", String(params.n_experiments || "1"));
     if (params.test_continue) args.push("--test-continue");
     if (String(params.test_score_offset || "").trim()) {
       args.push("--test-score-offset", String(params.test_score_offset).trim());
