@@ -20,7 +20,7 @@ pub use observer::{observer_ge, observer_gt};
 pub use ord_f64::cmp_f64;
 #[cfg(feature = "profile")]
 pub use profile::{
-    maybe_profile_scope, profile_scope, record_query, SectionGuard, ProfileReport, ProfileSection,
+    maybe_profile_scope, profile_scope, record_query, ProfileReport, ProfileSection, SectionGuard,
     SectionStats,
 };
 pub use score::{median_distances, score_samples};

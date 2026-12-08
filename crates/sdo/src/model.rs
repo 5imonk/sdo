@@ -221,9 +221,7 @@ impl SdoModel {
         k_neighbors: usize,
         include_self: bool,
     ) -> Option<Vec<(ObserverIndex, f64)>> {
-        self.knn_filtered_from_observer(obs, k_neighbors, include_self, |idx| {
-            self.is_active(idx)
-        })
+        self.knn_filtered_from_observer(obs, k_neighbors, include_self, |idx| self.is_active(idx))
     }
 
     /// Other live observers in `min < dist ≤ max` (`min = None` → `dist ≤ max`). No active filter.

@@ -134,9 +134,7 @@ pub fn sample_mask(
         .collect();
 
     // `keys[0..l]` become the `l` lowest keys.
-    keys.select_nth_unstable_by(l, |a, b| {
-        sdo::cmp_f64(a.0, b.0).then_with(|| a.1.cmp(&b.1))
-    });
+    keys.select_nth_unstable_by(l, |a, b| sdo::cmp_f64(a.0, b.0).then_with(|| a.1.cmp(&b.1)));
     for &(_, i) in &keys[..l] {
         mask[i] = true;
     }

@@ -125,10 +125,7 @@ impl ProfileReport {
                 st.leaves,
             ));
         }
-        let dominant = ranked
-            .first()
-            .map(|(s, _)| s.name())
-            .unwrap_or("none");
+        let dominant = ranked.first().map(|(s, _)| s.name()).unwrap_or("none");
         format!(
             "{}\ntotal: {:.3}s  queries: {}  dominant: {}\n",
             lines.join("\n"),

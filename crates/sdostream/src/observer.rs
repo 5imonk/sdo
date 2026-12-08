@@ -97,9 +97,8 @@ pub fn observers_worst_first(
             faded_age(meta, fading, now),
         )
     };
-    let cmp = |a: &ObserverIndex, b: &ObserverIndex| {
-        sdo::cmp_f64(rank(*a), rank(*b)).then(a.cmp(b))
-    };
+    let cmp =
+        |a: &ObserverIndex, b: &ObserverIndex| sdo::cmp_f64(rank(*a), rank(*b)).then(a.cmp(b));
     let m = limit.min(indices.len());
     if m < indices.len() {
         indices.select_nth_unstable_by(m - 1, cmp);

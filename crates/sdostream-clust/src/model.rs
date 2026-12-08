@@ -59,12 +59,7 @@ impl SdoStreamClustModel {
         let chi = config.effective_chi();
         Ok(Self {
             stream,
-            graph: ClusterGraph::new(
-                config.zeta,
-                config.e,
-                chi,
-                config.effective_reach(),
-            ),
+            graph: ClusterGraph::new(config.zeta, config.e, chi, config.effective_reach()),
             labels: ClusterLabelState::new(),
             chi,
             zeta: config.zeta,

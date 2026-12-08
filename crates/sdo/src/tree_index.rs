@@ -2,11 +2,11 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::hash::Hash;
 
+use mtree::stats::DescendantCounter;
 use mtree::{
     DuplicateKey, EntryId, EuclideanDistance, KnnConfig, MTree, Point, RangeSearchConfig,
     SearchConfig,
 };
-use mtree::stats::DescendantCounter;
 
 /// Stabile Observer-Identität (monoton vergeben, nie wiederverwendet).
 pub type ObserverIndex = usize;
@@ -41,11 +41,7 @@ impl TreeIndex {
     /// Active-RkNN is enabled later via [`Self::enable_active_knn_graph`] when χ is known.
     pub(crate) fn new(expected_capacity: usize, k_live: usize) -> Self {
         let tree = if k_live > 0 {
-            MTree::with_capacity_hint_knn_graph(
-                expected_capacity,
-                k_live.max(1),
-                EuclideanDistance,
-            )
+            MTree::with_capacity_hint_knn_graph(expected_capacity, k_live.max(1), EuclideanDistance)
         } else {
             MTree::with_capacity_hint(expected_capacity, EuclideanDistance)
         };
@@ -91,11 +87,7 @@ impl TreeIndex {
     }
 
     /// χ-th Active-graph distance if the Active kNN graph is warm.
-    pub(crate) fn active_graph_rank_distance(
-        &self,
-        obs: ObserverIndex,
-        chi: usize,
-    ) -> Option<f64> {
+    pub(crate) fn active_graph_rank_distance(&self, obs: ObserverIndex, chi: usize) -> Option<f64> {
         if chi == 0 {
             return None;
         }
@@ -106,11 +98,7 @@ impl TreeIndex {
     }
 
     /// x-th All-Live-graph distance if the Live kNN graph is warm.
-    pub(crate) fn live_graph_rank_distance(
-        &self,
-        obs: ObserverIndex,
-        x: usize,
-    ) -> Option<f64> {
+    pub(crate) fn live_graph_rank_distance(&self, obs: ObserverIndex, x: usize) -> Option<f64> {
         if x == 0 {
             return None;
         }
@@ -128,7 +116,11 @@ impl TreeIndex {
     ) -> Option<Vec<(ObserverIndex, f64)>> {
         let entry = *self.entry_by_observer.get(&obs)?;
         let list = self.tree.knn_graph_neighbors(entry)?;
-        let take = if limit == 0 { list.len() } else { limit.min(list.len()) };
+        let take = if limit == 0 {
+            list.len()
+        } else {
+            limit.min(list.len())
+        };
         Some(
             list[..take]
                 .iter()
@@ -148,7 +140,11 @@ impl TreeIndex {
     ) -> Option<Vec<(ObserverIndex, f64)>> {
         let entry = *self.entry_by_observer.get(&obs)?;
         let list = self.tree.knn_graph_active_neighbors(entry)?;
-        let take = if limit == 0 { list.len() } else { limit.min(list.len()) };
+        let take = if limit == 0 {
+            list.len()
+        } else {
+            limit.min(list.len())
+        };
         Some(
             list[..take]
                 .iter()
@@ -161,11 +157,7 @@ impl TreeIndex {
     }
 
     /// Reverse-kNN over all live observers (`d(needle,o) ≤ knnDist_k(o)`).
-    pub(crate) fn rknn(
-        &self,
-        point: &[f64],
-        k: usize,
-    ) -> Option<Vec<(ObserverIndex, f64)>> {
+    pub(crate) fn rknn(&self, point: &[f64], k: usize) -> Option<Vec<(ObserverIndex, f64)>> {
         if !self.tree.knn_graph_enabled() || k == 0 {
             return None;
         }
@@ -190,11 +182,7 @@ impl TreeIndex {
     }
 
     /// Active reverse-kNN for a needle point.
-    pub(crate) fn rknn_active(
-        &self,
-        point: &[f64],
-        k: usize,
-    ) -> Option<Vec<(ObserverIndex, f64)>> {
+    pub(crate) fn rknn_active(&self, point: &[f64], k: usize) -> Option<Vec<(ObserverIndex, f64)>> {
         if !self.tree.knn_graph_active_enabled() || k == 0 {
             return None;
         }
@@ -304,9 +292,7 @@ impl TreeIndex {
         self.tree.erase_by_id(entry_id)
     }
 
-    pub(crate) fn iter_nodes(
-        &self,
-    ) -> impl Iterator<Item = (ObserverIndex, EntryId)> + '_ {
+    pub(crate) fn iter_nodes(&self) -> impl Iterator<Item = (ObserverIndex, EntryId)> + '_ {
         self.tree.iter().filter_map(|id| {
             let obs = self.observer_by_entry.get(&id).copied()?;
             Some((obs, id))

@@ -61,7 +61,9 @@ pub struct OutlierSettings {
 
 impl OutlierSettings {
     pub fn from_config(config: &SdoStreamConfig) -> Self {
-        let prob = config.outlier_ref_prob.clamp(f64::MIN_POSITIVE, 1.0 - f64::EPSILON);
+        let prob = config
+            .outlier_ref_prob
+            .clamp(f64::MIN_POSITIVE, 1.0 - f64::EPSILON);
         let ratio = config.outlier_ref_ratio.max(f64::MIN_POSITIVE);
         Self {
             mode: config.outlier_score_mode,

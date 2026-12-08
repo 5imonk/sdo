@@ -18,14 +18,15 @@ fn brute_nth(
         .map(|&other| model.distance_between(obs, other).expect("pair"))
         .collect();
     dists.sort_by(|a, b| a.partial_cmp(b).unwrap());
-    assert!(dists.len() >= rank, "only {} candidates for rank {rank}", dists.len());
+    assert!(
+        dists.len() >= rank,
+        "only {} candidates for rank {rank}",
+        dists.len()
+    );
     dists[rank - 1]
 }
 
-fn knn_nth(
-    hits: &[(sdo::ObserverIndex, f64)],
-    rank: usize,
-) -> f64 {
+fn knn_nth(hits: &[(sdo::ObserverIndex, f64)], rank: usize) -> f64 {
     assert!(
         hits.len() >= rank,
         "knn returned {} hits, need {rank}",
@@ -54,9 +55,7 @@ fn knn_from_observer_matches_brute_force_after_replaces() {
     for i in 0..k {
         let coords = vec![rng.gen::<f64>(), rng.gen::<f64>()];
         // Decreasing counts so rho leaves a real idle tail.
-        model
-            .insert_observer(coords, (k - i) as f64, &i)
-            .unwrap();
+        model.insert_observer(coords, (k - i) as f64, &i).unwrap();
     }
     model.fit();
 
@@ -80,9 +79,7 @@ fn knn_from_observer_matches_brute_force_after_replaces() {
     assert!(actives.len() > chi, "actives {}", actives.len());
 
     for &obs in &live {
-        let hits = model
-            .knn_from_observer(obs, x, false)
-            .expect("live knn");
+        let hits = model.knn_from_observer(obs, x, false).expect("live knn");
         let got = knn_nth(&hits, x);
         let expected = brute_nth(&model, obs, &live, x);
         assert!(
