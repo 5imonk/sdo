@@ -1312,9 +1312,37 @@ label.report-check {
 
 .runtime-layout {
   display: grid;
-  grid-template-columns: minmax(0, 1.4fr) minmax(16rem, 0.8fr);
+  grid-template-columns: minmax(0, 1.4fr) minmax(12rem, 0.7fr);
   gap: 1rem;
   align-items: start;
+}
+
+.runtime-layout.stacked {
+  grid-template-columns: 1fr;
+}
+
+.runtime-bounds {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  line-height: 1.25;
+}
+
+.runtime-stat {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  line-height: 1.25;
+}
+
+.runtime-series {
+  color: var(--muted);
+  font-size: 0.72rem;
+}
+
+.runtime-span {
+  color: var(--muted);
+  font-size: 0.75rem;
 }
 
 @media (max-width: 900px) {

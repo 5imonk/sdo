@@ -655,6 +655,22 @@ export async function mount(root, pageMode = "trial") {
       persist(true);
     }
   );
+  const observeRatioAgg = radioValue(
+    "observe-ratio-agg",
+    [
+      ["geometric-mean", "geometric-mean"],
+      ["mean", "mean"],
+      ["median", "median"],
+      ["min", "min"],
+      ["max", "max"],
+    ],
+    state.params.observe_ratio_agg || "geometric-mean",
+    (value) => {
+      state.params.observe_ratio_agg = value;
+      refreshPreview();
+      persist(true);
+    }
+  );
   const aggOptions = [
     ["geometric-mean", "geometric-mean"],
     ["mean", "mean"],
@@ -724,8 +740,13 @@ export async function mount(root, pageMode = "trial") {
   );
   sdoPanel.appendChild(el("details", { className: "subpanel" }, [
     el("summary", { text: "Komplementarität" }),
-    el("div", { className: "spec-list" }, byKey(SDO_FIELDS, ["neutral_ratio", "max_weight"])),
+    el("div", { className: "spec-list", id: "sample-curve" }, byKey(SDO_FIELDS, ["neutral_ratio", "max_weight"])),
     el("div", { className: "control", "data-field": "ratio-agg" }, [paramLabel("ratio-agg", "ratio-agg"), ratioAgg.wrap]),
+    el("div", { className: "spec-list", id: "observe-curve" }, byKey(SDO_FIELDS, ["observe_neutral_ratio", "observe_max_weight"])),
+    el("div", { className: "control", "data-field": "observe-ratio-agg" }, [
+      paramLabel("observe-ratio-agg", "observe-ratio-agg"),
+      observeRatioAgg.wrap,
+    ]),
   ]));
   const compBlock = sdoPanel.lastElementChild;
   const chunkWrap = el("div", { className: "control", "data-field": "chunk_size" }, [paramLabel("chunk-size", "chunk-size", { for: "f-chunk" }), chunk]);
@@ -1056,6 +1077,7 @@ export async function mount(root, pageMode = "trial") {
       weighted_observe: observeMode.wrap,
       sample_repair: repairMode.wrap,
       ratio_agg: ratioAgg.wrap,
+      observe_ratio_agg: observeRatioAgg.wrap,
       absolute_outlier_agg: absoluteAgg.wrap,
       relative_outlier_agg: relativeAgg.wrap,
       label_outliers: labelOutliers.wrap,
@@ -1126,12 +1148,22 @@ export async function mount(root, pageMode = "trial") {
 
   function syncDeps() {
     const score = state.params.outlier_score || "both";
-    const comp = state.params.weighted_sampling !== false || state.params.weighted_observe === true;
+    const samplingOn = state.params.weighted_sampling !== false;
+    const observeOn = state.params.weighted_observe === true;
+    const comp = samplingOn || observeOn;
     const labels = state.params.label_outliers !== false;
     const relative = score === "relative" || score === "both" || labels;
     compBlock.hidden = !comp;
+    const sampleCurve = compBlock.querySelector("#sample-curve");
+    const observeCurve = compBlock.querySelector("#observe-curve");
+    const sampleAgg = compBlock.querySelector('[data-field="ratio-agg"]');
+    const observeAgg = compBlock.querySelector('[data-field="observe-ratio-agg"]');
+    if (sampleCurve) sampleCurve.hidden = !samplingOn;
+    if (observeCurve) observeCurve.hidden = !observeOn;
+    if (sampleAgg) sampleAgg.hidden = !samplingOn;
+    if (observeAgg) observeAgg.hidden = !observeOn;
     chunkWrap.hidden = state.params.batch_mode !== "parallel";
-    repairWrap.hidden = state.params.weighted_sampling === false;
+    repairWrap.hidden = !samplingOn;
     streamSub.hidden = chunkWrap.hidden;
     absBlock.hidden = !(score === "absolute" || score === "both");
     relBlock.hidden = !relative;
@@ -1506,6 +1538,7 @@ export async function mount(root, pageMode = "trial") {
     warmup.value = next.reverse_warmup ? "on" : "off";
     repairMode.value = next.sample_repair || "full";
     ratioAgg.value = next.ratio_agg || "geometric-mean";
+    observeRatioAgg.value = next.observe_ratio_agg || "geometric-mean";
     outlierScore.value = next.outlier_score || "both";
     absoluteAgg.value = next.absolute_outlier_agg || "median";
     relativeAgg.value = next.relative_outlier_agg || "geometric-mean";
@@ -1883,6 +1916,8 @@ const TEXT_KEYS = [
   "target_sampling_rate",
   "neutral_ratio",
   "max_weight",
+  "observe_neutral_ratio",
+  "observe_max_weight",
   "e",
   "outlier_ref_ratio",
   "chi_buffer",
@@ -2031,6 +2066,15 @@ function sanitizeParams(raw) {
     raw.ratio_agg === "max"
   ) {
     base.ratio_agg = raw.ratio_agg;
+  }
+  if (
+    raw.observe_ratio_agg === "geometric-mean" ||
+    raw.observe_ratio_agg === "mean" ||
+    raw.observe_ratio_agg === "median" ||
+    raw.observe_ratio_agg === "min" ||
+    raw.observe_ratio_agg === "max"
+  ) {
+    base.observe_ratio_agg = raw.observe_ratio_agg;
   }
   if (REPEAT_AGGS.some(([token]) => token === raw.repeat_agg)) base.repeat_agg = raw.repeat_agg;
   for (const key of ["absolute_outlier_agg", "relative_outlier_agg"]) {

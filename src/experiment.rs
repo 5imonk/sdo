@@ -16,6 +16,7 @@ pub struct ArmSpec {
     pub batch_mode: Option<String>,
     pub chunk_size: Option<usize>,
     pub ratio_agg: Option<String>,
+    pub observe_ratio_agg: Option<String>,
     pub outlier_score: Option<String>,
     pub absolute_outlier_agg: Option<String>,
     pub relative_outlier_agg: Option<String>,

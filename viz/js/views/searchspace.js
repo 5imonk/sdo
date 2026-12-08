@@ -54,6 +54,8 @@ const HP_LABEL = {
   target_sampling_rate: "rate",
   neutral_ratio: "neutral",
   max_weight: "max_w",
+  observe_neutral_ratio: "neutral_o",
+  observe_max_weight: "max_w_o",
   outlier_ref_ratio: "ref_r",
   chi_buffer: "buffer",
   e: "e",
@@ -553,7 +555,12 @@ export async function mount(root) {
   }
 
   function evalPanel(key) {
-    const spec = { ...EVAL_DEFAULT, ...(ui.eval[key] || {}) };
+    const base = String(key).split("::")[0];
+    const spec = {
+      ...EVAL_DEFAULT,
+      ...(ui.eval[base] || {}),
+      ...(key === base ? {} : ui.eval[key] || {}),
+    };
     const metricSelect = el("select");
     for (const [metricKey, label] of METRIC_KEYS) {
       metricSelect.appendChild(el("option", { value: metricKey, text: label }));
@@ -648,7 +655,7 @@ export async function mount(root) {
     if (showRate) {
       fields.push(fieldLabel("Max rate", "maxRate", MAX_RATE_HELP), maxRateInput);
     }
-    if (TOP_FRAC_KEYS.has(key)) {
+    if (TOP_FRAC_KEYS.has(base)) {
       fields.push(fieldLabel("Top-Frac", "topFrac", TOP_FRAC_HELP), topFracInput);
     }
 
@@ -834,7 +841,14 @@ export async function mount(root) {
     for (let i = 0; i < reports.length; i++) {
       const data = await loadReportData(reports[i]);
       const keys = hpColumns(data.headers);
-      const trials = joinTrials(data.searchRows, new Map(), keys).filter((t) => Number.isFinite(t.elapsed));
+      const fromDetail = elapsedByTrial(data.detailRows);
+      const trials = joinTrials(data.searchRows, new Map(), keys)
+        .map((trial) => {
+          if (Number.isFinite(trial.elapsed)) return trial;
+          const elapsed = fromDetail.get(trial.trial);
+          return Number.isFinite(elapsed) ? { ...trial, elapsed } : trial;
+        })
+        .filter((t) => Number.isFinite(t.elapsed));
       series.push({
         id: data.report.id,
         label: data.report.id,
@@ -851,7 +865,7 @@ export async function mount(root) {
     groups.forEach((group) => {
       const hpKey = localChoice("runtimeHp", group[0].id, own);
       const hpLabel = HP_LABEL[hpKey] || hpKey;
-      const wrap = el("div", { className: "runtime-layout" });
+      const wrap = el("div", { className: own ? "runtime-layout stacked" : "runtime-layout" });
       const plot = el("div", { className: "plot plot-tall" });
       const canvas = el("canvas");
       plot.appendChild(canvas);
@@ -891,41 +905,47 @@ export async function mount(root) {
           ySuggestedMax: null,
         })
       );
-      const prepared = group.map((item) => ({
-        ...item,
-        trials: bucketTrials(item.trials, hpKey, log),
-      }));
-      tableWrap.appendChild(runtimeTable(prepared, hpKey, hpLabel));
+      tableWrap.appendChild(runtimeTable(group, hpKey, hpLabel, log));
     });
     splitBox.mount(host);
   }
 
-  function runtimeTable(series, hpKey, hpLabel) {
-    const groups = series.map((s) => groupElapsed(s.trials, hpKey));
-    const unique = new Set(groups.flatMap((rows) => rows.map((row) => row.x)));
-    const xs = [...unique].sort((a, b) => a - b);
-    const table = el("table", { className: "data" });
-    const head = [el("th", { text: hpLabel })];
-    for (const s of series) {
-      head.push(el("th", { text: `${s.label} Median` }));
-      if (series.length === 1) head.push(el("th", { text: "min–max" }));
-    }
-    table.appendChild(el("tr", {}, head));
-    for (const x of xs) {
-      const cells = [el("td", { className: "num", text: formatHp(x) })];
-      for (const rows of groups) {
-        const hit = rows.find((row) => row.x === x);
-        cells.push(el("td", { className: "num", text: hit ? formatDuration(hit.median) : "–" }));
-        if (series.length === 1) {
-          cells.push(
-            el("td", {
-              className: "num",
-              text: hit ? `${formatDuration(hit.min)}–${formatDuration(hit.max)}` : "–",
-            })
-          );
-        }
+  function runtimeTable(series, hpKey, hpLabel, log) {
+    const groups = series.map((s) => elapsedBuckets(s.trials, hpKey, log));
+    const ranges = [];
+    for (const rows of groups) {
+      for (const row of rows) {
+        if (!ranges.some((range) => range.lo === row.lo && range.hi === row.hi)) ranges.push(row);
       }
-      table.appendChild(el("tr", {}, cells));
+    }
+    ranges.sort((a, b) => a.lo - b.lo || a.hi - b.hi);
+    const table = el("table", { className: "data runtime-table" });
+    table.appendChild(
+      el("tr", {}, [el("th", { text: hpLabel }), el("th", { text: "Laufzeit" })])
+    );
+    for (const range of ranges) {
+      const time = el("td", { className: "num runtime-time" });
+      for (const rows of groups) {
+        const hit = rows.find((row) => row.lo === range.lo && row.hi === range.hi);
+        const block = el("div", { className: "runtime-stat" });
+        if (groups.length > 1) {
+          const label = series[groups.indexOf(rows)]?.label || "";
+          block.appendChild(el("span", { className: "runtime-series", text: label }));
+        }
+        block.appendChild(
+          el("span", { className: "runtime-median", text: hit ? formatDuration(hit.median) : "–" })
+        );
+        block.appendChild(
+          el("span", {
+            className: "runtime-span",
+            text: hit ? `${formatDuration(hit.min)}–${formatDuration(hit.max)}` : "",
+          })
+        );
+        time.appendChild(block);
+      }
+      table.appendChild(
+        el("tr", {}, [el("td", { className: "num runtime-range" }, [rangeLabel(range.lo, range.hi)]), time])
+      );
     }
     return table;
   }
@@ -1111,23 +1131,74 @@ function sideBySide(nodes) {
   return el("div", { className: "searchspace-pair" }, nodes);
 }
 
-function groupElapsed(trials, hpKey) {
-  const buckets = new Map();
-  for (const trial of trials) {
-    const x = trial.hparams[hpKey];
-    if (!Number.isFinite(x) || !Number.isFinite(trial.elapsed)) continue;
-    const key = String(x);
-    if (!buckets.has(key)) buckets.set(key, []);
-    buckets.get(key).push(trial.elapsed);
+function elapsedByTrial(rows) {
+  const byTrial = new Map();
+  for (const row of rows || []) {
+    const time = Number(row.elapsed_s);
+    if (!Number.isFinite(time)) continue;
+    const trial = String(row.trial);
+    if (!byTrial.has(trial)) byTrial.set(trial, []);
+    byTrial.get(trial).push(time);
   }
-  return [...buckets.entries()].map(([key, values]) => {
-    const sorted = [...values].sort((a, b) => a - b);
-    const mid = (sorted.length - 1) * 0.5;
-    const lo = Math.floor(mid);
-    const hi = Math.ceil(mid);
-    const median = lo === hi ? sorted[lo] : sorted[lo] * (hi - mid) + sorted[hi] * (mid - lo);
-    return { x: Number(key), median, min: sorted[0], max: sorted[sorted.length - 1] };
+  const out = new Map();
+  for (const [trial, values] of byTrial) {
+    out.set(trial, values.reduce((sum, value) => sum + value, 0) / values.length);
+  }
+  return out;
+}
+
+function rangeLabel(lo, hi) {
+  if (lo === hi) return document.createTextNode(formatHp(lo));
+  return el("span", { className: "runtime-bounds" }, [
+    el("span", { text: `[${formatHp(lo)}` }),
+    el("span", { text: `${formatHp(hi)}]` }),
+  ]);
+}
+
+function elapsedBuckets(trials, hpKey, log) {
+  const usable = trials.filter((trial) => {
+    const x = Number(trial.hparams[hpKey]);
+    return Number.isFinite(x) && Number.isFinite(trial.elapsed) && (!log || x > 0);
   });
+  const xs = usable.map((trial) => Number(trial.hparams[hpKey]));
+  const unique = [...new Set(xs.map((value) => String(value)))].map(Number).sort((a, b) => a - b);
+  let ranges;
+  if (unique.length <= 12) {
+    ranges = unique.map((value) => ({ lo: value, hi: value }));
+  } else {
+    const lo = log ? Math.log(Math.min(...xs)) : Math.min(...xs);
+    const hi = log ? Math.log(Math.max(...xs)) : Math.max(...xs);
+    const count = 8;
+    const span = hi === lo ? 1 : hi - lo;
+    ranges = [];
+    for (let i = 0; i < count; i += 1) {
+      const left = lo + (span * i) / count;
+      const right = lo + (span * (i + 1)) / count;
+      ranges.push({
+        lo: log ? Math.exp(left) : left,
+        hi: log ? Math.exp(right) : right,
+      });
+    }
+  }
+  return ranges
+    .map((range, index) => {
+      const last = index === ranges.length - 1;
+      const values = usable
+        .filter((trial) => {
+          const x = Number(trial.hparams[hpKey]);
+          if (range.lo === range.hi) return x === range.lo;
+          return x >= range.lo && (x < range.hi || (last && x <= range.hi));
+        })
+        .map((trial) => trial.elapsed)
+        .sort((a, b) => a - b);
+      if (!values.length) return null;
+      const mid = (values.length - 1) * 0.5;
+      const lo = Math.floor(mid);
+      const hi = Math.ceil(mid);
+      const median = lo === hi ? values[lo] : values[lo] * (hi - mid) + values[hi] * (mid - lo);
+      return { lo: range.lo, hi: range.hi, median, min: values[0], max: values[values.length - 1] };
+    })
+    .filter(Boolean);
 }
 
 function formatHp(value) {
@@ -1169,23 +1240,3 @@ function loggedParam(series, hpKey) {
   return series.some((item) => (item.logScale || []).includes(hpKey));
 }
 
-function bucketTrials(trials, hpKey, log) {
-  const xs = trials
-    .map((trial) => Number(trial.hparams[hpKey]))
-    .filter((value) => Number.isFinite(value) && (!log || value > 0));
-  if (new Set(xs.map((value) => String(value))).size <= 12) return trials;
-  const lo = log ? Math.log(Math.min(...xs)) : Math.min(...xs);
-  const hi = log ? Math.log(Math.max(...xs)) : Math.max(...xs);
-  const count = 8;
-  const span = hi === lo ? 1 : hi - lo;
-  return trials.map((trial) => {
-    const value = Number(trial.hparams[hpKey]);
-    if (!Number.isFinite(value) || (log && !(value > 0))) return trial;
-    const unit = log ? Math.log(value) : value;
-    const index = Math.min(count - 1, Math.max(0, Math.floor(((unit - lo) / span) * count)));
-    const left = lo + (span * index) / count;
-    const right = lo + (span * (index + 1)) / count;
-    const mid = log ? Math.exp((left + right) / 2) : (left + right) / 2;
-    return { ...trial, hparams: { ...trial.hparams, [hpKey]: mid } };
-  });
-}

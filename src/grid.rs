@@ -405,6 +405,10 @@ pub struct HParams {
     pub target_sampling_rate: f64,
     pub neutral_ratio: f64,
     pub max_weight: f64,
+    /// Observe-curve density ratio where `w(o) = 1`.
+    pub observe_neutral_ratio: f64,
+    /// Observe-curve asymptotic maximum of `w(o)`.
+    pub observe_max_weight: f64,
     /// Multiple of the active-`x` cutoff at which the relative score equals `outlier_ref_prob`.
     pub outlier_ref_ratio: f64,
     /// Extra ranks past χ: fraction in `(0, 1)` or a non-negative integer count.
@@ -454,6 +458,8 @@ impl HParams {
         self.target_sampling_rate = quantize_search_float(self.target_sampling_rate);
         self.neutral_ratio = quantize_search_float(self.neutral_ratio);
         self.max_weight = quantize_search_float(self.max_weight);
+        self.observe_neutral_ratio = quantize_search_float(self.observe_neutral_ratio);
+        self.observe_max_weight = quantize_search_float(self.observe_max_weight);
         self.outlier_ref_ratio = quantize_search_float(self.outlier_ref_ratio);
         self.chi_buffer = quantize_search_float(self.chi_buffer);
         self
@@ -487,6 +493,12 @@ impl HParams {
             return false;
         }
         if self.max_weight <= 1.0 || !self.max_weight.is_finite() {
+            return false;
+        }
+        if self.observe_neutral_ratio <= 0.0 || !self.observe_neutral_ratio.is_finite() {
+            return false;
+        }
+        if self.observe_max_weight <= 1.0 || !self.observe_max_weight.is_finite() {
             return false;
         }
         if self.outlier_ref_ratio <= 0.0 || !self.outlier_ref_ratio.is_finite() {
@@ -530,6 +542,12 @@ impl HParams {
         if self.max_weight <= 1.0 || !self.max_weight.is_finite() {
             return Some("max_weight must be > 1");
         }
+        if self.observe_neutral_ratio <= 0.0 || !self.observe_neutral_ratio.is_finite() {
+            return Some("observe_neutral_ratio must be positive");
+        }
+        if self.observe_max_weight <= 1.0 || !self.observe_max_weight.is_finite() {
+            return Some("observe_max_weight must be > 1");
+        }
         if self.outlier_ref_ratio <= 0.0 || !self.outlier_ref_ratio.is_finite() {
             return Some("outlier_ref_ratio must be positive");
         }
@@ -547,7 +565,7 @@ impl fmt::Display for HParams {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(
             f,
-            "k={} x={} t={} chi={} zeta={} rho={} target_sampling_rate={} neutral_ratio={} max_weight={} outlier_ref_ratio={} chi_buffer={} e={}",
+            "k={} x={} t={} chi={} zeta={} rho={} target_sampling_rate={} neutral_ratio={} max_weight={} observe_neutral_ratio={} observe_max_weight={} outlier_ref_ratio={} chi_buffer={} e={}",
             self.k,
             self.x,
             self.t,
@@ -557,6 +575,8 @@ impl fmt::Display for HParams {
             self.target_sampling_rate,
             self.neutral_ratio,
             self.max_weight,
+            self.observe_neutral_ratio,
+            self.observe_max_weight,
             self.outlier_ref_ratio,
             self.chi_buffer,
             self.e
@@ -575,6 +595,8 @@ pub struct SearchSpace {
     pub target_sampling_rate: FloatSpec,
     pub neutral_ratio: FloatSpec,
     pub max_weight: FloatSpec,
+    pub observe_neutral_ratio: FloatSpec,
+    pub observe_max_weight: FloatSpec,
     pub outlier_ref_ratio: FloatSpec,
     pub chi_buffer: FloatSpec,
     pub e: UsizeSpec,
@@ -591,13 +613,16 @@ impl SearchSpace {
             || !self.target_sampling_rate.is_fixed()
             || !self.neutral_ratio.is_fixed()
             || !self.max_weight.is_fixed()
+            || !self.observe_neutral_ratio.is_fixed()
+            || !self.observe_max_weight.is_fixed()
             || !self.outlier_ref_ratio.is_fixed()
             || !self.chi_buffer.is_fixed()
             || !self.e.is_fixed()
     }
 
     /// Names are CLI flags without the leading dashes: `t`, `chi`, `zeta`, `rho`,
-    /// `target-sampling-rate`, `neutral-ratio`, `max-weight`, `outlier-ref-ratio`.
+    /// `target-sampling-rate`, `neutral-ratio`, `max-weight`,
+    /// `observe-neutral-ratio`, `observe-max-weight`, `outlier-ref-ratio`.
     pub fn apply_log_scale(&mut self, names: &[String]) -> Result<()> {
         for raw in names {
             let name = raw.trim();
@@ -612,9 +637,11 @@ impl SearchSpace {
                 "target-sampling-rate" => &mut self.target_sampling_rate,
                 "neutral-ratio" => &mut self.neutral_ratio,
                 "max-weight" => &mut self.max_weight,
+                "observe-neutral-ratio" => &mut self.observe_neutral_ratio,
+                "observe-max-weight" => &mut self.observe_max_weight,
                 "outlier-ref-ratio" => &mut self.outlier_ref_ratio,
                 other => bail!(
-                    "unknown --log-scale parameter {other} (expected t, chi, zeta, rho, target-sampling-rate, neutral-ratio, max-weight, outlier-ref-ratio)"
+                    "unknown --log-scale parameter {other} (expected t, chi, zeta, rho, target-sampling-rate, neutral-ratio, max-weight, observe-neutral-ratio, observe-max-weight, outlier-ref-ratio)"
                 ),
             };
             spec.apply_log_scale(name)?;
@@ -645,6 +672,12 @@ impl SearchSpace {
         if self.max_weight.is_log_range() {
             names.push("max-weight");
         }
+        if self.observe_neutral_ratio.is_log_range() {
+            names.push("observe-neutral-ratio");
+        }
+        if self.observe_max_weight.is_log_range() {
+            names.push("observe-max-weight");
+        }
         if self.outlier_ref_ratio.is_log_range() {
             names.push("outlier-ref-ratio");
         }
@@ -661,6 +694,8 @@ impl SearchSpace {
             || self.target_sampling_rate.is_range()
             || self.neutral_ratio.is_range()
             || self.max_weight.is_range()
+            || self.observe_neutral_ratio.is_range()
+            || self.observe_max_weight.is_range()
             || self.outlier_ref_ratio.is_range()
             || self.chi_buffer.is_range()
             || self.e.is_range()
@@ -677,6 +712,8 @@ impl SearchSpace {
             target_sampling_rate: self.target_sampling_rate.as_fixed()?,
             neutral_ratio: self.neutral_ratio.as_fixed()?,
             max_weight: self.max_weight.as_fixed()?,
+            observe_neutral_ratio: self.observe_neutral_ratio.as_fixed()?,
+            observe_max_weight: self.observe_max_weight.as_fixed()?,
             outlier_ref_ratio: self.outlier_ref_ratio.as_fixed()?,
             chi_buffer: self.chi_buffer.as_fixed()?,
             e: self.e.as_fixed()?,
@@ -715,6 +752,8 @@ pub fn expand_grid(space: &SearchSpace) -> Result<Vec<HParams>> {
     let rates = space.target_sampling_rate.grid_values()?;
     let neutrals = space.neutral_ratio.grid_values()?;
     let max_weights = space.max_weight.grid_values()?;
+    let observe_neutrals = space.observe_neutral_ratio.grid_values()?;
+    let observe_max_weights = space.observe_max_weight.grid_values()?;
     let outlier_refs = space.outlier_ref_ratio.grid_values()?;
     let chi_buffers = space.chi_buffer.grid_values()?;
     let es = space.e.grid_values()?;
@@ -730,6 +769,8 @@ pub fn expand_grid(space: &SearchSpace) -> Result<Vec<HParams>> {
                             for &target_sampling_rate in &rates {
                                 for &neutral_ratio in &neutrals {
                                     for &max_weight in &max_weights {
+                                        for &observe_neutral_ratio in &observe_neutrals {
+                                        for &observe_max_weight in &observe_max_weights {
                                         for &outlier_ref_ratio in &outlier_refs {
                                                 for &chi_buffer in &chi_buffers {
                                         for &e in es {
@@ -743,6 +784,8 @@ pub fn expand_grid(space: &SearchSpace) -> Result<Vec<HParams>> {
                                             target_sampling_rate,
                                             neutral_ratio,
                                             max_weight,
+                                            observe_neutral_ratio,
+                                            observe_max_weight,
                                             outlier_ref_ratio,
                                             chi_buffer,
                                             e,
@@ -760,6 +803,8 @@ pub fn expand_grid(space: &SearchSpace) -> Result<Vec<HParams>> {
                                         }
                                         }
                                         }
+                                    }
+                                    }
                                     }
                                 }
                             }
@@ -808,6 +853,8 @@ fn sample_one_valid(space: &SearchSpace, rng: &mut ChaCha8Rng) -> Option<HParams
             target_sampling_rate: space.target_sampling_rate.sample(rng),
             neutral_ratio: space.neutral_ratio.sample(rng),
             max_weight: space.max_weight.sample(rng),
+            observe_neutral_ratio: space.observe_neutral_ratio.sample(rng),
+            observe_max_weight: space.observe_max_weight.sample(rng),
             outlier_ref_ratio: space.outlier_ref_ratio.sample(rng),
             chi_buffer: space.chi_buffer.sample(rng),
             e: space.e.sample(rng),
@@ -992,6 +1039,8 @@ mod tests {
             target_sampling_rate: FloatSpec::Fixed(0.2),
             neutral_ratio: FloatSpec::Fixed(1.0),
             max_weight: FloatSpec::Fixed(2.0),
+            observe_neutral_ratio: FloatSpec::Fixed(1.0),
+            observe_max_weight: FloatSpec::Fixed(2.0),
             outlier_ref_ratio: FloatSpec::Fixed(5.0),
             chi_buffer: FloatSpec::Fixed(1.0),
             e: UsizeSpec::Fixed(3),
@@ -1013,6 +1062,8 @@ mod tests {
             target_sampling_rate: FloatSpec::Fixed(0.2),
             neutral_ratio: FloatSpec::Fixed(1.0),
             max_weight: FloatSpec::Fixed(2.0),
+            observe_neutral_ratio: FloatSpec::Fixed(1.0),
+            observe_max_weight: FloatSpec::Fixed(2.0),
             outlier_ref_ratio: FloatSpec::Fixed(5.0),
             chi_buffer: FloatSpec::Fixed(1.0),
             e: UsizeSpec::Fixed(3),
@@ -1032,6 +1083,8 @@ mod tests {
             target_sampling_rate: FloatSpec::Fixed(0.2),
             neutral_ratio: FloatSpec::Fixed(1.0),
             max_weight: FloatSpec::Fixed(2.0),
+            observe_neutral_ratio: FloatSpec::Fixed(1.0),
+            observe_max_weight: FloatSpec::Fixed(2.0),
             outlier_ref_ratio: FloatSpec::Fixed(5.0),
             chi_buffer: FloatSpec::Fixed(1.0),
             e: UsizeSpec::Fixed(3),
@@ -1059,6 +1112,8 @@ mod tests {
             target_sampling_rate: 0.2,
             neutral_ratio: 1.0,
             max_weight: 2.0,
+            observe_neutral_ratio: 1.0,
+            observe_max_weight: 2.0,
             outlier_ref_ratio: 1.0,
             chi_buffer: 1.0,
             e: 3,
@@ -1081,6 +1136,8 @@ mod tests {
             target_sampling_rate: 0.2,
             neutral_ratio: 1.0,
             max_weight: 2.0,
+            observe_neutral_ratio: 1.0,
+            observe_max_weight: 2.0,
             outlier_ref_ratio: 1.0,
             chi_buffer: 1.0,
             e: 3,
@@ -1111,6 +1168,8 @@ mod tests {
             target_sampling_rate: 0.4393240285947153,
             neutral_ratio: 1.0,
             max_weight: 2.0,
+            observe_neutral_ratio: 1.0,
+            observe_max_weight: 2.0,
             outlier_ref_ratio: 1.0,
             chi_buffer: 1.0,
             e: 3,
@@ -1148,6 +1207,8 @@ mod tests {
             target_sampling_rate: FloatSpec::Fixed(0.2),
             neutral_ratio: FloatSpec::Fixed(1.0),
             max_weight: FloatSpec::Fixed(2.0),
+            observe_neutral_ratio: FloatSpec::Fixed(1.0),
+            observe_max_weight: FloatSpec::Fixed(2.0),
             outlier_ref_ratio: FloatSpec::Fixed(5.0),
             chi_buffer: FloatSpec::Fixed(1.0),
             e: UsizeSpec::Fixed(3),

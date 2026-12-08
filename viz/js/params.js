@@ -10,6 +10,8 @@ export const DEFAULTS = {
   target_sampling_rate: "0.2",
   neutral_ratio: "1",
   max_weight: "2",
+  observe_neutral_ratio: "1",
+  observe_max_weight: "2",
   e: "3",
   seed: "0",
   n_repeats: "1",
@@ -23,6 +25,7 @@ export const DEFAULTS = {
   weighted_observe: false,
   sample_repair: "full",
   ratio_agg: "geometric-mean",
+  observe_ratio_agg: "geometric-mean",
   outlier_score: "both",
   absolute_outlier_agg: "median",
   relative_outlier_agg: "geometric-mean",
@@ -80,6 +83,8 @@ export const SDO_FIELDS = [
   field("rho", "rho", false, "rho", true),
   field("neutral_ratio", "neutral-ratio", false, "neutral-ratio", false),
   field("max_weight", "max-weight", false, "max-weight", false),
+  field("observe_neutral_ratio", "observe-neutral-ratio", false, "observe-neutral-ratio", false),
+  field("observe_max_weight", "observe-max-weight", false, "observe-max-weight", false),
 ];
 
 export const STREAM_FIELDS = [
@@ -159,6 +164,8 @@ const SDO_ONLY_DISPLAY = new Set([
   "target_sampling_rate",
   "neutral_ratio",
   "max_weight",
+  "observe_neutral_ratio",
+  "observe_max_weight",
   "e",
   "chi_buffer",
   "outlier_score",
@@ -174,6 +181,7 @@ const SDO_ONLY_DISPLAY = new Set([
   "weighted_observe",
   "sample_repair",
   "ratio_agg",
+  "observe_ratio_agg",
 ]);
 
 const BASELINE_PRESET = {
@@ -222,6 +230,8 @@ export const PARAM_DISPLAY = [
   ["target_sampling_rate", "rate"],
   ["neutral_ratio", "neutral"],
   ["max_weight", "max_w"],
+  ["observe_neutral_ratio", "neutral_o"],
+  ["observe_max_weight", "max_w_o"],
   ["e", "e"],
   ["chi_buffer", "buffer"],
   ["outlier_score", "score"],
@@ -237,6 +247,7 @@ export const PARAM_DISPLAY = [
   ["weighted_observe", "w_obs"],
   ["sample_repair", "repair"],
   ["ratio_agg", "ratio"],
+  ["observe_ratio_agg", "ratio_o"],
   ["reverse_warmup", "rev_warm"],
   ["seed", "seed"],
   ["n_repeats", "repeats"],
@@ -289,8 +300,10 @@ export const HELP = {
   k: "Anzahl der Observer. floor(rho·k) davon bleiben idle, der Rest ist aktiv.",
   x: "Aktive Nachbarn für den Dichte-Cutoff: Distanz zum x-ten aktiven Nachbarn. Muss zwischen 1 und der Zahl aktiver Observer liegen.",
   rho: "Anteil idle Observer, in [0, 1). Aktiv sind k − floor(rho·k).",
-  "neutral-ratio": "Dichteverhältnis r, bei dem das Komplementärgewicht w = 1 ist. Nur bei weighted-sampling oder weighted-observe.",
-  "max-weight": "Obergrenze von w. Dünne Regionen nähern sich diesem Wert. Nur wenn eine der beiden Gewichtungen an ist.",
+  "neutral-ratio": "Dichteverhältnis r der Sampling-Kurve, bei dem w(p) = 1 ist. Nur bei weighted-sampling.",
+  "max-weight": "Obergrenze von w(p). Dünne Regionen nähern sich diesem Wert. Nur bei weighted-sampling.",
+  "observe-neutral-ratio": "Dichteverhältnis r der Observe-Kurve, bei dem w(o) = 1 ist. Nur bei weighted-observe.",
+  "observe-max-weight": "Obergrenze von w(o). Dünne Regionen nähern sich diesem Wert. Nur bei weighted-observe.",
   t: "Gedächtnislänge. Beobachtungen verblassen mit exp(−1/t).",
   "target-sampling-rate": "Erwartete neue Samples je Zeiteinheit. Bei Zeit gleich Zeilenindex ungefähr der Anteil, der in die Stichprobe kommt.",
   "outlier-ref-ratio": "Vielfaches des Active-x-Cutoffs, an dem der relative Score outlier-ref-prob erreicht. Muss > 0 sein. Auch bei absolute, wenn label-outliers an ist.",
@@ -313,7 +326,8 @@ export const HELP = {
   "weighted-sampling": "Zieht Samples mit Gewicht w(p): dünne Regionen eher, dichte seltener.",
   "weighted-observe": "Zählt einen Treffer mit w(o) statt mit 1. Die Stichprobe bleibt ungewichtet.",
   "sample-repair": "Aktualisierung von w(p) nach einem Ersatz im Batch: full jedes Mal, candidate nur beim Sieger, frozen nie. Nur bei weighted-sampling.",
-  "ratio-agg": "Fasst die Nachbarverhältnisse d/cutoff zum Dichteverhältnis r zusammen. Nur wenn sampling oder observe gewichtet ist.",
+  "ratio-agg": "Fasst die Nachbarverhältnisse d/cutoff zum Sampling-Dichteverhältnis r zusammen. Nur bei weighted-sampling.",
+  "observe-ratio-agg": "Fasst die Nachbarverhältnisse d/cutoff zum Observe-Dichteverhältnis r zusammen. Nur bei weighted-observe.",
   "absolute-outlier-agg": "Fasst die Nachbardistanzen zum absoluten Score. Median braucht die Hälfte der Nachbarn, die übrigen Aggregatoren alle x.",
   "relative-outlier-agg": "Fasst d/cutoff für den relativen Score. Auch bei absolute, wenn label-outliers an ist.",
   "outlier-ref-prob": "Relativer Score am Bezugspunkt outlier-ref-ratio. Liegt in (0, 1) und bleibt in der Suche fest.",
@@ -416,6 +430,7 @@ export const ARM_FIELDS = [
   { key: "weighted_observe", short: "observe", levels: [["true", "an"], ["false", "aus"]], bool: true },
   { key: "sample_repair", short: "repair", levels: [["full", "full"], ["candidate", "candidate"], ["frozen", "frozen"]] },
   { key: "ratio_agg", short: "ratio", levels: [["geometric-mean", "geometric-mean"], ["mean", "mean"], ["median", "median"], ["min", "min"], ["max", "max"]] },
+  { key: "observe_ratio_agg", short: "ratio_o", levels: [["geometric-mean", "geometric-mean"], ["mean", "mean"], ["median", "median"], ["min", "min"], ["max", "max"]] },
   { key: "absolute_outlier_agg", short: "abs", levels: [["geometric-mean", "geometric-mean"], ["mean", "mean"], ["median", "median"], ["min", "min"], ["max", "max"]] },
   { key: "relative_outlier_agg", short: "rel", levels: [["geometric-mean", "geometric-mean"], ["mean", "mean"], ["median", "median"], ["min", "min"], ["max", "max"]] },
   { key: "label_outliers", short: "labels", levels: [["true", "an"], ["false", "aus"]], bool: true },
@@ -502,7 +517,8 @@ export function fieldActive(params, key) {
   const observe = params.weighted_observe === true;
   const score = params.outlier_score || "both";
   const labels = params.label_outliers !== false;
-  if (key === "neutral_ratio" || key === "max_weight") return sampling || observe;
+  if (key === "neutral_ratio" || key === "max_weight") return sampling;
+  if (key === "observe_neutral_ratio" || key === "observe_max_weight") return observe;
   if (key === "outlier_ref_ratio") return score === "relative" || score === "both" || labels;
   return true;
 }
@@ -643,6 +659,9 @@ export function flagArgs(params) {
   }
   if (params.ratio_agg && params.ratio_agg !== "geometric-mean") {
     args.push("--ratio-agg", params.ratio_agg);
+  }
+  if (params.observe_ratio_agg && params.observe_ratio_agg !== "geometric-mean") {
+    args.push("--observe-ratio-agg", params.observe_ratio_agg);
   }
   args.push("--outlier-ref-prob", params.outlier_ref_prob || "0.5");
   args.push("--absolute-outlier-agg", params.absolute_outlier_agg || "median");

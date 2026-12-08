@@ -92,6 +92,8 @@ SPEC_FIELDS = (
     ("rho", "rho", False, True),
     ("neutral_ratio", "neutral-ratio", False, False),
     ("max_weight", "max-weight", False, False),
+    ("observe_neutral_ratio", "observe-neutral-ratio", False, False),
+    ("observe_max_weight", "observe-max-weight", False, False),
     ("t", "t", False, True),
     ("target_sampling_rate", "target-sampling-rate", False, True),
     ("outlier_ref_ratio", "outlier-ref-ratio", False, False),
@@ -218,6 +220,8 @@ SPEC_VALUE_KEYS = (
     "target_sampling_rate",
     "neutral_ratio",
     "max_weight",
+    "observe_neutral_ratio",
+    "observe_max_weight",
     "e",
     "outlier_ref_ratio",
     "chi_buffer",
@@ -326,6 +330,7 @@ def mean_summary_metrics(summary: Path) -> dict:
         "weighted_sampling",
         "weighted_observe",
         "ratio_agg",
+        "observe_ratio_agg",
         "outlier_score",
         "absolute_outlier_agg",
         "relative_outlier_agg",
@@ -612,16 +617,29 @@ def read_search_trial(report_id: str, trial: str | int) -> dict[str, str]:
                     "outlier_ref_ratio": "5",
                     "chi_buffer": "1",
                 }
+                copied = {
+                    "observe_neutral_ratio": "neutral_ratio",
+                    "observe_max_weight": "max_weight",
+                }
+
+                def present(key: str) -> bool:
+                    if str(row.get(key, "")).strip():
+                        return True
+                    source = copied.get(key)
+                    return bool(source and str(row.get(source, "")).strip())
+
                 missing = [
                     key
                     for key in SPEC_VALUE_KEYS
-                    if key != "e" and key not in legacy and not str(row.get(key, "")).strip()
+                    if key != "e" and key not in legacy and not present(key)
                 ]
                 if missing:
                     raise ValueError(f"Trial {want}: Spalten fehlen ({', '.join(missing)})")
                 out = {}
                 for key in SPEC_VALUE_KEYS:
                     text = str(row.get(key, "")).strip()
+                    if not text and key in copied:
+                        text = str(row.get(copied[key], "")).strip()
                     out[key] = text or legacy.get(key, "")
                 if not out["e"]:
                     out["e"] = "3"
@@ -661,6 +679,9 @@ def apply_replay_trial(body: dict) -> dict:
     out["chunk_size"] = str(meta.get("chunk_size", out.get("chunk_size", "16")))
     out["batch_mode"] = meta.get("batch_mode") or out.get("batch_mode") or "parallel"
     out["ratio_agg"] = meta.get("ratio_agg") or out.get("ratio_agg") or "geometric-mean"
+    out["observe_ratio_agg"] = (
+        meta.get("observe_ratio_agg") or meta.get("ratio_agg") or out.get("observe_ratio_agg") or "geometric-mean"
+    )
     out["reverse_warmup"] = meta.get("reverse_warmup") is True
     out["weighted_sampling"] = sampling
     out["weighted_observe"] = observe
@@ -741,6 +762,7 @@ def search_replay(folder: Path) -> dict | None:
         return default
 
     ratio = text_or("ratio_agg", "ratio-agg", "geometric-mean" if sdo else None)
+    observe_ratio = text_or("observe_ratio_agg", "observe-ratio-agg", ratio if sdo else None)
     batch = text_or("batch-mode", "batch-mode", "parallel" if sdo else None)
     if batch not in ("parallel", "incremental"):
         batch = "parallel" if sdo else None
@@ -758,6 +780,7 @@ def search_replay(folder: Path) -> dict | None:
         "weighted_observe": flag("weighted_observe", False if sdo else None),
         "sample_repair": text_or("sample_repair", "sample-repair", "full" if sdo else None),
         "ratio_agg": ratio,
+        "observe_ratio_agg": observe_ratio,
         "outlier_score": text_or("outlier_score", "outlier-score", "both" if sdo else None),
         "absolute_outlier_agg": text_or("absolute_outlier_agg", "absolute-outlier-agg", "median" if sdo else None),
         "relative_outlier_agg": text_or(
@@ -1162,9 +1185,15 @@ def parse_number(raw: object, name: str, *, integer: bool = False, bounds: tuple
 
 def check_float(name: str, text: str) -> None:
     value = float(text)
-    if name in ("t", "target_sampling_rate", "neutral_ratio", "outlier_ref_ratio") and value <= 0:
+    if name in (
+        "t",
+        "target_sampling_rate",
+        "neutral_ratio",
+        "observe_neutral_ratio",
+        "outlier_ref_ratio",
+    ) and value <= 0:
         raise ValueError(f"{name} muss > 0 sein")
-    if name == "max_weight" and value <= 1:
+    if name in ("max_weight", "observe_max_weight") and value <= 1:
         raise ValueError(f"{name} muss > 1 sein")
     if name == "chi" and value <= 0:
         raise ValueError("chi muss > 0 sein")
@@ -1190,7 +1219,9 @@ def spec_searchable(body: dict, key: str) -> bool:
     score = body.get("outlier_score") or "both"
     labels = body.get("label_outliers", True) is not False
     if key in ("neutral_ratio", "max_weight"):
-        return sampling or observe
+        return sampling
+    if key in ("observe_neutral_ratio", "observe_max_weight"):
+        return observe
     if key == "outlier_ref_ratio":
         return score in ("both", "relative") or labels
     return True
@@ -1412,6 +1443,10 @@ def validate_params(body: dict) -> dict:
     if ratio not in ("geometric-mean", "max", "min", "mean", "median"):
         raise ValueError("ratio-agg ist ungültig")
     params["ratio_agg"] = ratio
+    observe_ratio = body.get("observe_ratio_agg", "geometric-mean")
+    if observe_ratio not in ("geometric-mean", "max", "min", "mean", "median"):
+        raise ValueError("observe-ratio-agg ist ungültig")
+    params["observe_ratio_agg"] = observe_ratio
     repeat = body.get("repeat_agg", "penalized-median")
     if repeat not in REPEAT_AGG_DEFAULTS:
         raise ValueError("repeat-agg ist ungültig")
@@ -1510,6 +1545,7 @@ ARM_FIELDS = [
     ("weighted_observe", "observe", [("true", "an"), ("false", "aus")], True),
     ("sample_repair", "repair", [("full", "full"), ("candidate", "candidate"), ("frozen", "frozen")], False),
     ("ratio_agg", "ratio", [("geometric-mean", "geometric-mean"), ("mean", "mean"), ("median", "median"), ("min", "min"), ("max", "max")], False),
+    ("observe_ratio_agg", "ratio_o", [("geometric-mean", "geometric-mean"), ("mean", "mean"), ("median", "median"), ("min", "min"), ("max", "max")], False),
     ("absolute_outlier_agg", "abs", [("geometric-mean", "geometric-mean"), ("mean", "mean"), ("median", "median"), ("min", "min"), ("max", "max")], False),
     ("relative_outlier_agg", "rel", [("geometric-mean", "geometric-mean"), ("mean", "mean"), ("median", "median"), ("min", "min"), ("max", "max")], False),
     ("label_outliers", "labels", [("true", "an"), ("false", "aus")], True),
@@ -1737,6 +1773,8 @@ def flag_args(params: dict) -> list[str]:
         args.extend(["--ts-sigma", str(params.get("ts_sigma", "1"))])
     if params.get("ratio_agg", "geometric-mean") != "geometric-mean":
         args.extend(["--ratio-agg", params["ratio_agg"]])
+    if params.get("observe_ratio_agg", "geometric-mean") != "geometric-mean":
+        args.extend(["--observe-ratio-agg", params["observe_ratio_agg"]])
     args.extend(["--outlier-score", params.get("outlier_score", "both")])
     args.extend(["--outlier-ref-prob", params.get("outlier_ref_prob", "0.5")])
     args.extend(["--absolute-outlier-agg", params.get("absolute_outlier_agg", "median")])

@@ -398,12 +398,18 @@ struct Args {
     viz_seed: Option<u64>,
     #[arg(long, default_value = "0.2")]
     target_sampling_rate: FloatSpec,
-    /// Density ratio `r` at which complementarity weight is neutral (`w = 1`).
+    /// Sampling density ratio `r` at which complementarity weight is neutral (`w(p) = 1`).
     #[arg(long, default_value = "1.0")]
     neutral_ratio: FloatSpec,
-    /// Asymptotic maximum complementarity weight (`w → max_weight` for large `r`).
+    /// Sampling asymptotic maximum complementarity weight (`w(p) → max_weight` for large `r`).
     #[arg(long, default_value = "2.0")]
     max_weight: FloatSpec,
+    /// Observe density ratio `r` at which complementarity weight is neutral (`w(o) = 1`).
+    #[arg(long, default_value = "1.0")]
+    observe_neutral_ratio: FloatSpec,
+    /// Observe asymptotic maximum complementarity weight (`w(o) → max_weight` for large `r`).
+    #[arg(long, default_value = "2.0")]
+    observe_max_weight: FloatSpec,
     /// Relative outlier score: `both`, `absolute`, or `relative`.
     #[arg(long, value_enum, default_value = "both")]
     outlier_score: OutlierScoreArg,
@@ -500,9 +506,12 @@ struct Args {
     /// ARFF whose first `k` rows become the initial observers. Counts stay random.
     #[arg(long)]
     initial_points: Option<PathBuf>,
-    /// How neighbor ratios `d / cutoff_x` are reduced to complementarity `r`.
+    /// How neighbor ratios `d / cutoff_x` are reduced to sampling complementarity `r`.
     #[arg(long, value_enum, default_value = "geometric-mean")]
     ratio_agg: RatioAgg,
+    /// How neighbor ratios `d / cutoff_x` are reduced to observe complementarity `r`.
+    #[arg(long, value_enum, default_value = "geometric-mean")]
+    observe_ratio_agg: RatioAgg,
     /// Reverse-stream warmup on the same model, then forward eval.
     /// Metrics / SVGs / predictions use the forward pass only; scatter keeps both
     /// (warmup hidden by default, toggle in the player).
@@ -631,6 +640,8 @@ fn search_space(args: &Args) -> Result<SearchSpace> {
         target_sampling_rate: args.target_sampling_rate.clone(),
         neutral_ratio: args.neutral_ratio.clone(),
         max_weight: args.max_weight.clone(),
+        observe_neutral_ratio: args.observe_neutral_ratio.clone(),
+        observe_max_weight: args.observe_max_weight.clone(),
         outlier_ref_ratio: args.outlier_ref_ratio.clone(),
         chi_buffer: args.chi_buffer.clone(),
         e: args.e.clone(),
@@ -1016,8 +1027,10 @@ fn eval_file_with_preds(
     )
     .with_e(hp.e)
     .with_target_sampling_rate(hp.target_sampling_rate)
-    .with_neutral_ratio(hp.neutral_ratio)
-    .with_max_weight(hp.max_weight)
+    .with_sample_neutral_ratio(hp.neutral_ratio)
+    .with_sample_max_weight(hp.max_weight)
+    .with_observe_neutral_ratio(hp.observe_neutral_ratio)
+    .with_observe_max_weight(hp.observe_max_weight)
     .with_chi_buffer(hp.chi_buffer)
     .with_label_outliers(args.label_outliers)
     .with_weight_labels_by_fit(args.weight_labels_by_fit);
@@ -1034,7 +1047,8 @@ fn eval_file_with_preds(
         .with_importance_weighted_sampling(weighted_sampling)
         .with_importance_weighted_observe(weighted_observe)
         .with_sample_repair(args.sample_repair.to_lib())
-        .with_complementarity_ratio_agg(args.ratio_agg.to_lib());
+        .with_sample_ratio_agg(args.ratio_agg.to_lib())
+        .with_observe_ratio_agg(args.observe_ratio_agg.to_lib());
     if let Some(init_path) = &args.initial_points {
         config = config.with_initial(initial_spec(
             init_path,
@@ -1769,6 +1783,8 @@ fn placeholder_hparams() -> HParams {
         target_sampling_rate: 1.0,
         neutral_ratio: 1.0,
         max_weight: 2.0,
+        observe_neutral_ratio: 1.0,
+        observe_max_weight: 2.0,
         outlier_ref_ratio: 1.0,
         chi_buffer: 1.0,
         e: 1,
@@ -2149,6 +2165,7 @@ fn run_baseline_search_into(
             sample_repair: args.sample_repair.as_str().to_string(),
             initial_points: args.initial_points.as_ref().map(|p| p.display().to_string()),
             ratio_agg: args.ratio_agg.as_str().to_string(),
+            observe_ratio_agg: args.observe_ratio_agg.as_str().to_string(),
             outlier_score: args.outlier_score.as_str().to_string(),
             absolute_outlier_agg: args.absolute_outlier_agg.as_str().to_string(),
             relative_outlier_agg: args.relative_outlier_agg.as_str().to_string(),
@@ -2520,6 +2537,7 @@ fn run_search_into(
             sample_repair: args.sample_repair.as_str().to_string(),
             initial_points: args.initial_points.as_ref().map(|p| p.display().to_string()),
             ratio_agg: args.ratio_agg.as_str().to_string(),
+            observe_ratio_agg: args.observe_ratio_agg.as_str().to_string(),
             outlier_score: args.outlier_score.as_str().to_string(),
             absolute_outlier_agg: args.absolute_outlier_agg.as_str().to_string(),
             relative_outlier_agg: args.relative_outlier_agg.as_str().to_string(),
@@ -2639,7 +2657,7 @@ mod holdout_tests {
 
 fn hp_brief(h: &HParams) -> String {
     format!(
-        "k={} x={} t={} chi={} zeta={} rho={} rate={} neutral={} max_w={} ref_ratio={} chi_buffer={} e={}",
+        "k={} x={} t={} chi={} zeta={} rho={} rate={} neutral={} max_w={} neutral_o={} max_w_o={} ref_ratio={} chi_buffer={} e={}",
         h.k,
         h.x,
         h.t,
@@ -2649,6 +2667,8 @@ fn hp_brief(h: &HParams) -> String {
         h.target_sampling_rate,
         h.neutral_ratio,
         h.max_weight,
+        h.observe_neutral_ratio,
+        h.observe_max_weight,
         h.outlier_ref_ratio,
         h.chi_buffer,
         h.e
@@ -2676,6 +2696,9 @@ fn apply_arm(args: &Args, arm: &experiment::ArmSpec) -> Result<Args> {
     }
     if let Some(v) = &arm.ratio_agg {
         out.ratio_agg = parse_ratio(v)?;
+    }
+    if let Some(v) = &arm.observe_ratio_agg {
+        out.observe_ratio_agg = parse_ratio(v)?;
     }
     if let Some(v) = &arm.outlier_score {
         out.outlier_score = parse_outlier_score(v)?;
@@ -2830,6 +2853,7 @@ fn run_experiment(args: &Args, files: &[PathBuf], report_root: &Path) -> Result<
             batch_mode: None,
             chunk_size: None,
             ratio_agg: None,
+            observe_ratio_agg: None,
             outlier_score: None,
             absolute_outlier_agg: None,
             relative_outlier_agg: None,
@@ -3081,6 +3105,16 @@ fn sdo_winners(dir: &Path) -> Result<Vec<(String, HParams)>> {
                 .with_context(|| format!("parse {name}"))
         };
         let cell_usize = |name: &str| -> Result<usize> { Ok(cell(name)?.round() as usize) };
+        let cell_or = |name: &str, fallback: f64| -> Result<f64> {
+            match header.iter().position(|h| *h == name) {
+                Some(idx) => cells
+                    .get(idx)
+                    .context("cell")?
+                    .parse()
+                    .with_context(|| format!("parse {name}")),
+                None => Ok(fallback),
+            }
+        };
         if header.iter().any(|h| *h == "k") {
             out.push((
                 file,
@@ -3094,6 +3128,8 @@ fn sdo_winners(dir: &Path) -> Result<Vec<(String, HParams)>> {
                     target_sampling_rate: cell("target_sampling_rate")?,
                     neutral_ratio: cell("neutral_ratio")?,
                     max_weight: cell("max_weight")?,
+                    observe_neutral_ratio: cell_or("observe_neutral_ratio", cell("neutral_ratio")?)?,
+                    observe_max_weight: cell_or("observe_max_weight", cell("max_weight")?)?,
                     outlier_ref_ratio: cell("outlier_ref_ratio")?,
                     chi_buffer: cell("chi_buffer")?,
                     e: cell_usize("e")?,
@@ -3124,6 +3160,16 @@ fn best_hparams(dir: &Path) -> Result<HParams> {
             .with_context(|| format!("parse {name}"))
     };
     let cell_usize = |name: &str| -> Result<usize> { Ok(cell(name)?.round() as usize) };
+    let cell_or = |name: &str, fallback: f64| -> Result<f64> {
+        match header.iter().position(|h| *h == name) {
+            Some(idx) => first
+                .get(idx)
+                .context("cell")?
+                .parse()
+                .with_context(|| format!("parse {name}")),
+            None => Ok(fallback),
+        }
+    };
     Ok(HParams {
         k: cell_usize("k")?,
         x: cell_usize("x")?,
@@ -3134,6 +3180,8 @@ fn best_hparams(dir: &Path) -> Result<HParams> {
         target_sampling_rate: cell("target_sampling_rate")?,
         neutral_ratio: cell("neutral_ratio")?,
         max_weight: cell("max_weight")?,
+        observe_neutral_ratio: cell_or("observe_neutral_ratio", cell("neutral_ratio")?)?,
+        observe_max_weight: cell_or("observe_max_weight", cell("max_weight")?)?,
         outlier_ref_ratio: cell("outlier_ref_ratio")?,
         chi_buffer: cell("chi_buffer")?,
         e: cell_usize("e")?,
@@ -3240,6 +3288,7 @@ fn run_baseline_einzel(
         weighted_observe,
         args.sample_repair.as_str(),
         args.ratio_agg.as_str(),
+        args.observe_ratio_agg.as_str(),
         args.outlier_score.as_str(),
         args.absolute_outlier_agg.as_str(),
         args.relative_outlier_agg.as_str(),
@@ -3404,6 +3453,7 @@ fn main() -> Result<()> {
             weighted_observe,
             args.sample_repair.as_str(),
             args.ratio_agg.as_str(),
+        args.observe_ratio_agg.as_str(),
             args.outlier_score.as_str(),
             args.absolute_outlier_agg.as_str(),
             args.relative_outlier_agg.as_str(),
@@ -3551,6 +3601,7 @@ fn main() -> Result<()> {
         weighted_observe,
         args.sample_repair.as_str(),
         args.ratio_agg.as_str(),
+        args.observe_ratio_agg.as_str(),
         args.outlier_score.as_str(),
         args.absolute_outlier_agg.as_str(),
         args.relative_outlier_agg.as_str(),

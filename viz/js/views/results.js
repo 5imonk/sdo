@@ -50,6 +50,8 @@ const HP_KEYS = [
   "target_sampling_rate",
   "neutral_ratio",
   "max_weight",
+  "observe_neutral_ratio",
+  "observe_max_weight",
   "e",
   "outlier_ref_ratio",
   "chi_buffer",
@@ -1176,7 +1178,15 @@ function replayBody(report, row, targetId, opts) {
     specs[key] = {
       include: true,
       mode: "fixed",
-      value: String(row[key] ?? fallback[key] ?? ""),
+      value: String(
+        row[key] ??
+          (key === "observe_neutral_ratio"
+            ? row.neutral_ratio
+            : key === "observe_max_weight"
+              ? row.max_weight
+              : fallback[key]) ??
+          ""
+      ),
       lo: "",
       hi: "",
       log: false,
@@ -1194,6 +1204,7 @@ function replayBody(report, row, targetId, opts) {
     chunk_size: String(meta.chunk_size ?? "16"),
     batch_mode: meta.batch_mode || "parallel",
     ratio_agg: meta.ratio_agg || "geometric-mean",
+    observe_ratio_agg: meta.observe_ratio_agg || meta.ratio_agg || "geometric-mean",
     outlier_score: meta.outlier_score || "both",
     absolute_outlier_agg: meta.absolute_outlier_agg || "median",
     relative_outlier_agg: meta.relative_outlier_agg || "geometric-mean",

@@ -158,6 +158,8 @@ pub struct SearchMeta {
     pub initial_points: Option<String>,
     /// `--ratio-agg` value (`geometric-mean` matches the library default).
     pub ratio_agg: String,
+    /// `--observe-ratio-agg` (`geometric-mean` matches the library default).
+    pub observe_ratio_agg: String,
     pub outlier_score: String,
     pub absolute_outlier_agg: String,
     pub relative_outlier_agg: String,
@@ -351,6 +353,7 @@ pub fn write_summaries(
     weighted_observe: bool,
     sample_repair: &str,
     ratio_agg: &str,
+    observe_ratio_agg: &str,
     outlier_score: &str,
     absolute_outlier_agg: &str,
     relative_outlier_agg: &str,
@@ -360,7 +363,7 @@ pub fn write_summaries(
     reverse_warmup: bool,
 ) -> Result<()> {
     let mut csv = String::from(
-        "file,n_rows,n_features,n_eval,n_noise_true,n_unassigned,n_true_clusters,n_pred_clusters,ari,nmi,purity,ts,outlier_roc_auc,outlier_ap,ari_min,ari_max,nmi_min,nmi_max,purity_min,purity_max,ts_min,ts_max,window_ari,window_nmi,window_purity,k,x,t,chi,zeta,rho,target_sampling_rate,neutral_ratio,max_weight,outlier_ref_ratio,chi_buffer,batch_mode,chunk_size,e,weighted_sampling,weighted_observe,sample_repair,ratio_agg,outlier_score,absolute_outlier_agg,relative_outlier_agg,outlier_ref_prob,label_outliers,weight_labels_by_fit,reverse_warmup,elapsed_s\n",
+        "file,n_rows,n_features,n_eval,n_noise_true,n_unassigned,n_true_clusters,n_pred_clusters,ari,nmi,purity,ts,outlier_roc_auc,outlier_ap,ari_min,ari_max,nmi_min,nmi_max,purity_min,purity_max,ts_min,ts_max,window_ari,window_nmi,window_purity,k,x,t,chi,zeta,rho,target_sampling_rate,neutral_ratio,max_weight,observe_neutral_ratio,observe_max_weight,outlier_ref_ratio,chi_buffer,batch_mode,chunk_size,e,weighted_sampling,weighted_observe,sample_repair,ratio_agg,outlier_score,absolute_outlier_agg,relative_outlier_agg,outlier_ref_prob,label_outliers,weight_labels_by_fit,reverse_warmup,elapsed_s\n",
     );
     let viz_seed_label = match kpi.viz_seed {
         Some(seed) => seed.to_string(),
@@ -368,7 +371,7 @@ pub fn write_summaries(
     };
     let mut md = String::from("# SDOstream-clust evaluation\n\n");
     md.push_str(&format!(
-        "Window size: `{window}` · score-offset: `{score_offset}` · n-repeats: `{}` · viz-seed: `{viz_seed_label}` · batch-mode: `{}` · chunk-size: `{chunk_size}` · e: `{}` · weighted_sampling: `{weighted_sampling}` · weighted_observe: `{weighted_observe}` · sample_repair: `{sample_repair}` · ratio_agg: `{ratio_agg}` · outlier_score: `{outlier_score}` · absolute_outlier_agg: `{absolute_outlier_agg}` · relative_outlier_agg: `{relative_outlier_agg}` · outlier_ref_prob: `{outlier_ref_prob}` · label_outliers: `{label_outliers}` · weight_labels_by_fit: `{weight_labels_by_fit}` · reverse_warmup: `{reverse_warmup}`\n\n",
+        "Window size: `{window}` · score-offset: `{score_offset}` · n-repeats: `{}` · viz-seed: `{viz_seed_label}` · batch-mode: `{}` · chunk-size: `{chunk_size}` · e: `{}` · weighted_sampling: `{weighted_sampling}` · weighted_observe: `{weighted_observe}` · sample_repair: `{sample_repair}` · ratio_agg: `{ratio_agg}` · observe_ratio_agg: `{observe_ratio_agg}` · outlier_score: `{outlier_score}` · absolute_outlier_agg: `{absolute_outlier_agg}` · relative_outlier_agg: `{relative_outlier_agg}` · outlier_ref_prob: `{outlier_ref_prob}` · label_outliers: `{label_outliers}` · weight_labels_by_fit: `{weight_labels_by_fit}` · reverse_warmup: `{reverse_warmup}`\n\n",
         kpi.n_repeats,
         batch_mode,
         hp.e
@@ -392,13 +395,14 @@ h2 { margin-top: 2rem; }
 "#,
     );
     html.push_str(&format!(
-        "<p>Window size: <code>{window}</code> · score-offset: <code>{score_offset}</code> · n-repeats: <code>{}</code> · viz-seed: <code>{}</code> · batch-mode: <code>{}</code> · chunk-size: <code>{chunk_size}</code> · e: <code>{}</code> · weighted_sampling: <code>{weighted_sampling}</code> · weighted_observe: <code>{weighted_observe}</code> · sample_repair: <code>{}</code> · ratio_agg: <code>{}</code> · outlier_score: <code>{}</code> · absolute_outlier_agg: <code>{}</code> · relative_outlier_agg: <code>{}</code> · outlier_ref_prob: <code>{outlier_ref_prob}</code> · label_outliers: <code>{label_outliers}</code> · weight_labels_by_fit: <code>{weight_labels_by_fit}</code> · reverse_warmup: <code>{reverse_warmup}</code></p>",
+        "<p>Window size: <code>{window}</code> · score-offset: <code>{score_offset}</code> · n-repeats: <code>{}</code> · viz-seed: <code>{}</code> · batch-mode: <code>{}</code> · chunk-size: <code>{chunk_size}</code> · e: <code>{}</code> · weighted_sampling: <code>{weighted_sampling}</code> · weighted_observe: <code>{weighted_observe}</code> · sample_repair: <code>{}</code> · ratio_agg: <code>{}</code> · observe_ratio_agg: <code>{}</code> · outlier_score: <code>{}</code> · absolute_outlier_agg: <code>{}</code> · relative_outlier_agg: <code>{}</code> · outlier_ref_prob: <code>{outlier_ref_prob}</code> · label_outliers: <code>{label_outliers}</code> · weight_labels_by_fit: <code>{weight_labels_by_fit}</code> · reverse_warmup: <code>{reverse_warmup}</code></p>",
         kpi.n_repeats,
         escape(&viz_seed_label),
         escape(batch_mode),
         hp.e,
         escape(sample_repair),
         escape(ratio_agg),
+        escape(observe_ratio_agg),
         escape(outlier_score),
         escape(absolute_outlier_agg),
         escape(relative_outlier_agg)
@@ -410,7 +414,7 @@ h2 { margin-top: 2rem; }
         let r = &row.result;
         let ev = &r.eval;
         csv.push_str(&format!(
-            "{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{:.4}\n",
+            "{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{:.4}\n",
             ev.rel_path,
             ev.n_rows,
             ev.n_features,
@@ -444,6 +448,7 @@ h2 { margin-top: 2rem; }
             weighted_observe,
             sample_repair,
             ratio_agg,
+            observe_ratio_agg,
             outlier_score,
             absolute_outlier_agg,
             relative_outlier_agg,
@@ -567,7 +572,7 @@ fn fmt_span_html(span: ScoreSpan) -> String {
 
 fn hparam_csv(h: &HParams) -> String {
     format!(
-        "{},{},{},{},{},{},{},{},{},{},{}",
+        "{},{},{},{},{},{},{},{},{},{},{},{},{}",
         h.k,
         h.x,
         h.t,
@@ -577,6 +582,8 @@ fn hparam_csv(h: &HParams) -> String {
         h.target_sampling_rate,
         h.neutral_ratio,
         h.max_weight,
+        h.observe_neutral_ratio,
+        h.observe_max_weight,
         h.outlier_ref_ratio,
         h.chi_buffer
     )
@@ -650,6 +657,10 @@ fn trial_run_command(meta: &SearchMeta, hp: &HParams) -> String {
         cmd.push_str(" --ratio-agg ");
         cmd.push_str(&meta.ratio_agg);
     }
+    if meta.observe_ratio_agg != "geometric-mean" {
+        cmd.push_str(" --observe-ratio-agg ");
+        cmd.push_str(&meta.observe_ratio_agg);
+    }
     if meta.outlier_score != "both" {
         cmd.push_str(" --outlier-score ");
         cmd.push_str(&meta.outlier_score);
@@ -688,7 +699,7 @@ fn trial_run_command(meta: &SearchMeta, hp: &HParams) -> String {
         }
     }
     cmd.push_str(&format!(
-        " --k {} --x {} --t {} --chi {} --zeta {} --rho {} --target-sampling-rate {} --neutral-ratio {} --max-weight {} --outlier-ref-ratio {} --chi-buffer {}",
+        " --k {} --x {} --t {} --chi {} --zeta {} --rho {} --target-sampling-rate {} --neutral-ratio {} --max-weight {} --observe-neutral-ratio {} --observe-max-weight {} --outlier-ref-ratio {} --chi-buffer {}",
         hp.k,
         hp.x,
         hp.t,
@@ -698,6 +709,8 @@ fn trial_run_command(meta: &SearchMeta, hp: &HParams) -> String {
         hp.target_sampling_rate,
         hp.neutral_ratio,
         hp.max_weight,
+        hp.observe_neutral_ratio,
+        hp.observe_max_weight,
         hp.outlier_ref_ratio,
         hp.chi_buffer
     ));
@@ -715,11 +728,11 @@ pub fn write_search_reports(
         return write_baseline_search_reports(out_dir, trials, details, meta, prior_detail);
     }
     let mut csv = String::from(
-        "trial,k,x,t,chi,zeta,rho,target_sampling_rate,neutral_ratio,max_weight,outlier_ref_ratio,chi_buffer,e,n_files,mean_ari,std_ari,mean_nmi,std_nmi,mean_purity,std_purity,median_ari,min_ari,max_ari,median_nmi,min_nmi,max_nmi,median_purity,min_purity,max_purity,mean_ts,std_ts,median_ts,min_ts,max_ts,median_outlier_roc_auc,median_outlier_ap,mean_n_unassigned,elapsed_s,elapsed_min,elapsed_max,kpi_ari,kpi_nmi,kpi_purity,kpi_ts,kpi_outlier_roc_auc,kpi_outlier_ap\n",
+        "trial,k,x,t,chi,zeta,rho,target_sampling_rate,neutral_ratio,max_weight,observe_neutral_ratio,observe_max_weight,outlier_ref_ratio,chi_buffer,e,n_files,mean_ari,std_ari,mean_nmi,std_nmi,mean_purity,std_purity,median_ari,min_ari,max_ari,median_nmi,min_nmi,max_nmi,median_purity,min_purity,max_purity,mean_ts,std_ts,median_ts,min_ts,max_ts,median_outlier_roc_auc,median_outlier_ap,mean_n_unassigned,elapsed_s,elapsed_min,elapsed_max,kpi_ari,kpi_nmi,kpi_purity,kpi_ts,kpi_outlier_roc_auc,kpi_outlier_ap\n",
     );
     let mut md = String::from("# SDOstream-clust hyperparameter search\n\n");
     md.push_str(&format!(
-        "Mode: `{}` · metric: `{}` · trials: `{}` · search-seed: `{}` · log-scale: `{}` · window: `{}` · score-offset: `{}` · seed: `{}` · n-repeats: `{}` · batch-mode: `{}` · chunk-size: `{}` · weighted_sampling: `{}` · weighted_observe: `{}` · sample_repair: `{}` · ratio_agg: `{}` · outlier_score: `{}` · absolute_outlier_agg: `{}` · relative_outlier_agg: `{}` · outlier_ref_prob: `{}` · label_outliers: `{}` · weight_labels_by_fit: `{}` · reverse_warmup: `{}` · repeat_agg: `{}` · repeat_agg_param: `{}`\n\n",
+        "Mode: `{}` · metric: `{}` · trials: `{}` · search-seed: `{}` · log-scale: `{}` · window: `{}` · score-offset: `{}` · seed: `{}` · n-repeats: `{}` · batch-mode: `{}` · chunk-size: `{}` · weighted_sampling: `{}` · weighted_observe: `{}` · sample_repair: `{}` · ratio_agg: `{}` · observe_ratio_agg: `{}` · outlier_score: `{}` · absolute_outlier_agg: `{}` · relative_outlier_agg: `{}` · outlier_ref_prob: `{}` · label_outliers: `{}` · weight_labels_by_fit: `{}` · reverse_warmup: `{}` · repeat_agg: `{}` · repeat_agg_param: `{}`\n\n",
         meta.mode.as_str(),
         meta.metric.as_str(),
         meta.n_trials,
@@ -735,6 +748,7 @@ pub fn write_search_reports(
         meta.weighted_observe,
         meta.sample_repair,
         meta.ratio_agg,
+        meta.observe_ratio_agg,
         meta.outlier_score,
         meta.absolute_outlier_agg,
         meta.relative_outlier_agg,
@@ -756,8 +770,8 @@ pub fn write_search_reports(
     ));
     md.push_str(&optimizer_stop_line(meta));
     md.push_str(&extension_note(out_dir));
-    md.push_str("| trial | k | x | t | chi | zeta | rho | rate | neutral | max_w | e | median ARI | median NMI | median purity | median TS |\n");
-    md.push_str("|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|\n");
+    md.push_str("| trial | k | x | t | chi | zeta | rho | rate | neutral | max_w | neutral_o | max_w_o | e | median ARI | median NMI | median purity | median TS |\n");
+    md.push_str("|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|\n");
 
     let mut html = String::from(
         r#"<!DOCTYPE html>
@@ -773,7 +787,7 @@ small { color: #666; }
 "#,
     );
     html.push_str(&format!(
-        "<p>Mode: <code>{}</code> · metric: <code>{}</code> · trials: <code>{}</code> · search-seed: <code>{}</code> · log-scale: <code>{}</code> · window: <code>{}</code> · score-offset: <code>{}</code> · seed: <code>{}</code> · n-repeats: <code>{}</code> · batch-mode: <code>{}</code> · chunk-size: <code>{}</code> · weighted_sampling: <code>{}</code> · weighted_observe: <code>{}</code> · sample_repair: <code>{}</code> · ratio_agg: <code>{}</code> · reverse_warmup: <code>{}</code></p>",
+        "<p>Mode: <code>{}</code> · metric: <code>{}</code> · trials: <code>{}</code> · search-seed: <code>{}</code> · log-scale: <code>{}</code> · window: <code>{}</code> · score-offset: <code>{}</code> · seed: <code>{}</code> · n-repeats: <code>{}</code> · batch-mode: <code>{}</code> · chunk-size: <code>{}</code> · weighted_sampling: <code>{}</code> · weighted_observe: <code>{}</code> · sample_repair: <code>{}</code> · ratio_agg: <code>{}</code> · observe_ratio_agg: <code>{}</code> · reverse_warmup: <code>{}</code></p>",
         meta.mode.as_str(),
         meta.metric.as_str(),
         meta.n_trials,
@@ -789,10 +803,11 @@ small { color: #666; }
         meta.weighted_observe,
         escape(&meta.sample_repair),
         escape(&meta.ratio_agg),
+        escape(&meta.observe_ratio_agg),
         meta.reverse_warmup,
     ));
     html.push_str("<p><a href=\"search.csv\">search.csv</a> · <a href=\"search_detail.csv\">search_detail.csv</a></p>");
-    html.push_str("<table><thead><tr><th>trial</th><th>k</th><th>x</th><th>t</th><th>chi</th><th>zeta</th><th>rho</th><th>rate</th><th>neutral</th><th>max_w</th><th>e</th><th>median ARI</th><th>median NMI</th><th>median purity</th><th>median TS</th></tr></thead><tbody>");
+    html.push_str("<table><thead><tr><th>trial</th><th>k</th><th>x</th><th>t</th><th>chi</th><th>zeta</th><th>rho</th><th>rate</th><th>neutral</th><th>max_w</th><th>neutral_o</th><th>max_w_o</th><th>e</th><th>median ARI</th><th>median NMI</th><th>median purity</th><th>median TS</th></tr></thead><tbody>");
 
     for t in trials {
         csv.push_str(&format!(
@@ -835,7 +850,7 @@ small { color: #666; }
             fmt_score(t.kpi_outlier_ap),
         ));
         md.push_str(&format!(
-            "| {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} |\n",
+            "| {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} |\n",
             t.trial,
             t.hparams.k,
             t.hparams.x,
@@ -846,6 +861,8 @@ small { color: #666; }
             t.hparams.target_sampling_rate,
             t.hparams.neutral_ratio,
             t.hparams.max_weight,
+            t.hparams.observe_neutral_ratio,
+            t.hparams.observe_max_weight,
             t.hparams.e,
             fmt_span_text(ScoreSpan {
                 median: t.median_ari,
@@ -873,7 +890,7 @@ small { color: #666; }
             }),
         ));
         html.push_str(&format!(
-            "<tr><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td></tr>",
+            "<tr><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td></tr>",
             t.trial,
             t.hparams.k,
             t.hparams.x,
@@ -884,6 +901,8 @@ small { color: #666; }
             t.hparams.target_sampling_rate,
             t.hparams.neutral_ratio,
             t.hparams.max_weight,
+            t.hparams.observe_neutral_ratio,
+            t.hparams.observe_max_weight,
             t.hparams.e,
             fmt_span_html(ScoreSpan {
                 median: t.median_ari,
@@ -935,7 +954,7 @@ small { color: #666; }
     html.push_str("</pre></details></body></html>");
 
     let mut detail = String::from(
-        "trial,seed,k,x,t,chi,zeta,rho,target_sampling_rate,neutral_ratio,max_weight,outlier_ref_ratio,chi_buffer,e,file,n_rows,n_features,n_eval,n_noise_true,n_unassigned,n_true_clusters,n_pred_clusters,ari,nmi,purity,ts,outlier_roc_auc,outlier_ap,window_ari,window_nmi,window_purity,elapsed_s\n",
+        "trial,seed,k,x,t,chi,zeta,rho,target_sampling_rate,neutral_ratio,max_weight,observe_neutral_ratio,observe_max_weight,outlier_ref_ratio,chi_buffer,e,file,n_rows,n_features,n_eval,n_noise_true,n_unassigned,n_true_clusters,n_pred_clusters,ari,nmi,purity,ts,outlier_roc_auc,outlier_ap,window_ari,window_nmi,window_purity,elapsed_s\n",
     );
     for d in details {
         let e = &d.eval;
@@ -1145,7 +1164,7 @@ fn fmt_params(values: &[f64]) -> String {
         .join(",")
 }
 
-const SEARCH_CSV_HEADER: &str = "trial,k,x,t,chi,zeta,rho,target_sampling_rate,neutral_ratio,max_weight,outlier_ref_ratio,chi_buffer,e,n_files,mean_ari,std_ari,mean_nmi,std_nmi,mean_purity,std_purity,median_ari,min_ari,max_ari,median_nmi,min_nmi,max_nmi,median_purity,min_purity,max_purity,mean_ts,std_ts,median_ts,min_ts,max_ts,median_outlier_roc_auc,median_outlier_ap,mean_n_unassigned,elapsed_s,elapsed_min,elapsed_max,kpi_ari,kpi_nmi,kpi_purity,kpi_ts,kpi_outlier_roc_auc,kpi_outlier_ap\n";
+const SEARCH_CSV_HEADER: &str = "trial,k,x,t,chi,zeta,rho,target_sampling_rate,neutral_ratio,max_weight,observe_neutral_ratio,observe_max_weight,outlier_ref_ratio,chi_buffer,e,n_files,mean_ari,std_ari,mean_nmi,std_nmi,mean_purity,std_purity,median_ari,min_ari,max_ari,median_nmi,min_nmi,max_nmi,median_purity,min_purity,max_purity,mean_ts,std_ts,median_ts,min_ts,max_ts,median_outlier_roc_auc,median_outlier_ap,mean_n_unassigned,elapsed_s,elapsed_min,elapsed_max,kpi_ari,kpi_nmi,kpi_purity,kpi_ts,kpi_outlier_roc_auc,kpi_outlier_ap\n";
 
 fn metric_detail_column(metric: RankMetric) -> &'static str {
     match metric {
@@ -1175,7 +1194,7 @@ pub fn write_per_file_ranking(out_dir: &Path, metric: RankMetric) -> Result<()> 
     let param_start = col("seed").map(|i| i + 1).unwrap_or(1);
     let score_names = ["ari", "nmi", "purity", "ts", "outlier_roc_auc", "outlier_ap"];
     let score_idx: Vec<Option<usize>> = score_names.iter().map(|name| col(name)).collect();
-    let mut groups: Vec<((String, usize), Vec<Vec<f64>>, f64, Vec<String>)> = Vec::new();
+    let mut groups: Vec<((String, usize), Vec<Vec<f64>>, Vec<f64>, Vec<String>)> = Vec::new();
     for line in lines {
         if line.is_empty() {
             continue;
@@ -1204,9 +1223,9 @@ pub fn write_per_file_ranking(out_dir: &Path, metric: RankMetric) -> Result<()> 
             .collect();
         if let Some(group) = groups.iter_mut().find(|item| item.0 == (file.clone(), trial)) {
             group.1.push(scores);
-            group.2 = elapsed;
+            group.2.push(elapsed);
         } else {
-            groups.push(((file, trial), vec![scores], elapsed, params));
+            groups.push(((file, trial), vec![scores], vec![elapsed], params));
         }
     }
     let param_names: Vec<&str> = header
@@ -1224,6 +1243,12 @@ pub fn write_per_file_ranking(out_dir: &Path, metric: RankMetric) -> Result<()> 
             let (median, min, max) = crate::grid::median_min_max(&values);
             stats.push((median, min, max));
         }
+        let finite_elapsed: Vec<f64> = elapsed.iter().copied().filter(|v| v.is_finite()).collect();
+        let elapsed_s = if finite_elapsed.is_empty() {
+            f64::NAN
+        } else {
+            finite_elapsed.iter().sum::<f64>() / finite_elapsed.len() as f64
+        };
         let kpi = stats
             .get(score_names.iter().position(|n| *n == metric_detail_column(metric)).unwrap_or(0))
             .map(|item| item.0)
@@ -1231,10 +1256,14 @@ pub fn write_per_file_ranking(out_dir: &Path, metric: RankMetric) -> Result<()> 
         let mut line = format!("{},{},", file, trial);
         line.push_str(&params.join(","));
         line.push_str(",1");
-        for (median, min, max) in &stats {
-            line.push_str(&format!(",{median},{min},{max}"));
+        for (name, (median, min, max)) in score_names.iter().zip(stats.iter()) {
+            if *name == "outlier_roc_auc" || *name == "outlier_ap" {
+                line.push_str(&format!(",{median}"));
+            } else {
+                line.push_str(&format!(",{median},{min},{max}"));
+            }
         }
-        line.push_str(&format!(",{elapsed},{kpi}\n"));
+        line.push_str(&format!(",{elapsed_s:.4},{kpi}\n"));
         csv.push_str(&line);
         ranked.push((file.clone(), *trial, kpi, params.join(",")));
     }
@@ -1260,7 +1289,7 @@ pub fn write_per_file_ranking(out_dir: &Path, metric: RankMetric) -> Result<()> 
     std::fs::write(out_dir.join("winners.csv"), winners)?;
     Ok(())
 }
-const SEARCH_DETAIL_HEADER: &str = "trial,seed,k,x,t,chi,zeta,rho,target_sampling_rate,neutral_ratio,max_weight,outlier_ref_ratio,chi_buffer,e,file,n_rows,n_features,n_eval,n_noise_true,n_unassigned,n_true_clusters,n_pred_clusters,ari,nmi,purity,ts,outlier_roc_auc,outlier_ap,window_ari,window_nmi,window_purity,elapsed_s\n";
+const SEARCH_DETAIL_HEADER: &str = "trial,seed,k,x,t,chi,zeta,rho,target_sampling_rate,neutral_ratio,max_weight,observe_neutral_ratio,observe_max_weight,outlier_ref_ratio,chi_buffer,e,file,n_rows,n_features,n_eval,n_noise_true,n_unassigned,n_true_clusters,n_pred_clusters,ari,nmi,purity,ts,outlier_roc_auc,outlier_ap,window_ari,window_nmi,window_purity,elapsed_s\n";
 
 /// KPI einzel run (`eN`) joins `search.csv` / `search_detail.csv` so the box plot can use the same rows.
 /// Visualization runs stay out: their elapsed time is not a KPI.
@@ -1509,6 +1538,14 @@ pub fn load_prior_trials(path: &Path) -> Result<Vec<SearchTrialRow>> {
                 target_sampling_rate: at("target_sampling_rate"),
                 neutral_ratio: at("neutral_ratio"),
                 max_weight: at("max_weight"),
+                observe_neutral_ratio: {
+                    let v = at("observe_neutral_ratio");
+                    if v.is_nan() { at("neutral_ratio") } else { v }
+                },
+                observe_max_weight: {
+                    let v = at("observe_max_weight");
+                    if v.is_nan() { at("max_weight") } else { v }
+                },
                 outlier_ref_ratio: at("outlier_ref_ratio"),
                 chi_buffer: at("chi_buffer"),
                 e: at_usize("e"),
@@ -1524,6 +1561,8 @@ pub fn load_prior_trials(path: &Path) -> Result<Vec<SearchTrialRow>> {
                 target_sampling_rate: 1.0,
                 neutral_ratio: 1.0,
                 max_weight: 2.0,
+                observe_neutral_ratio: 1.0,
+                observe_max_weight: 2.0,
                 outlier_ref_ratio: 1.0,
                 chi_buffer: 1.0,
                 e: 1,
