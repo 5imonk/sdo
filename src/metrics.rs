@@ -1,5 +1,20 @@
 use rayon::prelude::*;
+use std::cmp::Ordering;
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, Ordering as AtomicOrdering};
+
+static NAN_ORDER_WARNED: AtomicBool = AtomicBool::new(false);
+
+fn cmp_f64(a: f64, b: f64) -> Ordering {
+    if a.is_nan() || b.is_nan() {
+        if !NAN_ORDER_WARNED.swap(true, AtomicOrdering::Relaxed) {
+            eprintln!(
+                "eval: NaN in a metric ordering; using total_cmp. This indicates a logic error upstream"
+            );
+        }
+    }
+    a.total_cmp(&b)
+}
 
 /// Clustering scores against ground truth. `n_eval` is the number of points used
 /// after dropping noise (`true_label == -1`).
@@ -185,7 +200,7 @@ pub fn outlier_detection(y_true: &[i64], relative: &[f64]) -> OutlierDetection {
             average_precision: f64::NAN,
         };
     }
-    pairs.sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap_or(std::cmp::Ordering::Equal));
+    pairs.sort_by(|a, b| cmp_f64(b.0, a.0));
 
     let mut tp = 0.0;
     let mut ap = 0.0;
@@ -270,10 +285,7 @@ pub fn temporal_silhouette(
     }
     let mut order: Vec<usize> = keep.clone();
     order.sort_by(|&a, &b| {
-        times[a]
-            .partial_cmp(&times[b])
-            .unwrap_or(std::cmp::Ordering::Equal)
-            .then(a.cmp(&b))
+        cmp_f64(times[a], times[b]).then(a.cmp(&b))
     });
 
     let mut pos_of = vec![0usize; n];
