@@ -1,5 +1,5 @@
 import { el } from "../charts.js";
-import { askSeedChoice, askSlotAction, askVizChoice } from "../dialog.js";
+import { askGithubAction, askSeedChoice, askSlotAction, askVizChoice } from "../dialog.js";
 import { mountLogDock, unmountLogDock } from "../logdock.js";
 import {
   ADVANCED,
@@ -112,6 +112,38 @@ export async function mount(root) {
   }
   persistForm = persist;
 
+  store.ui = store.ui || {};
+  if (store.ui.place !== "github") store.ui.place = "local";
+  const placeSelect = el("select");
+  placeSelect.append(
+    el("option", { value: "local", text: "Lokal" }),
+    el("option", { value: "github", text: "GitHub Actions" }),
+  );
+  placeSelect.value = store.ui.place;
+  const scenarioName = el("input", {
+    type: "text",
+    value: store.ui.scenario || "",
+  });
+  const shardLabels = { trial: "Trials", file: "Dateien", repeat: "Wiederholungen", arm: "Arme" };
+  const shardInputs = ["file", "trial", "repeat", "arm"].map((key) => {
+    const input = el("input", {
+      type: "number",
+      min: "1",
+      max: "64",
+      value: String(store.ui[`${key}_shards`] || 1),
+    });
+    input.dataset.shard = key;
+    const wrap = el("div", { className: "control", "data-shard": key }, [
+      el("label", { text: shardLabels[key] }),
+      input,
+    ]);
+    return { key, input, wrap };
+  });
+  const remoteBar = el("div", { className: "controls" }, [
+    el("div", { className: "control" }, [el("label", { text: "Ort" }), placeSelect]),
+    el("div", { className: "control", id: "scenario-name" }, [el("label", { text: "Szenario" }), scenarioName]),
+    ...shardInputs.map((item) => item.wrap),
+  ]);
   const startBtn = el("button", {
     type: "button",
     className: "primary icon-btn",
@@ -133,6 +165,7 @@ export async function mount(root) {
       el("div", { className: "header-actions" }, [startBtn, stopBtn, searchCount]),
     ])
   );
+  root.appendChild(remoteBar);
 
   const datasetPanel = el("div", { className: "panel" }, [
     el("div", { className: "panel-head" }, [
@@ -1303,7 +1336,101 @@ export async function mount(root) {
     return catalog.targets.filter((t) => state.selected.has(t.id));
   }
 
+  function shardMax(key) {
+    if (key === "trial") {
+      if (state.params.search === "tpe" || state.params.search === "de") return 1;
+      if (state.params.search === "random") return Math.max(1, Number(state.params.n_trials) || 1);
+      return 64;
+    }
+    if (key === "file") {
+      const selected = selectedTargets();
+      if (!selected.length) return 64;
+      return Math.max(1, ...selected.map((target) => Number(target.n_files) || 1));
+    }
+    if (key === "repeat") return Math.max(1, Number(state.params.n_repeats) || 1);
+    if (key === "arm") return state.params.experiment ? Math.max(1, expandArms(state.params).length) : 1;
+    return 64;
+  }
+
+  function syncPlace() {
+    const github = placeSelect.value === "github";
+    remoteBar.hidden = false;
+    scenarioName.parentElement.hidden = !github;
+    stopBtn.hidden = false;
+    startBtn.textContent = "▶";
+    startBtn.title = "Start";
+    for (const item of shardInputs) {
+      const show = github && (item.key !== "arm" || state.params.experiment);
+      item.wrap.hidden = !show;
+      const max = shardMax(item.key);
+      item.input.max = String(max);
+      item.input.disabled = !github || max <= 1 && item.key === "trial" && (state.params.search === "tpe" || state.params.search === "de");
+      let count = Math.round(Number(item.input.value) || 1);
+      if (count > max) count = max;
+      if (count < 1) count = 1;
+      item.input.value = String(count);
+    }
+  }
+
+  function shardPayload() {
+    const extra = {};
+    for (const item of shardInputs) {
+      const max = shardMax(item.key);
+      let count = Math.round(Number(item.input.value) || 1);
+      if (!state.params.experiment && item.key === "arm") count = 1;
+      if (state.params.search === "tpe" || state.params.search === "de") {
+        if (item.key === "trial") count = 1;
+      }
+      count = Math.min(max, Math.max(1, count));
+      extra[`${item.key}_shards`] = count;
+      store.ui[`${item.key}_shards`] = count;
+    }
+    store.ui.place = placeSelect.value;
+    store.ui.scenario = scenarioName.value.trim();
+    return extra;
+  }
+
+  async function submitScenario(mode) {
+    const targets = [...state.selected];
+    if (targets.length === 0) {
+      logDock.setStatus("Mindestens einen Datensatz wählen.", "warn");
+      return;
+    }
+    const name = scenarioName.value.trim();
+    if (!/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(name)) {
+      logDock.setStatus("Szenario-Name fehlt oder enthält unerlaubte Zeichen.", "warn");
+      return;
+    }
+    persist("all", { flush: true });
+    const payload = {
+      ...state.params,
+      ...shardPayload(),
+      scenario: name,
+      mode,
+      targets,
+      overwrite: false,
+      archive: false,
+      activate: false,
+      trial_out: null,
+      no_viz: true,
+      viz: false,
+    };
+    const res = await fetch("/api/scenario", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify(payload),
+    });
+    const body = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      logDock.setStatus(body.error || `Szenario fehlgeschlagen (HTTP ${res.status}).`, "warn");
+      return;
+    }
+    const lines = [body.path, body.command, body.warning].filter(Boolean);
+    logDock.setStatus(lines.join(" · "), body.warning && !body.dispatched ? "warn" : "info");
+  }
+
   function refreshPreview() {
+    syncPlace();
     syncDeps();
     updateSearchCount();
     const targets = selectedTargets();
@@ -1487,7 +1614,26 @@ export async function mount(root) {
     }
   }
 
+  placeSelect.addEventListener("change", () => {
+    store.ui.place = placeSelect.value;
+    persist(false);
+    syncPlace();
+  });
+  scenarioName.addEventListener("change", () => {
+    store.ui.scenario = scenarioName.value.trim();
+    persist(false);
+  });
   startBtn.addEventListener("click", async () => {
+    if (placeSelect.value === "github") {
+      const mode = await askGithubAction();
+      if (mode == null) return;
+      try {
+        await submitScenario(mode);
+      } catch (err) {
+        logDock.setStatus(String(err), "warn");
+      }
+      return;
+    }
     const targets = [...state.selected];
     if (targets.length === 0) {
       state.statusHold = true;

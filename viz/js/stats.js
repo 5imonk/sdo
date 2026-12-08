@@ -152,7 +152,9 @@ export function hpColumns(headers) {
   const names = Array.isArray(headers) ? headers : [];
   const start = names.indexOf("trial");
   const end = names.indexOf("n_files");
-  if (start >= 0 && end > start) return names.slice(start + 1, end);
+  if (start >= 0 && end > start) {
+    return names.slice(start + 1, end).filter((name) => name !== "file");
+  }
   return HP_KEYS.slice();
 }
 

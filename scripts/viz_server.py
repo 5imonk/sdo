@@ -693,16 +693,36 @@ def _under_experiments(folder: Path) -> bool:
     return "experiments" in rel.parts
 
 
+def _origin(rel: str) -> dict:
+    parts = rel.split("/")
+    if parts and parts[0] == "remote" and len(parts) > 1:
+        return {"source": "remote", "run_id": parts[1]}
+    return {"source": "local", "run_id": None}
+
+
+def _is_experiment_budget(budget: Path) -> bool:
+    try:
+        parts = budget.parent.relative_to(OUT_DIR).parts
+    except ValueError:
+        return False
+    if not parts:
+        return False
+    if parts[0] == "remote":
+        return True
+    if "experiments" not in parts:
+        return False
+    index = parts.index("experiments")
+    return index + 1 < len(parts) and parts[index + 1].startswith("exp-")
+
+
 def list_experiments() -> list[dict]:
-    root = OUT_DIR / "experiments"
-    if not root.is_dir():
+    if not OUT_DIR.is_dir():
         return []
     found = []
-    for budget in root.rglob("budget.csv"):
-        folder = budget.parent
-        rel = folder.relative_to(root)
-        if not rel.parts or not rel.parts[0].startswith("exp-"):
+    for budget in OUT_DIR.rglob("budget.csv"):
+        if not _is_experiment_budget(budget):
             continue
+        folder = budget.parent
         arms = []
         for child in sorted(path for path in folder.iterdir() if path.is_dir()):
             arm = {"name": child.name}
@@ -719,6 +739,7 @@ def list_experiments() -> list[dict]:
                 "id": folder.relative_to(OUT_DIR).as_posix(),
                 "budget": budget.relative_to(ROOT).as_posix(),
                 "arms": arms,
+                **_origin(folder.relative_to(OUT_DIR).as_posix()),
             }
         )
     found.sort(key=lambda item: item["id"])
@@ -741,7 +762,8 @@ def list_reports() -> list[dict]:
                 "scatters": [],
                 "trials": [],
                 "replay": None,
-                "archived": key.startswith("archive/"),
+                "archived": key.startswith("archive/") or "/archive/" in key,
+                **_origin(key),
             }
         return found[key]
 
@@ -1535,6 +1557,138 @@ def build_commands(target_ids: list[str], params: dict) -> list[list[str]]:
     return commands
 
 
+def _strip_run_flags(argv: list[str]) -> list[str]:
+    """Drop the cargo prefix and the paths the workflow sets itself."""
+    if argv[:4] == ["cargo", "run", "--release", "--"]:
+        argv = argv[4:]
+    drop = {"--data-dir", "--out-dir", "--experiment-spec"}
+    kept: list[str] = []
+    skip = False
+    for arg in argv:
+        if skip:
+            skip = False
+            continue
+        if arg in drop:
+            skip = True
+            continue
+        kept.append(arg)
+    return kept
+
+
+def _shard_count(raw: object, name: str) -> int:
+    try:
+        count = int(raw)
+    except (TypeError, ValueError) as exc:
+        raise ValueError(f"{name} muss eine ganze Zahl sein") from exc
+    if count < 1 or count > 64:
+        raise ValueError(f"{name} muss in 1…64 liegen")
+    return count
+
+
+def _git_status(paths: list[str]) -> str:
+    try:
+        out = subprocess.run(
+            ["git", "status", "--porcelain", "--", *paths],
+            cwd=ROOT,
+            check=False,
+            capture_output=True,
+            text=True,
+        )
+    except OSError:
+        return ""
+    return out.stdout.strip()
+
+
+def write_scenario(body: dict, params: dict) -> dict:
+    name = str(body.get("scenario") or "").strip()
+    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}", name):
+        raise ValueError("Szenario-Name: Buchstaben, Ziffern, Punkt, Unterstrich, Bindestrich")
+    mode = body.get("mode")
+    if mode not in ("draft", "dispatch"):
+        raise ValueError("mode muss draft oder dispatch sein")
+    targets = body.get("targets")
+    if not isinstance(targets, list) or not targets:
+        raise ValueError("mindestens ein Datensatz")
+    search = params.get("search", "off")
+    sequential = search in ("tpe", "de")
+    experiment = bool(params.get("experiment"))
+    shards = {
+        "trials": 1 if sequential or search == "off" else _shard_count(body.get("trial_shards", 1), "trial-shards"),
+        "files": _shard_count(body.get("file_shards", 1), "file-shards"),
+        "repeats": _shard_count(body.get("repeat_shards", 1), "repeat-shards"),
+        "arms": _shard_count(body.get("arm_shards", 1), "arm-shards") if experiment else 1,
+    }
+    catalog = {item["id"]: item for item in scan_targets()}
+    commands = [_strip_run_flags(cmd) for cmd in build_commands(targets, params)]
+    shards["file_counts"] = [int(catalog[item].get("n_files") or 1) for item in targets]
+    jobs = (
+        shards["trials"]
+        * shards["files"]
+        * shards["repeats"]
+        * shards["arms"]
+        * max(1, len(commands))
+    )
+    if jobs > 256:
+        raise ValueError(f"Shard-Produkt ist {jobs}; GitHub erlaubt höchstens 256 Jobs")
+    kind = "experiment" if params.get("experiment") else ("search" if search != "off" else "run")
+    spec = None
+    if params.get("experiment"):
+        arms = params.get("arms") or []
+        custom = len(arms) > 1 or any(len(arm) > 2 for arm in arms)
+        if custom:
+            spec = {"arms": arms}
+            commands = [cmd + ["--experiment-spec", "ci-spec.json"] for cmd in commands]
+    doc = {
+        "name": name,
+        "kind": kind,
+        "args": commands[0],
+        "commands": commands,
+        "spec": spec,
+        "shards": shards,
+    }
+    folder = ROOT / "ci" / "scenarios"
+    folder.mkdir(parents=True, exist_ok=True)
+    path = folder / f"{name}.json"
+    path.write_text(json.dumps(doc, indent=2) + "\n", encoding="utf-8")
+    rel = path.relative_to(ROOT).as_posix()
+    branch = subprocess.run(
+        ["git", "rev-parse", "--abbrev-ref", "HEAD"],
+        cwd=ROOT,
+        check=False,
+        capture_output=True,
+        text=True,
+    ).stdout.strip() or "HEAD"
+    command = f"gh workflow run eval.yml --ref {branch} -f scenario={name}.json"
+    warning = ""
+    dirty = _git_status([rel])
+    if dirty:
+        warning = "Das Szenario ist lokal noch nicht committet und gepusht. Der Remote-Lauf sieht es erst danach."
+    dispatched = False
+    dispatch_error = ""
+    if mode == "dispatch":
+        if dirty:
+            raise ValueError(warning)
+        proc = subprocess.run(
+            ["gh", "workflow", "run", "eval.yml", "--ref", branch, "-f", f"scenario={name}.json"],
+            cwd=ROOT,
+            check=False,
+            capture_output=True,
+            text=True,
+        )
+        if proc.returncode != 0:
+            dispatch_error = (proc.stderr or proc.stdout or "gh workflow run fehlgeschlagen").strip()
+            raise ValueError(dispatch_error)
+        dispatched = True
+    return {
+        "path": rel,
+        "scenario": doc,
+        "command": command,
+        "warning": warning,
+        "dispatched": dispatched,
+        "mode": mode,
+    }
+
+
 def build_append_command(report_id: str, extra: int) -> list[str]:
     if extra < 1 or extra > 10_000:
         raise ValueError("n_trials außerhalb 1…10000")
@@ -1912,6 +2066,28 @@ class Handler(SimpleHTTPRequestHandler):
                 self.end_json(409, {"error": str(exc)})
                 return
             self.end_json(202, snap)
+            return
+        if path == "/api/scenario":
+            length = int(self.headers.get("Content-Length", "0") or "0")
+            if length > 1_000_000:
+                self.end_json(400, {"error": "Anfrage zu groß"})
+                return
+            try:
+                body = json.loads(self.rfile.read(length).decode("utf-8"))
+            except json.JSONDecodeError:
+                self.end_json(400, {"error": "JSON ungültig"})
+                return
+            if not isinstance(body, dict):
+                self.end_json(400, {"error": "JSON-Objekt erwartet"})
+                return
+            try:
+                body = apply_replay_trial(body)
+                params = validate_params(body)
+                result = write_scenario(body, params)
+            except ValueError as exc:
+                self.end_json(400, {"error": str(exc)})
+                return
+            self.end_json(200, result)
             return
         if path != "/api/run":
             self.end_json(404, {"error": "unbekannt"})

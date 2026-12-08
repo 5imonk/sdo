@@ -270,6 +270,39 @@ struct Args {
     #[arg(long, default_value_t = 0)]
     search_seed: u64,
 
+    /// 1-based trial shard. Keeps trials where `(trial-1) % trial-shards == trial-shard-1`.
+    /// TPE and DE require `--trial-shards 1` because the next draw depends on the previous score.
+    #[arg(long, default_value_t = 1)]
+    trial_shard: usize,
+
+    /// Number of trial shards. The full sequence is still drawn from `--search-seed`.
+    #[arg(long, default_value_t = 1)]
+    trial_shards: usize,
+
+    /// 1-based file shard over the sorted `--glob` / `--file` list.
+    #[arg(long, default_value_t = 1)]
+    file_shard: usize,
+
+    /// Number of file shards.
+    #[arg(long, default_value_t = 1)]
+    file_shards: usize,
+
+    /// 1-based shard of model repeats (`--seed`, `--seed+1`, …).
+    #[arg(long, default_value_t = 1)]
+    repeat_shard: usize,
+
+    /// Number of repeat shards.
+    #[arg(long, default_value_t = 1)]
+    repeat_shards: usize,
+
+    /// 1-based experiment-arm shard.
+    #[arg(long, default_value_t = 1)]
+    arm_shard: usize,
+
+    /// Number of experiment-arm shards.
+    #[arg(long, default_value_t = 1)]
+    arm_shards: usize,
+
     /// Random-search sequence: `uniform` (ChaCha8) or `sobol`.
     #[arg(long, default_value = "uniform")]
     sample: SampleKind,
@@ -1257,6 +1290,37 @@ fn kpi_seeds(base: u64, n: usize) -> Vec<u64> {
     (0..n).map(|i| base.wrapping_add(i as u64)).collect()
 }
 
+/// `shard` is 1-based. Index 0 is kept by shard 1 when `shards` is 1.
+fn shard_keep(index0: usize, shard: usize, shards: usize) -> bool {
+    shards <= 1 || index0 % shards == shard.saturating_sub(1)
+}
+
+fn sharded_seeds(base: u64, n: usize, shard: usize, shards: usize) -> Vec<u64> {
+    kpi_seeds(base, n)
+        .into_iter()
+        .enumerate()
+        .filter(|(index, _)| shard_keep(*index, shard, shards))
+        .map(|(_, seed)| seed)
+        .collect()
+}
+
+fn check_shards(args: &Args) -> Result<()> {
+    for (name, shard, shards) in [
+        ("trial", args.trial_shard, args.trial_shards),
+        ("file", args.file_shard, args.file_shards),
+        ("repeat", args.repeat_shard, args.repeat_shards),
+        ("arm", args.arm_shard, args.arm_shards),
+    ] {
+        if shards == 0 || shard == 0 || shard > shards {
+            bail!("--{name}-shard must lie in 1..=--{name}-shards ({shard} of {shards})");
+        }
+    }
+    if args.trial_shards > 1 && matches!(args.search, Some(SearchMode::Tpe | SearchMode::De)) {
+        bail!("--trial-shards must be 1 for --search tpe and de; each file keeps its own proposal loop");
+    }
+    Ok(())
+}
+
 fn draw_viz_seed(explicit: Option<u64>) -> u64 {
     if let Some(seed) = explicit {
         return seed;
@@ -1402,7 +1466,7 @@ fn eval_trial_across_files(
     holdout: Option<Holdout>,
 ) -> Option<SearchTrialRow> {
     let mut per_seed: Vec<Vec<PointEval>> = Vec::new();
-    for seed in kpi_seeds(args.seed, args.n_repeats) {
+    for seed in sharded_seeds(args.seed, args.n_repeats, args.repeat_shard, args.repeat_shards) {
         let mut evals = Vec::new();
         for path in files {
             eprintln!(
@@ -1635,7 +1699,7 @@ fn write_search_argv(report_root: &Path) -> Result<()> {
 }
 
 enum ExperimentBest {
-    Sdo(HParams),
+    Sdo(Vec<(String, HParams)>),
     Baseline(baselines::search::BaselineParams),
 }
 
@@ -1722,6 +1786,7 @@ fn run_baseline_search_into(
         }
     }
     let policy = stop_policy(args)?;
+    let only_file: std::cell::Cell<Option<usize>> = std::cell::Cell::new(None);
     let mut details = Vec::new();
     let mut scored: Vec<(baselines::search::BaselineParams, SearchTrialRow)> = Vec::new();
     let n_hp;
@@ -1732,9 +1797,13 @@ fn run_baseline_search_into(
                     details: &mut Vec<SearchDetailRow>|
      -> Option<SearchTrialRow> {
         let mut per_seed: Vec<Vec<PointEval>> = Vec::new();
-        for seed in kpi_seeds(args.seed, args.n_repeats) {
+        for seed in sharded_seeds(args.seed, args.n_repeats, args.repeat_shard, args.repeat_shards) {
             let mut evals = Vec::new();
-            for path in files {
+            let scoped: Vec<&PathBuf> = match only_file.get() {
+                Some(index) => vec![&files[index]],
+                None => files.iter().collect(),
+            };
+            for path in scoped {
                 eprintln!(
                     "trial {trial_no}/{n_trials} seed {seed} {} {}",
                     params.brief(),
@@ -1848,6 +1917,9 @@ fn run_baseline_search_into(
     if let Some(fixed) = replay {
         n_hp = fixed.len();
         for (i, params) in fixed.iter().enumerate() {
+            if !shard_keep(i, args.trial_shard, args.trial_shards) {
+                continue;
+            }
             if let Some(row) = evaluate(i + 1, n_hp, params, &mut details) {
                 scored.push((params.clone(), row));
             }
@@ -1858,6 +1930,9 @@ fn run_baseline_search_into(
                 let trials = baselines::search::expand_grid(&space)?;
                 n_hp = trials.len();
                 for (i, params) in trials.iter().enumerate() {
+                    if !shard_keep(i, args.trial_shard, args.trial_shards) {
+                        continue;
+                    }
                     if let Some(row) = evaluate(i + 1, n_hp, params, &mut details) {
                         scored.push((params.clone(), row));
                     }
@@ -1881,6 +1956,9 @@ fn run_baseline_search_into(
                 let offset = resume.trial_offset;
                 n_hp = offset + trials.len();
                 for (i, params) in trials.iter().enumerate() {
+                    if !shard_keep(i, args.trial_shard, args.trial_shards) {
+                        continue;
+                    }
                     if let Some(row) = evaluate(offset + i + 1, n_hp, params, &mut details) {
                         scored.push((params.clone(), row));
                     }
@@ -1889,7 +1967,11 @@ fn run_baseline_search_into(
             SearchMode::Tpe => {
                 let n = args.n_trials.unwrap();
                 n_hp = n;
-                let run = baselines::search::run_tpe(
+                let mut done = 0usize;
+                let mut stop_reason = stop::StopReason::Budget;
+                for index in 0..files.len() {
+                    only_file.set(Some(index));
+                    let run = baselines::search::run_tpe(
                     &space,
                     n,
                     args.search_seed,
@@ -1919,12 +2001,20 @@ fn run_baseline_search_into(
                         }
                     },
                 )?;
-                optimizer_done = Some((run.completed.len(), run.stop));
+                    done += run.completed.len();
+                    stop_reason = run.stop;
+                }
+                only_file.set(None);
+                optimizer_done = Some((done, stop_reason));
             }
             SearchMode::De => {
                 let n = args.n_trials.unwrap();
                 n_hp = n;
-                let run = baselines::search::run_de(
+                let mut done = 0usize;
+                let mut stop_reason = stop::StopReason::Budget;
+                for index in 0..files.len() {
+                    only_file.set(Some(index));
+                    let run = baselines::search::run_de(
                     &space,
                     n,
                     args.search_seed,
@@ -1949,7 +2039,11 @@ fn run_baseline_search_into(
                         }
                     },
                 )?;
-                optimizer_done = Some((run.completed.len(), run.stop));
+                    done += run.completed.len();
+                    stop_reason = run.stop;
+                }
+                only_file.set(None);
+                optimizer_done = Some((done, stop_reason));
             }
         }
     }
@@ -2191,6 +2285,9 @@ fn run_search_into(
         n_hp = fixed.len();
         trial_rows.reserve(n_hp);
         for (i, hp) in fixed.iter().enumerate() {
+            if !shard_keep(i, args.trial_shard, args.trial_shards) {
+                continue;
+            }
             let trial_no = i + 1;
             if let Some(row) =
                 eval_trial_across_files(args, files, trial_no, n_hp, hp, &mut details, holdout)
@@ -2227,6 +2324,9 @@ fn run_search_into(
             n_hp = offset + trials_hp.len();
             trial_rows.reserve(trials_hp.len());
             for (i, hp) in trials_hp.iter().enumerate() {
+                if !shard_keep(i, args.trial_shard, args.trial_shards) {
+                    continue;
+                }
                 let trial_no = offset + i + 1;
                 if let Some(row) =
                     eval_trial_across_files(args, files, trial_no, n_hp, hp, &mut details, holdout)
@@ -2238,28 +2338,32 @@ fn run_search_into(
         SearchMode::Tpe => {
             let n = args.n_trials.unwrap();
             n_hp = n;
-            trial_rows.reserve(n);
-            let run = tpe_search::run_tpe_search_with(
-                &space,
-                n,
-                args.search_seed,
-                tpe_search::TpeOptions {
-                    startup: args.tpe_startup,
-                    gamma: args.tpe_gamma,
-                    init_sobol: args.tpe_init == TpeInit::Sobol,
-                    random_frac: args.tpe_random,
-                },
-                policy,
-                |trial_no, n_trials, hp| {
-                match eval_trial_across_files(
-                    args,
-                    files,
-                    trial_no,
-                    n_trials,
-                    hp,
-                    &mut details,
-                    holdout,
-                ) {
+            trial_rows.reserve(n.saturating_mul(files.len()));
+            let mut done = 0usize;
+            let mut stop_reason = stop::StopReason::Budget;
+            for file in files {
+                let one = std::slice::from_ref(file);
+                let run = tpe_search::run_tpe_search_with(
+                    &space,
+                    n,
+                    args.search_seed,
+                    tpe_search::TpeOptions {
+                        startup: args.tpe_startup,
+                        gamma: args.tpe_gamma,
+                        init_sobol: args.tpe_init == TpeInit::Sobol,
+                        random_frac: args.tpe_random,
+                    },
+                    policy,
+                    |trial_no, n_trials, hp| {
+                    match eval_trial_across_files(
+                        args,
+                        one,
+                        trial_no,
+                        n_trials,
+                        hp,
+                        &mut details,
+                        holdout,
+                    ) {
                     Some(row) => {
                         let score = pick_metric(
                             args.metric,
@@ -2276,22 +2380,29 @@ fn run_search_into(
                     None => Ok(None),
                 }
             })?;
-            optimizer_done = Some((run.completed.len(), run.stop));
+                done += run.completed.len();
+                stop_reason = run.stop;
+            }
+            optimizer_done = Some((done, stop_reason));
         }
         SearchMode::De => {
             let n = args.n_trials.unwrap();
             n_hp = n;
-            trial_rows.reserve(n);
-            let run = tpe_search::run_de_search(
-                &space,
-                n,
-                args.search_seed,
-                Some(args.de_population),
-                policy,
-                |trial_no, n_trials, hp| {
+            trial_rows.reserve(n.saturating_mul(files.len()));
+            let mut done = 0usize;
+            let mut stop_reason = stop::StopReason::Budget;
+            for file in files {
+                let one = std::slice::from_ref(file);
+                let run = tpe_search::run_de_search(
+                    &space,
+                    n,
+                    args.search_seed,
+                    Some(args.de_population),
+                    policy,
+                    |trial_no, n_trials, hp| {
                     match eval_trial_across_files(
                         args,
-                        files,
+                        one,
                         trial_no,
                         n_trials,
                         hp,
@@ -2315,7 +2426,10 @@ fn run_search_into(
                     }
                 },
             )?;
-            optimizer_done = Some((run.completed.len(), run.stop));
+                done += run.completed.len();
+                stop_reason = run.stop;
+            }
+            optimizer_done = Some((done, stop_reason));
         }
     }
     }
@@ -2718,7 +2832,10 @@ fn run_experiment(args: &Args, files: &[PathBuf], report_root: &Path) -> Result<
     let mut baseline_sequences: Vec<(String, Vec<baselines::search::BaselineParams>)> = Vec::new();
     let mut n_trials_budget = 0usize;
     let mut sampled: Option<(usize, stop::StopReason)> = None;
-    for arm in &arms {
+    for (arm_index, arm) in arms.iter().enumerate() {
+        if !shard_keep(arm_index, args.arm_shard, args.arm_shards) {
+            continue;
+        }
         let arm_args = apply_arm(args, arm)?;
         let dir = exp_dir.join(experiment::arm_slug(&arm.name));
         fs::create_dir_all(&dir)?;
@@ -2735,11 +2852,13 @@ fn run_experiment(args: &Args, files: &[PathBuf], report_root: &Path) -> Result<
                 Some(holdout),
                 sdo_sequence.as_deref(),
             )?;
-            if sdo_sequence.is_none() {
+            if sdo_sequence.is_none()
+                && !matches!(arm_args.search, Some(SearchMode::Tpe | SearchMode::De))
+            {
                 sdo_sequence = Some(drawn.sequence);
                 sampled = Some((drawn.trials_done, drawn.stop));
             }
-            ExperimentBest::Sdo(best_hparams(&dir)?)
+            ExperimentBest::Sdo(sdo_winners(&dir)?)
         } else {
             let replay = baseline_sequences
                 .iter()
@@ -2782,10 +2901,22 @@ fn run_experiment(args: &Args, files: &[PathBuf], report_root: &Path) -> Result<
             }
         );
         let mut seed_rows = Vec::new();
-        for seed in kpi_seeds(tested.seed, tested.n_repeats) {
+        for seed in sharded_seeds(
+            tested.seed,
+            tested.n_repeats,
+            tested.repeat_shard,
+            tested.repeat_shards,
+        ) {
             for path in files {
                 let ev = match &best_model {
-                    ExperimentBest::Sdo(hp) => {
+                    ExperimentBest::Sdo(winners) => {
+                        let rel = rel_display(&tested.data_dir, path);
+                        let hp = winners
+                            .iter()
+                            .find(|(file, _)| file == &rel)
+                            .or_else(|| winners.first())
+                            .map(|(_, hp)| hp)
+                            .context("no per-file winner")?;
                         eval_file(&tested, TrialChoice::Sdo(hp), path, seed, Some(phase))?
                     }
                     ExperimentBest::Baseline(params) => {
@@ -2836,6 +2967,63 @@ fn run_experiment(args: &Args, files: &[PathBuf], report_root: &Path) -> Result<
     Ok(())
 }
 
+fn sdo_winners(dir: &Path) -> Result<Vec<(String, HParams)>> {
+    let text = fs::read_to_string(dir.join("winners.csv")).unwrap_or_default();
+    let mut lines = text.lines();
+    let header_line = lines.next().unwrap_or("");
+    if header_line.is_empty() {
+        return Ok(vec![("".to_string(), best_hparams(dir)?)]);
+    }
+    let header: Vec<&str> = header_line.split(',').collect();
+    let file_at = header.iter().position(|h| *h == "file");
+    let mut out = Vec::new();
+    for line in lines {
+        if line.is_empty() {
+            continue;
+        }
+        let cells: Vec<&str> = line.split(',').collect();
+        let file = file_at
+            .and_then(|i| cells.get(i))
+            .unwrap_or(&"")
+            .to_string();
+        let cell = |name: &str| -> Result<f64> {
+            let idx = header
+                .iter()
+                .position(|h| *h == name)
+                .with_context(|| format!("column {name}"))?;
+            cells
+                .get(idx)
+                .context("cell")?
+                .parse()
+                .with_context(|| format!("parse {name}"))
+        };
+        let cell_usize = |name: &str| -> Result<usize> { Ok(cell(name)?.round() as usize) };
+        if header.iter().any(|h| *h == "k") {
+            out.push((
+                file,
+                HParams {
+                    k: cell_usize("k")?,
+                    x: cell_usize("x")?,
+                    t: cell("t")?,
+                    chi: cell("chi")?,
+                    zeta: cell("zeta")?,
+                    rho: cell("rho")?,
+                    target_sampling_rate: cell("target_sampling_rate")?,
+                    neutral_ratio: cell("neutral_ratio")?,
+                    max_weight: cell("max_weight")?,
+                    outlier_ref_ratio: cell("outlier_ref_ratio")?,
+                    chi_buffer: cell("chi_buffer")?,
+                    e: cell_usize("e")?,
+                },
+            ));
+        }
+    }
+    if out.is_empty() {
+        out.push(("".to_string(), best_hparams(dir)?));
+    }
+    Ok(out)
+}
+
 fn best_hparams(dir: &Path) -> Result<HParams> {
     let text = fs::read_to_string(dir.join("search.csv")).context("search.csv")?;
     let mut lines = text.lines();
@@ -2882,7 +3070,7 @@ fn run_baseline_einzel(
     let algorithm = baselines::search::Algorithm::parse(&args.algorithm)?;
     let space = baselines::search::build_space(algorithm, &cli_baseline(args))?;
     let params = baselines::search::fixed_point(&space)?;
-    let seeds = kpi_seeds(args.seed, args.n_repeats);
+    let seeds = sharded_seeds(args.seed, args.n_repeats, args.repeat_shard, args.repeat_shards);
     let mut per_seed: Vec<Vec<PointEval>> = Vec::with_capacity(seeds.len());
     let mut first_preds: Vec<BaselineFile> = Vec::new();
     for (rep, seed) in seeds.iter().copied().enumerate() {
@@ -3021,9 +3209,20 @@ fn main() -> Result<()> {
     if args.archive && args.overwrite {
         bail!("--archive and --overwrite cannot be combined");
     }
-    let files = collect_files(&args)?;
+    check_shards(&args)?;
+    let all_files = collect_files(&args)?;
+    let files: Vec<PathBuf> = all_files
+        .into_iter()
+        .enumerate()
+        .filter(|(index, _)| shard_keep(*index, args.file_shard, args.file_shards))
+        .map(|(_, path)| path)
+        .collect();
     if files.is_empty() {
-        bail!("no input files");
+        bail!(
+            "file shard {}/{} matched no input files",
+            args.file_shard,
+            args.file_shards
+        );
     }
     for path in &files {
         if !path.exists() {
@@ -3145,7 +3344,7 @@ fn main() -> Result<()> {
         );
         return Ok(());
     }
-    let seeds = kpi_seeds(args.seed, args.n_repeats);
+    let seeds = sharded_seeds(args.seed, args.n_repeats, args.repeat_shard, args.repeat_shards);
     let mut per_seed: Vec<Vec<PointEval>> = Vec::with_capacity(seeds.len());
     let mut first_preds: Vec<FileEval> = Vec::new();
     for (rep, seed) in seeds.iter().copied().enumerate() {

@@ -193,12 +193,36 @@ pub fn take_validation(dir: &Path) -> Result<(usize, usize, Vec<SeedRow>)> {
             .position(|h| *h == name)
             .with_context(|| format!("column {name}"))
     };
-    let trial: usize = first
-        .get(col("trial")?)
-        .context("trial cell")?
-        .parse()
-        .context("trial number")?;
     let n_trials = 1 + lines.filter(|line| !line.is_empty()).count();
+    let mut winning: Vec<(String, usize)> = Vec::new();
+    if let Ok(text) = fs::read_to_string(dir.join("winners.csv")) {
+        let mut win_lines = text.lines();
+        let win_header: Vec<&str> = win_lines.next().unwrap_or("").split(',').collect();
+        let file_at = win_header.iter().position(|h| *h == "file");
+        let trial_at = win_header.iter().position(|h| *h == "trial");
+        if let (Some(file_at), Some(trial_at)) = (file_at, trial_at) {
+            for line in win_lines {
+                if line.is_empty() {
+                    continue;
+                }
+                let cells: Vec<&str> = line.split(',').collect();
+                if let (Some(file), Some(trial)) = (
+                    cells.get(file_at),
+                    cells.get(trial_at).and_then(|v| v.parse().ok()),
+                ) {
+                    winning.push(((*file).to_string(), trial));
+                }
+            }
+        }
+    }
+    if winning.is_empty() {
+        let trial: usize = first
+            .get(col("trial")?)
+            .context("trial cell")?
+            .parse()
+            .context("trial number")?;
+        winning.push((String::new(), trial));
+    }
 
     let detail = fs::read_to_string(dir.join("search_detail.csv")).context("search_detail.csv")?;
     let mut dlines = detail.lines();
@@ -228,11 +252,15 @@ pub fn take_validation(dir: &Path) -> Result<(usize, usize, Vec<SeedRow>)> {
         }
         let cells: Vec<&str> = line.split(',').collect();
         let row_trial: usize = cells.get(trial_i).context("detail trial")?.parse()?;
-        if row_trial != trial {
+        let row_file = cells.get(file_i).context("detail file")?.to_string();
+        let keep = winning.iter().any(|(file, trial)| {
+            *trial == row_trial && (file.is_empty() || file == &row_file)
+        });
+        if !keep {
             continue;
         }
         seeds.push(SeedRow {
-            file: cells.get(file_i).context("detail file")?.to_string(),
+            file: row_file,
             seed: cells.get(seed_i).context("detail seed")?.parse()?,
             ari: cell(&cells, ari_i),
             nmi: cell(&cells, nmi_i),
@@ -256,6 +284,7 @@ pub fn take_validation(dir: &Path) -> Result<(usize, usize, Vec<SeedRow>)> {
             fs::remove_file(path)?;
         }
     }
+    let trial = winning.first().map(|(_, trial)| *trial).unwrap_or(0);
     Ok((trial, n_trials, seeds))
 }
 

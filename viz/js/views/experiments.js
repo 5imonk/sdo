@@ -51,7 +51,7 @@ export async function mount(root) {
     root.appendChild(
       el("div", {
         className: "msg warn",
-        text: "Keine Experimente unter out/experiments/. Im Formular den Modus Experiment starten.",
+        text: "Keine Experimente unter out/experiments/ oder out/remote/. Im Formular den Modus Experiment starten.",
       })
     );
     return;
@@ -59,7 +59,8 @@ export async function mount(root) {
 
   const experiment = el("select");
   for (const item of items) {
-    experiment.appendChild(el("option", { value: item.id, text: item.id }));
+    const origin = item.source === "remote" ? `CI ${item.run_id}` : "lokal";
+    experiment.appendChild(el("option", { value: item.id, text: `${origin} · ${item.id}` }));
   }
   const phase = el("select");
   phase.append(el("option", { value: "test", text: "Test" }), el("option", { value: "validation", text: "Validation" }));

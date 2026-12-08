@@ -1,0 +1,104 @@
+name: eval
+
+on:
+  workflow_dispatch:
+    inputs:
+      scenario:
+        description: File name under ci/scenarios
+        required: true
+        type: string
+      sdo_ref:
+        description: Ref of the sdo library checkout
+        required: false
+        default: main
+        type: string
+      mtree_ref:
+        description: Ref of the mtree checkout
+        required: false
+        default: main
+        type: string
+      data_ref:
+        description: Ref of 5imonk/sdo-data
+        required: false
+        default: main
+        type: string
+
+jobs:
+  prepare:
+    runs-on: ubuntu-latest
+    outputs:
+      matrix: ${{ steps.gen.outputs.matrix }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: gen
+        run: python3 scripts/ci_matrix.py "ci/scenarios/${{ inputs.scenario }}"
+
+  shard:
+    needs: prepare
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJson(needs.prepare.outputs.matrix) }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: sdo-eval
+      - uses: actions/checkout@v4
+        with:
+          repository: 5imonk/sdo
+          ref: ${{ inputs.sdo_ref }}
+          path: sdo
+          token: ${{ secrets.DATA_TOKEN || github.token }}
+      - uses: actions/checkout@v4
+        with:
+          repository: 5imonk/mtree
+          ref: ${{ inputs.mtree_ref }}
+          path: mtree
+          token: ${{ secrets.DATA_TOKEN || github.token }}
+      - uses: actions/checkout@v4
+        with:
+          repository: 5imonk/sdo-data
+          ref: ${{ inputs.data_ref }}
+          path: data
+          token: ${{ secrets.DATA_TOKEN || github.token }}
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Evaluate shard
+        working-directory: sdo-eval
+        env:
+          CELL: ${{ toJson(matrix) }}
+        run: |
+          set -euo pipefail
+          python3 scripts/ci_argv.py "ci/scenarios/${{ inputs.scenario }}" "$CELL" > /tmp/eval-args.json
+          mapfile -t ARGS < <(python3 -c 'import json; print("\n".join(json.load(open("/tmp/eval-args.json"))))')
+          cargo run --release -- --data-dir "$GITHUB_WORKSPACE/data" --out-dir "$GITHUB_WORKSPACE/ci-out" "${ARGS[@]}"
+          python3 - <<'PY'
+          import json, os
+          from pathlib import Path
+          cell = json.loads(os.environ["CELL"])
+          cell["sdo_ref"] = "${{ inputs.sdo_ref }}"
+          cell["mtree_ref"] = "${{ inputs.mtree_ref }}"
+          cell["data_ref"] = "${{ inputs.data_ref }}"
+          Path(os.environ["GITHUB_WORKSPACE"], "ci-out", "shard.json").write_text(json.dumps(cell, indent=2) + "\n")
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: shard-${{ matrix.id }}
+          path: ci-out
+          if-no-files-found: error
+
+  merge:
+    needs: shard
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: shard-*
+          path: shards
+          merge-multiple: false
+      - run: python3 scripts/merge_ci_shards.py shards merged
+      - uses: actions/upload-artifact@v4
+        with:
+          name: eval-merged
+          path: merged
+          if-no-files-found: error
