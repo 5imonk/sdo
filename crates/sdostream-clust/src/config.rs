@@ -194,6 +194,36 @@ impl SdoStreamClustConfig {
         self
     }
 
+    pub fn with_sample_neutral_ratio(mut self, neutral_ratio: f64) -> Self {
+        self.stream = self.stream.with_sample_neutral_ratio(neutral_ratio);
+        self
+    }
+
+    pub fn with_sample_max_weight(mut self, max_weight: f64) -> Self {
+        self.stream = self.stream.with_sample_max_weight(max_weight);
+        self
+    }
+
+    pub fn with_sample_ratio_agg(mut self, agg: ComplementarityRatioAgg) -> Self {
+        self.stream = self.stream.with_sample_ratio_agg(agg);
+        self
+    }
+
+    pub fn with_observe_neutral_ratio(mut self, neutral_ratio: f64) -> Self {
+        self.stream = self.stream.with_observe_neutral_ratio(neutral_ratio);
+        self
+    }
+
+    pub fn with_observe_max_weight(mut self, max_weight: f64) -> Self {
+        self.stream = self.stream.with_observe_max_weight(max_weight);
+        self
+    }
+
+    pub fn with_observe_ratio_agg(mut self, agg: ComplementarityRatioAgg) -> Self {
+        self.stream = self.stream.with_observe_ratio_agg(agg);
+        self
+    }
+
     pub fn importance_weighted_sampling(&self) -> bool {
         self.stream.importance_weighted_sampling
     }

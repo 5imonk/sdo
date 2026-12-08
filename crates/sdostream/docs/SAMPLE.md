@@ -221,9 +221,8 @@ Config: `StreamBatchMode::{ Incremental | Parallel { chunk_size } }` (Default: I
 | `importance_weighted_sampling` | `true` | `w(p)` |
 | `sample_repair` | `Full` | `Full` / `Candidate` / `Frozen` |
 | `importance_weighted_observe` | `false` | `w(o)` → Hits |
-| `neutral_ratio` | `1.0` | `r` mit `w = 1` |
-| `max_weight` | `2.0` | Asymptote der tanh-Kurve (`> 1`) |
-| `complementarity_ratio_agg` | GeometricMean | Aggregation der Ratios |
+| `sample_curve` | ungesetzt | `neutral_ratio`, `max_weight`, `ratio_agg` für `w(p)`. Kein gesetztes Feld → Kopie der aufgelösten Observe-Kurve; beide ungesetzt → `1.0`, `2.0`, GeometricMean. Ein gesetztes Feld lässt die anderen zwei auf diesem Default (keine feldweise Erbschaft) |
+| `with_neutral_ratio` / `with_max_weight` / `with_complementarity_ratio_agg` | — | setzen das Feld auf Sample- und Observe-Kurve |
 | `batch_mode` | `Incremental` | `Incremental` oder `Parallel { chunk_size }` |
 
 ---

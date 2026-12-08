@@ -88,9 +88,7 @@ let scores_only = stream.score(&data, n_rows)?;
 | `importance_weighted_sampling` | `true` | Complementarity IPW for sample keys (`w(p)`) |
 | `sample_repair` | `Full` | Mid-batch `w(p)` repair: `Full`, `Candidate`, or `Frozen` |
 | `importance_weighted_observe` | `false` | Observe hits use `w(o)` instead of `+1` |
-| `neutral_ratio` | `1.0` | Density ratio `r` where the IPW weight is 1 |
-| `max_weight` | `2.0` | Asymptote of the IPW curve (`> 1`) |
-| `complementarity_ratio_agg` | geometric mean | Aggregate for `r = agg(d / cutoff_x)` |
+| `sample_curve` / `observe_curve` | unset | Optional `neutral_ratio`, `max_weight`, `ratio_agg`. A curve with no field set copies the other; if both are unset both use `1.0`, `2.0`, geometric mean. `with_neutral_ratio`, `with_max_weight`, and `with_complementarity_ratio_agg` set the field on both curves |
 | `outlier_score_mode` | `Both` | `Both`, `Absolute`, or `Relative` |
 | `absolute_outlier_agg` | median | Aggregate of active-neighbor distances |
 | `relative_outlier_agg` | geometric mean | Aggregate of `d / cutoff` for the relative score |

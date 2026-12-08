@@ -309,9 +309,7 @@ impl SdoStreamClust {
 
         let mut frames = vec![Vec::new(); n_rows];
         let y_for = |i: usize| i as f64;
-        let neutral_ratio = self.config.stream.neutral_ratio;
-        let max_weight = self.config.stream.max_weight;
-        let agg = self.config.stream.complementarity_ratio_agg;
+        let (neutral_ratio, max_weight, agg) = self.config.stream.resolved_observe_curve();
         let snap = |model: &SdoStreamClustModel, i: usize, now: f64| {
             model.observer_scatter_snapshot(
                 x_idx,

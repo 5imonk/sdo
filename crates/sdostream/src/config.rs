@@ -1,6 +1,37 @@
 use sdo::SdoConfig;
 
-use crate::complementarity::ComplementarityRatioAgg;
+use crate::complementarity::{ComplementarityParams, ComplementarityRatioAgg};
+
+/// Shared defaults when neither IPW curve is set explicitly.
+pub const DEFAULT_NEUTRAL_RATIO: f64 = 1.0;
+/// Shared defaults when neither IPW curve is set explicitly.
+pub const DEFAULT_MAX_WEIGHT: f64 = 2.0;
+
+/// Optional complementarity curve (`neutral_ratio`, `max_weight`, ratio aggregation).
+///
+/// `None` means that field was not set. A curve is explicit once any field is `Some`.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct ComplementarityCurve {
+    pub neutral_ratio: Option<f64>,
+    pub max_weight: Option<f64>,
+    pub ratio_agg: Option<ComplementarityRatioAgg>,
+}
+
+impl ComplementarityCurve {
+    /// At least one of the three fields was set.
+    pub fn is_explicit(self) -> bool {
+        self.neutral_ratio.is_some() || self.max_weight.is_some() || self.ratio_agg.is_some()
+    }
+
+    fn filled(self) -> (f64, f64, ComplementarityRatioAgg) {
+        (
+            self.neutral_ratio.unwrap_or(DEFAULT_NEUTRAL_RATIO),
+            self.max_weight.unwrap_or(DEFAULT_MAX_WEIGHT),
+            self.ratio_agg
+                .unwrap_or(ComplementarityRatioAgg::GeometricMean),
+        )
+    }
+}
 
 /// Which outlier scores [`crate::search::score`] writes into the outcome.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -73,12 +104,12 @@ pub struct SdoStreamConfig {
     pub sample_repair: SampleRepair,
     /// Complementarity-weighted observe hits (`w(o)`). Off → `+1`.
     pub importance_weighted_observe: bool,
-    /// Density ratio `r` at which complementarity weight is neutral (`w = 1`).
-    pub neutral_ratio: f64,
-    /// Asymptotic maximum complementarity weight.
-    pub max_weight: f64,
-    /// How neighbor ratios `d / cutoff_x` are aggregated into `r` (default: geometric mean).
-    pub complementarity_ratio_agg: ComplementarityRatioAgg,
+    /// Sampling curve `w(p)`. Unset fields use the shared default, or the whole
+    /// observe curve when none of these three fields is set.
+    pub sample_curve: ComplementarityCurve,
+    /// Observe curve `w(o)`. Unset fields use the shared default, or the whole
+    /// sampling curve when none of these three fields is set.
+    pub observe_curve: ComplementarityCurve,
     /// Which scores are returned. Both are computed when the mode asks for them.
     pub outlier_score_mode: OutlierScoreMode,
     /// Aggregator for the absolute outlier score (default: median = `m`-th distance).
@@ -106,9 +137,8 @@ impl SdoStreamConfig {
             importance_weighted_sampling: true,
             sample_repair: SampleRepair::Full,
             importance_weighted_observe: false,
-            neutral_ratio: 1.0,
-            max_weight: 2.0,
-            complementarity_ratio_agg: ComplementarityRatioAgg::GeometricMean,
+            sample_curve: ComplementarityCurve::default(),
+            observe_curve: ComplementarityCurve::default(),
             outlier_score_mode: OutlierScoreMode::Both,
             absolute_outlier_agg: ComplementarityRatioAgg::Median,
             relative_outlier_agg: ComplementarityRatioAgg::GeometricMean,
@@ -183,19 +213,100 @@ impl SdoStreamConfig {
         self
     }
 
+    /// Set `neutral_ratio` on both the sampling and the observe curve.
     pub fn with_neutral_ratio(mut self, neutral_ratio: f64) -> Self {
-        self.neutral_ratio = neutral_ratio;
+        self.sample_curve.neutral_ratio = Some(neutral_ratio);
+        self.observe_curve.neutral_ratio = Some(neutral_ratio);
         self
     }
 
+    /// Set `max_weight` on both the sampling and the observe curve.
     pub fn with_max_weight(mut self, max_weight: f64) -> Self {
-        self.max_weight = max_weight;
+        self.sample_curve.max_weight = Some(max_weight);
+        self.observe_curve.max_weight = Some(max_weight);
         self
     }
 
+    /// Set ratio aggregation on both the sampling and the observe curve.
     pub fn with_complementarity_ratio_agg(mut self, agg: ComplementarityRatioAgg) -> Self {
-        self.complementarity_ratio_agg = agg;
+        self.sample_curve.ratio_agg = Some(agg);
+        self.observe_curve.ratio_agg = Some(agg);
         self
+    }
+
+    pub fn with_sample_neutral_ratio(mut self, neutral_ratio: f64) -> Self {
+        self.sample_curve.neutral_ratio = Some(neutral_ratio);
+        self
+    }
+
+    pub fn with_sample_max_weight(mut self, max_weight: f64) -> Self {
+        self.sample_curve.max_weight = Some(max_weight);
+        self
+    }
+
+    pub fn with_sample_ratio_agg(mut self, agg: ComplementarityRatioAgg) -> Self {
+        self.sample_curve.ratio_agg = Some(agg);
+        self
+    }
+
+    pub fn with_observe_neutral_ratio(mut self, neutral_ratio: f64) -> Self {
+        self.observe_curve.neutral_ratio = Some(neutral_ratio);
+        self
+    }
+
+    pub fn with_observe_max_weight(mut self, max_weight: f64) -> Self {
+        self.observe_curve.max_weight = Some(max_weight);
+        self
+    }
+
+    pub fn with_observe_ratio_agg(mut self, agg: ComplementarityRatioAgg) -> Self {
+        self.observe_curve.ratio_agg = Some(agg);
+        self
+    }
+
+    /// Resolved `(neutral_ratio, max_weight, agg)` for `w(p)`.
+    pub fn resolved_sample_curve(&self) -> (f64, f64, ComplementarityRatioAgg) {
+        self.resolved_curves().0
+    }
+
+    /// Resolved `(neutral_ratio, max_weight, agg)` for `w(o)`.
+    pub fn resolved_observe_curve(&self) -> (f64, f64, ComplementarityRatioAgg) {
+        self.resolved_curves().1
+    }
+
+    pub fn sample_complementarity_params(&self) -> ComplementarityParams {
+        let (neutral_ratio, max_weight, agg) = self.resolved_sample_curve();
+        ComplementarityParams::new(neutral_ratio, max_weight, agg)
+    }
+
+    pub fn observe_complementarity_params(&self) -> ComplementarityParams {
+        let (neutral_ratio, max_weight, agg) = self.resolved_observe_curve();
+        ComplementarityParams::new(neutral_ratio, max_weight, agg)
+    }
+
+    fn resolved_curves(
+        &self,
+    ) -> (
+        (f64, f64, ComplementarityRatioAgg),
+        (f64, f64, ComplementarityRatioAgg),
+    ) {
+        let sample_set = self.sample_curve.is_explicit();
+        let observe_set = self.observe_curve.is_explicit();
+        match (sample_set, observe_set) {
+            (false, false) => {
+                let defaults = ComplementarityCurve::default().filled();
+                (defaults, defaults)
+            }
+            (true, false) => {
+                let sample = self.sample_curve.filled();
+                (sample, sample)
+            }
+            (false, true) => {
+                let observe = self.observe_curve.filled();
+                (observe, observe)
+            }
+            (true, true) => (self.sample_curve.filled(), self.observe_curve.filled()),
+        }
     }
 
     pub fn with_outlier_score_mode(mut self, mode: OutlierScoreMode) -> Self {
@@ -266,17 +377,11 @@ impl SdoStreamConfig {
                 return Err(SdoStreamError::InvalidChunkSize);
             }
         }
-        if self.uses_complementarity() {
-            if !self.neutral_ratio.is_finite() || self.neutral_ratio <= 0.0 {
-                return Err(SdoStreamError::InvalidNeutralRatio {
-                    neutral_ratio: self.neutral_ratio,
-                });
-            }
-            if !self.max_weight.is_finite() || self.max_weight <= 1.0 {
-                return Err(SdoStreamError::InvalidMaxWeight {
-                    max_weight: self.max_weight,
-                });
-            }
+        if self.importance_weighted_sampling {
+            self.validate_curve(self.resolved_sample_curve())?;
+        }
+        if self.importance_weighted_observe {
+            self.validate_curve(self.resolved_observe_curve())?;
         }
         if self.uses_relative_outlier() {
             self.validate_relative_scale()?;
@@ -312,6 +417,19 @@ impl SdoStreamConfig {
         Ok(())
     }
 
+    fn validate_curve(
+        &self,
+        (neutral_ratio, max_weight, _): (f64, f64, ComplementarityRatioAgg),
+    ) -> Result<()> {
+        if !neutral_ratio.is_finite() || neutral_ratio <= 0.0 {
+            return Err(SdoStreamError::InvalidNeutralRatio { neutral_ratio });
+        }
+        if !max_weight.is_finite() || max_weight <= 1.0 {
+            return Err(SdoStreamError::InvalidMaxWeight { max_weight });
+        }
+        Ok(())
+    }
+
     /// `f = exp(-1/T)`.
     pub fn fading(&self) -> f64 {
         (-1.0 / self.t).exp()
@@ -320,5 +438,85 @@ impl SdoStreamConfig {
     /// Fraction of **active** observers (`1 - rho`).
     pub fn active_fraction(&self) -> f64 {
         1.0 - self.base.rho
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn cfg() -> SdoStreamConfig {
+        SdoStreamConfig::new(4, 2, 0.5, 0, 100.0, 2)
+    }
+
+    #[test]
+    fn unset_curves_share_defaults() {
+        let c = cfg();
+        let sample = c.resolved_sample_curve();
+        let observe = c.resolved_observe_curve();
+        assert_eq!(sample, observe);
+        assert_eq!(sample.0, DEFAULT_NEUTRAL_RATIO);
+        assert_eq!(sample.1, DEFAULT_MAX_WEIGHT);
+        assert_eq!(sample.2, ComplementarityRatioAgg::GeometricMean);
+    }
+
+    #[test]
+    fn unset_curve_inherits_the_other() {
+        let sample_only = cfg()
+            .with_sample_neutral_ratio(3.0)
+            .with_sample_max_weight(4.0);
+        assert_eq!(sample_only.resolved_sample_curve().0, 3.0);
+        assert_eq!(
+            sample_only.resolved_observe_curve(),
+            sample_only.resolved_sample_curve()
+        );
+
+        let observe_only = cfg()
+            .with_observe_ratio_agg(ComplementarityRatioAgg::Max)
+            .with_observe_max_weight(8.0);
+        assert_eq!(
+            observe_only.resolved_sample_curve(),
+            observe_only.resolved_observe_curve()
+        );
+        assert_eq!(observe_only.resolved_sample_curve().1, 8.0);
+        assert_eq!(
+            observe_only.resolved_sample_curve().2,
+            ComplementarityRatioAgg::Max
+        );
+    }
+
+    #[test]
+    fn both_explicit_stay_independent() {
+        let c = cfg()
+            .with_sample_neutral_ratio(2.0)
+            .with_observe_max_weight(5.0);
+        let (sn, sm, sa) = c.resolved_sample_curve();
+        let (on, om, oa) = c.resolved_observe_curve();
+        assert_eq!(sn, 2.0);
+        assert_eq!(sm, DEFAULT_MAX_WEIGHT);
+        assert_eq!(sa, ComplementarityRatioAgg::GeometricMean);
+        assert_eq!(on, DEFAULT_NEUTRAL_RATIO);
+        assert_eq!(om, 5.0);
+        assert_eq!(oa, ComplementarityRatioAgg::GeometricMean);
+    }
+
+    #[test]
+    fn shared_setters_mark_both() {
+        let c = cfg().with_neutral_ratio(1.5).with_max_weight(3.0);
+        assert_eq!(c.resolved_sample_curve(), c.resolved_observe_curve());
+        assert_eq!(c.resolved_sample_curve().0, 1.5);
+        assert_eq!(c.resolved_sample_curve().1, 3.0);
+    }
+
+    #[test]
+    fn validate_only_enabled_curve() {
+        let bad_observe = cfg()
+            .with_importance_weighted_observe(false)
+            .with_sample_neutral_ratio(1.0)
+            .with_observe_max_weight(1.0);
+        assert!(bad_observe.validate().is_ok());
+
+        let bad_observe_on = bad_observe.with_importance_weighted_observe(true);
+        assert!(bad_observe_on.validate().is_err());
     }
 }

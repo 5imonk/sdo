@@ -323,11 +323,7 @@ pub fn sample(
     }
     let dt = batch_time(last_batch_end_time, timestamps[n - 1]);
     let ipw = config.importance_weighted_sampling;
-    let params = ComplementarityParams::new(
-        config.neutral_ratio,
-        config.max_weight,
-        config.complementarity_ratio_agg,
-    );
+    let params = config.sample_complementarity_params();
 
     let repair = config.sample_repair;
     // Full patches this copy after every replace. Candidate/Frozen leave the start query;
@@ -584,12 +580,8 @@ pub fn observe(
     }
     let observer_weights: Option<HashMap<ObserverIndex, f64>> = if weighted {
         let run = || {
-            observer_complementarity_weights(
-                model,
-                config.neutral_ratio,
-                config.max_weight,
-                config.complementarity_ratio_agg,
-            )
+            let (neutral_ratio, max_weight, agg) = config.resolved_observe_curve();
+            observer_complementarity_weights(model, neutral_ratio, max_weight, agg)
         };
         #[cfg(feature = "profile")]
         {
@@ -1139,11 +1131,7 @@ mod tests {
         let config = SdoStreamConfig::new(4, 1, 0.0, 0, 10.0, 1)
             .with_initial(initial)
             .with_importance_weighted_sampling(true);
-        let params = ComplementarityParams::new(
-            config.neutral_ratio,
-            config.max_weight,
-            config.complementarity_ratio_agg,
-        );
+        let params = config.sample_complementarity_params();
         let mut rng = ChaCha8Rng::seed_from_u64(0);
         let mut model = SdoStreamModel::from_initial(&config, &mut rng).unwrap();
         model.fit(0.0);
@@ -1302,11 +1290,7 @@ mod tests {
                 .iter()
                 .map(|p| query_point(&model, p, true, None))
                 .collect();
-            let params = ComplementarityParams::new(
-                config.neutral_ratio,
-                config.max_weight,
-                config.complementarity_ratio_agg,
-            );
+            let params = config.sample_complementarity_params();
             model.refresh_density();
             let w0: Vec<f64> = nearest
                 .iter()
@@ -1393,11 +1377,7 @@ mod tests {
             .iter()
             .map(|p| query_point(&model, p, true, None))
             .collect();
-        let params = ComplementarityParams::new(
-            config.neutral_ratio,
-            config.max_weight,
-            config.complementarity_ratio_agg,
-        );
+        let params = config.sample_complementarity_params();
         model.refresh_density();
         let w0: Vec<f64> = nearest
             .iter()

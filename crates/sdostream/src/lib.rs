@@ -27,7 +27,10 @@ pub use complementarity::{
     point_complementarity_weights_from_nearest, ComplementarityParams, ComplementarityRatioAgg,
     NEUTRAL_WEIGHT,
 };
-pub use config::{OutlierScoreMode, SampleRepair, SdoStreamConfig, StreamBatchMode};
+pub use config::{
+    ComplementarityCurve, OutlierScoreMode, SampleRepair, SdoStreamConfig, StreamBatchMode,
+    DEFAULT_MAX_WEIGHT, DEFAULT_NEUTRAL_RATIO,
+};
 pub use cutoff::{median_f64, CutoffCache, CutoffConfig, ObserverCutoff};
 pub use error::{Result, SdoStreamError};
 pub use init::{InitialCounts, InitialModelSpec, InitialPoints};

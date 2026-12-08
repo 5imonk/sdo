@@ -233,7 +233,7 @@ r = agg_j (d_j / cutoff_x(o_j))
 w = max_weight · tanh(γ · r)
 ```
 
-Defaults: Sampling-IPW an, Observe-IPW aus; `neutral_ratio = 1`, `max_weight = 2`, Agg = geometric mean. Sampling-Keys: `s_i / w_i` (`s_i` einmal merken).
+Defaults: Sampling-IPW an, Observe-IPW aus. `w(p)` und `w(o)` haben getrennte Kurven (`sample_curve`, `observe_curve`: `neutral_ratio`, `max_weight`, Aggregation). Ist keine der drei Angaben eines Pfads gesetzt, übernimmt er die aufgelöste Kurve des anderen. Sind beide ungesetzt, gilt `neutral_ratio = 1`, `max_weight = 2`, Agg = geometric mean. Die Setter ohne Pfad-Präfix schreiben dasselbe Feld auf beide Kurven. Sampling-Keys: `s_i / w_i` (`s_i` einmal merken).
 
 Sample-Phase ist **sequentiell**. `SampleRepair` (Default `Full`) steuert den Mid-Batch-Aufwand bei Sampling-IPW:
 

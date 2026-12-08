@@ -175,9 +175,7 @@ Observe selbst ist nie parallelisiert (mutiert `obs_count` / RankCache). Predict
 | `x` | Pflicht | Anzahl Observe-Hits und Query-Nachbarn |
 | `t` | Pflicht | Memory → `f = exp(-1/T)` |
 | `importance_weighted_observe` | `false` | `w(o)` statt `+1` |
-| `neutral_ratio` | `1.0` | `r` mit Gewicht 1; nur wenn Observe-IPW an |
-| `max_weight` | `2.0` | Asymptote der tanh-Kurve; nur wenn Observe-IPW an |
-| `complementarity_ratio_agg` | GeometricMean | Aggregation der Ratios; nur wenn Observe-IPW an |
+| `observe_curve` | ungesetzt | `neutral_ratio`, `max_weight`, `ratio_agg` für `w(o)`. Kein gesetztes Feld → Kopie der aufgelösten Sample-Kurve; beide ungesetzt → `1.0`, `2.0`, GeometricMean. Validierung nur bei Observe-IPW |
 | `batch_mode` | `Incremental` | Chunk- oder Punkt-Observe und Age |
 
 ---
