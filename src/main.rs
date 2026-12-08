@@ -3018,6 +3018,7 @@ fn run_experiment_once(
                     roc: ev.outlier_roc_auc,
                     ap: ev.outlier_ap,
                     elapsed_s: ev.elapsed_s,
+                    trials_to_best: None,
                 });
             }
         }

@@ -160,14 +160,22 @@ pub struct SeedRow {
     pub roc: f64,
     pub ap: f64,
     pub elapsed_s: f64,
+    /// Trial index at which this file's winning hyperparameters were found.
+    /// Set on validation rows. `None` on the test step.
+    pub trials_to_best: Option<usize>,
 }
 
 pub fn write_seeds(dir: &Path, name: &str, rows: &[SeedRow]) -> Result<()> {
     fs::create_dir_all(dir)?;
-    let mut csv = String::from("file,seed,ari,nmi,purity,ts,outlier_roc_auc,outlier_ap,elapsed_s\n");
+    let validation = name == "validation.csv";
+    let mut csv = if validation {
+        String::from("file,seed,ari,nmi,purity,ts,outlier_roc_auc,outlier_ap,elapsed_s,trials_to_best\n")
+    } else {
+        String::from("file,seed,ari,nmi,purity,ts,outlier_roc_auc,outlier_ap,elapsed_s\n")
+    };
     for row in rows {
         csv.push_str(&format!(
-            "{},{},{},{},{},{},{},{},{}\n",
+            "{},{},{},{},{},{},{},{},{}",
             csv_cell(&row.file),
             row.seed,
             fmt(row.ari),
@@ -178,6 +186,13 @@ pub fn write_seeds(dir: &Path, name: &str, rows: &[SeedRow]) -> Result<()> {
             fmt(row.ap),
             fmt(row.elapsed_s),
         ));
+        if validation {
+            csv.push(',');
+            if let Some(trial) = row.trials_to_best {
+                csv.push_str(&trial.to_string());
+            }
+        }
+        csv.push('\n');
     }
     fs::write(dir.join(name), csv)?;
     Ok(())
@@ -262,6 +277,10 @@ pub fn take_validation(dir: &Path) -> Result<(usize, usize, Vec<SeedRow>)> {
         if !keep {
             continue;
         }
+        let trials_to_best = winning
+            .iter()
+            .find(|(file, _)| file.is_empty() || file == &row_file)
+            .map(|(_, trial)| *trial);
         seeds.push(SeedRow {
             file: row_file,
             seed: cells.get(seed_i).context("detail seed")?.parse()?,
@@ -274,6 +293,7 @@ pub fn take_validation(dir: &Path) -> Result<(usize, usize, Vec<SeedRow>)> {
             elapsed_s: elapsed_i
                 .and_then(|idx| cells.get(idx).and_then(|v| v.parse().ok()))
                 .unwrap_or(f64::NAN),
+            trials_to_best,
         });
     }
 

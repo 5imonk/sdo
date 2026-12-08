@@ -433,6 +433,24 @@ details.panel.stack > :not(summary) {
   margin-left: auto;
 }
 
+.experiment-filters {
+  align-items: start;
+}
+
+.experiment-filters .filter-cluster:first-child {
+  flex: 1 1 18rem;
+}
+
+.experiment-filters .filter-cluster:last-child {
+  margin-left: auto;
+  align-items: flex-end;
+}
+
+.experiment-filters .report-select {
+  flex: 1 1 auto;
+  min-width: 16rem;
+}
+
 .report-field-head {
   display: flex;
   align-items: center;

@@ -48,7 +48,7 @@ Statisches Dashboard, Deutsch, kein npm. Server: `python3 scripts/viz_server.py`
 | `#optimizer` | Hyperparametersuche mit TPE oder DE |
 | `#experiment` | Experiment starten: Validierung, Test und Arme |
 | `#results` | Einzelläufe und Search-Trials; Stern setzt den aktiven Trial; Spalten sortierbar. Suche archivieren, wiederherstellen oder löschen |
-| `#experiments` | KPI-Tabelle, Laufzeit und Suchaufwand über Experiment-Arme. Ordner und Datensatz filtern die Tabellen und Grafiken. Datensätze eines Starts bleiben ein Experiment. Experiment archivieren, wiederherstellen oder löschen |
+| `#experiments` | KPI-Tabelle, Laufzeit und Verteilung der Trials bis zum Gewinner. Ordner und Datensatz filtern die Tabellen und Grafiken. Wiederholungen eines Laufs bleiben in der Datei. Datensätze eines Starts bleiben ein Experiment. Experiment archivieren, wiederherstellen oder löschen |
 | `#searchspace` | `search.csv`: Importance, Laufzeit, Vergleich nach Datensatz oder Algorithmus |
 | `#viz` | Scatter-Player eines fertigen Trials |
 | `#settings` | Pfade für Daten und Berichte |

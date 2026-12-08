@@ -1,4 +1,4 @@
-import { barChart, boxChart, colorAt, destroyChart, el, formatDuration, spanWantsLog } from "../charts.js";
+import { boxChart, colorAt, destroyChart, el, formatDuration, spanWantsLog } from "../charts.js";
 import { loadCsv } from "../csv.js";
 import { askDelete, askRestore } from "../dialog.js";
 import { eyeToggle, iconButton } from "../icons.js";
@@ -40,6 +40,23 @@ export function unmount() {
 }
 
 const EXP_ARCHIVE_KEY = "sdo-show-experiment-archive";
+const EXP_UI_KEY = "sdo-experiments-ui";
+
+function loadExperimentUi() {
+  try {
+    return JSON.parse(localStorage.getItem(EXP_UI_KEY) || "{}") || {};
+  } catch {
+    return {};
+  }
+}
+
+function saveExperimentUi(state) {
+  try {
+    localStorage.setItem(EXP_UI_KEY, JSON.stringify(state));
+  } catch {
+    /* ignore */
+  }
+}
 
 export async function mount(root) {
   root.appendChild(
@@ -79,28 +96,36 @@ export async function mount(root) {
   const archive = iconButton("archive", { title: "Archivieren" });
   const restore = iconButton("restore", { title: "Wiederherstellen" });
   const remove = iconButton("trash", { title: "Löschen", danger: true, gap: true });
+  const experimentField = el("div", { className: "control report-select" }, [
+    el("div", { className: "report-field-head" }, [
+      el("label", { text: "Experiment" }),
+      el("span", { className: "icon-quiet-row" }, [showArchive, archive, restore, remove]),
+    ]),
+    experiment,
+  ]);
   root.appendChild(
-    el("div", { className: "controls" }, [
-      el("div", { className: "control report-select" }, [
-        el("div", { className: "report-field-head" }, [
-          el("label", { text: "Experiment" }),
-          el("span", { className: "icon-quiet-row" }, [showArchive, archive, restore, remove]),
-        ]),
-        experiment,
+    el("div", { className: "controls experiment-filters" }, [
+      el("div", { className: "filter-cluster" }, [
+        el("div", { className: "filter-group" }, [field("Ordner", folder), field("Datensatz", dataset)]),
+        el("div", { className: "filter-group" }, [experimentField]),
       ]),
-      field("Ordner", folder),
-      field("Datensatz", dataset),
-      field("Phase", phase),
-      field("KPI", kpi),
-      field("Aggregator", agg),
-      field("Parameter", param),
+      el("div", { className: "filter-cluster" }, [
+        el("div", { className: "filter-group" }, [field("Phase", phase)]),
+        el("div", { className: "filter-group" }, [field("Aggregator", agg), field("Parameter", param)]),
+      ]),
     ])
   );
   const budgetLine = el("div", { className: "meta" });
-  const plotHost = el("div", { className: "chart-wrap" });
+  const kpiHost = el("section", { className: "chart-wrap" });
   const canvas = el("canvas");
-  plotHost.appendChild(canvas);
+  const kpiPlot = el("div", { className: "plot plot-tall" });
+  kpiPlot.appendChild(canvas);
   const tableHost = el("div", { className: "table-wrap" });
+  kpiHost.append(
+    el("div", { className: "chart-head" }, [el("h3", { text: "Kennzahl" }), field("KPI", kpi)]),
+    kpiPlot,
+    tableHost
+  );
   const timeHost = el("section", { className: "chart-wrap" });
   const timeCanvas = el("canvas");
   const timePlot = el("div", { className: "plot plot-tall" });
@@ -121,9 +146,10 @@ export async function mount(root) {
     el("summary", { text: "Kommando" }),
     el("pre", { className: "terminal" }),
   ]);
-  root.append(budgetLine, plotHost, tableHost, timeHost, effortHost, commandHost);
+  root.append(budgetLine, kpiHost, timeHost, effortHost, commandHost);
 
   let arms = [];
+  let effortSeries = [];
   let openPaths = new Set();
   let pathsReady = false;
   let policy = {};
@@ -185,8 +211,8 @@ export async function mount(root) {
 
     const table = el("table", { className: "data" });
     table.appendChild(headerRow(arms));
-    appendTree(table, tree, 0, (group) =>
-      arms.map((arm) => scoreCell(valuesFor(arm[phase.value] || [], group), agg.value, paramValue))
+    appendTree(table, tree, 0, (node) =>
+      arms.map((arm) => scoreCell(valuesFor(arm[phase.value] || [], filesUnder(node)), agg.value, paramValue))
     );
     tableHost.replaceChildren(table);
 
@@ -208,24 +234,24 @@ export async function mount(root) {
     });
     const timeRows = el("table", { className: "data" });
     timeRows.appendChild(headerRow(arms));
-    appendTree(timeRows, tree, 0, (group) => arms.map((arm) => durationCell(timeFor(arm[phase.value] || [], group))));
+    appendTree(timeRows, tree, 0, (node) => arms.map((arm) => durationCell(timeFor(arm[phase.value] || [], filesUnder(node)))));
     timeTable.replaceChildren(timeRows);
 
     const effortRows = el("table", { className: "data" });
-    effortRows.appendChild(headerRow(arms));
-    appendTree(effortRows, tree, 0, (group) => arms.map((arm) => countCell(trialCounts(arm, group))));
+    effortRows.appendChild(headerRow(effortSeries));
+    appendTree(effortRows, tree, 0, (node) => effortSeries.map((series) => countCell(effortValues(series, node))));
     effortTable.replaceChildren(effortRows);
-    const effortMax = Math.max(1, ...arms.flatMap((arm) => nodeFiles.map((group) => medianCount(trialCounts(arm, group)) || 0)));
+    const effortBoxes = effortSeries.map((series) => nodes.map((node) => fiveNumber(effortValues(series, node))));
     destroyChart(effortChart);
-    effortChart = barChart(effortCanvas.getContext("2d"), {
+    effortChart = boxChart(effortCanvas.getContext("2d"), {
       labels: nodes.map((node) => node.label),
-      yTitle: "Trials",
-      suggestedMin: 0,
-      suggestedMax: effortMax,
-      datasets: arms.map((arm, i) => ({
-        label: arm.name,
+      yTitle: "Trials bis zum Gewinner",
+      ySuggestedMax: null,
+      datasets: effortSeries.map((series, i) => ({
+        label: series.name,
         color: colorAt(i),
-        data: nodeFiles.map((group) => medianCount(trialCounts(arm, group))),
+        data: effortBoxes[i].map((box) => (box ? box.median : null)),
+        box: effortBoxes[i],
       })),
     });
     const stop = policy.stop_reason && policy.stop_reason !== "budget" ? ` · ${titleCase(policy.stop_reason)}` : "";
@@ -238,7 +264,6 @@ export async function mount(root) {
   function appendTree(table, node, depth, cellsFor) {
     const folders = [...node.children.values()];
     for (const child of folders) {
-      const group = filesUnder(child);
       const opened = openPaths.has(child.path);
       table.appendChild(
         el("tr", {}, [
@@ -255,16 +280,17 @@ export async function mount(root) {
               },
             }),
           ]),
-          ...cellsFor(group),
+          ...cellsFor(child),
         ])
       );
       if (opened) appendTree(table, child, depth + 1, cellsFor);
     }
     for (const file of node.files) {
+      const leaf = { path: file, leaf: true, children: new Map(), files: [] };
       table.appendChild(
         el("tr", {}, [
           el("td", { style: `padding-left:${depth + 0.5}rem`, text: stem(file) }),
-          ...cellsFor([file]),
+          ...cellsFor(leaf),
         ])
       );
     }
@@ -290,6 +316,7 @@ export async function mount(root) {
     if (!item) {
       budgetLine.textContent = "";
       arms = [];
+      effortSeries = [];
       policy = {};
       render();
       return;
@@ -301,48 +328,50 @@ export async function mount(root) {
     const chosen = sets.find((set) => dataset.value === "all" || set.id === dataset.value) || sets[0];
     const budgetPath = chosen?.runs?.[0]?.budget || chosen?.budget;
     policy = budgetPath ? (await loadCsv("/" + budgetPath)).rows[0] || {} : {};
-    if ([...kpi.options].some((option) => option.value === policy.val_metric)) kpi.value = policy.val_metric;
-    if (policy.val_repeat_agg) agg.value = policy.val_repeat_agg;
-    param.value = policy.val_repeat_agg_param ?? "";
+    const saved = loadExperimentUi();
+    if (!saved.kpi && [...kpi.options].some((option) => option.value === policy.val_metric)) kpi.value = policy.val_metric;
+    if (!saved.agg && policy.val_repeat_agg) agg.value = policy.val_repeat_agg;
+    if (saved.param == null) param.value = policy.val_repeat_agg_param ?? "";
     const byName = new Map();
+    const effortByName = new Map();
+    const seenEffort = new Set();
+    const legacy = [];
     const argv = [];
     for (const set of sets) {
       const runs = set.runs?.length ? set.runs : [{ id: "", arms: set.arms || [] }];
-      const multi = runs.length > 1;
       for (const run of runs) {
-        const prefix = multi && run.id ? `${set.id}/${run.id}` : set.id;
+        let sawBest = false;
         for (const arm of run.arms || []) {
-          if (!byName.has(arm.name)) byName.set(arm.name, { name: arm.name, test: [], validation: [], trials: new Map() });
+          if (!byName.has(arm.name)) byName.set(arm.name, { name: arm.name, test: [], validation: [] });
           const bucket = byName.get(arm.name);
           for (const phaseName of ["test", "validation"]) {
             if (!arm[phaseName]) continue;
             const rows = (await loadCsv("/" + arm[phaseName])).rows;
             for (const row of rows) {
-              bucket[phaseName].push(row.file ? { ...row, file: `${prefix}/${row.file}` } : row);
-            }
-          }
-          const cap = Number(run.n_trials);
-          const done = Number(run.trials_done);
-          const fallback = Number.isFinite(done) && (!Number.isFinite(cap) || done <= cap) ? done : null;
-          const counted = new Set();
-          for (const trial of arm.trials || []) {
-            if (!trial.file) continue;
-            const key = `${prefix}/${trial.file}`;
-            bucket.trials.set(key, Number(trial.n));
-            counted.add(key);
-          }
-          if (fallback != null) {
-            for (const row of bucket.test.concat(bucket.validation)) {
-              if (row.file && row.file.startsWith(`${prefix}/`) && !counted.has(row.file) && !bucket.trials.has(row.file)) {
-                bucket.trials.set(row.file, fallback);
-              }
+              if (row.file) bucket[phaseName].push(row);
+              if (phaseName !== "validation") continue;
+              const n = Number(row.trials_to_best);
+              const key = `${arm.name}|${run.id}|${row.file}`;
+              if (!row.file || !Number.isFinite(n) || seenEffort.has(key)) continue;
+              seenEffort.add(key);
+              sawBest = true;
+              if (!effortByName.has(arm.name)) effortByName.set(arm.name, []);
+              effortByName.get(arm.name).push({ file: row.file, n });
             }
           }
           if (arm.argv && !argv.includes(arm.argv)) argv.push(arm.argv);
         }
+        const done = Number(run.trials_done);
+        const cap = Number(run.n_trials);
+        if (!sawBest && Number.isFinite(done) && (!Number.isFinite(cap) || done <= cap)) {
+          legacy.push({ file: set.id, n: done, search: String(policy.search || "Suche") });
+        }
       }
     }
     arms = [...byName.values()];
+    effortSeries = effortByName.size
+      ? [...effortByName.entries()].map(([name, points]) => ({ name, points }))
+      : [...groupLegacy(legacy)];
     const pre = commandHost.querySelector("pre");
     const texts = [];
     for (const path of argv) {
@@ -368,17 +397,34 @@ export async function mount(root) {
     folder.parentElement.hidden = prefixes.size < 2;
   }
 
+  function remember() {
+    saveExperimentUi({
+      experiment: experiment.value,
+      folder: folder.value,
+      dataset: dataset.value,
+      phase: phase.value,
+      kpi: kpi.value,
+      agg: agg.value,
+      param: param.value,
+    });
+  }
+
   for (const node of [phase, kpi, agg, param, dataset, folder]) {
     node.addEventListener("change", () => {
       openPaths = new Set();
       pathsReady = false;
+      remember();
       render();
     });
-    node.addEventListener("input", render);
+    node.addEventListener("input", () => {
+      remember();
+      render();
+    });
   }
   experiment.addEventListener("change", () => {
     dataset.value = "all";
     folder.value = "all";
+    remember();
     load().catch((err) => {
       tableHost.replaceChildren(el("div", { className: "msg warn", text: String(err) }));
     });
@@ -467,8 +513,16 @@ export async function mount(root) {
     }
     location.reload();
   });
-  fillExperiments();
+  const saved = loadExperimentUi();
+  fillExperiments(saved.experiment);
+  if (saved.phase) phase.value = saved.phase;
+  if (saved.kpi) kpi.value = saved.kpi;
+  if (saved.agg) agg.value = saved.agg;
+  if (saved.param != null) param.value = saved.param;
+  if (saved.dataset) dataset.value = saved.dataset;
+  if (saved.folder) folder.value = saved.folder;
   await load();
+  remember();
 }
 
 function field(label, node, extra) {
@@ -586,6 +640,7 @@ function defaultOpen(root) {
   let node = root;
   while (node.children.size === 1 && node.files.length === 0) {
     const only = [...node.children.values()][0];
+    if (only.children.size === 0) break;
     open.add(only.path);
     node = only;
   }
@@ -609,23 +664,36 @@ function visibleNodes(node, openPaths) {
   return out;
 }
 
-function trialCounts(arm, files) {
-  return files.map((file) => arm.trials?.get(file)).filter((n) => Number.isFinite(n));
+function groupLegacy(points) {
+  const bySearch = new Map();
+  for (const point of points) {
+    const name = String(point.search || "Suche").toUpperCase();
+    if (!bySearch.has(name)) bySearch.set(name, []);
+    bySearch.get(name).push({ file: point.file, n: point.n });
+  }
+  return [...bySearch.entries()].map(([name, rows]) => ({ name, points: rows }));
 }
 
-function medianCount(values) {
-  const box = fiveNumber(values);
-  return box ? box.median : null;
+function effortValues(series, node) {
+  const files = new Set(filesUnder(node));
+  const path = node.path || "";
+  return series.points
+    .filter((point) => files.has(point.file) || point.file === path || (path && point.file.startsWith(`${path}/`)))
+    .map((point) => point.n);
 }
 
 function countCell(values) {
   const cell = el("td", { className: "num" });
-  if (!values.length) {
+  const box = fiveNumber(values);
+  if (!box) {
     cell.textContent = "–";
     return cell;
   }
-  const lo = Math.min(...values);
-  const hi = Math.max(...values);
-  cell.textContent = lo === hi ? String(lo) : `${lo}–${hi}`;
+  const wrap = el("span", { className: "score" });
+  wrap.appendChild(document.createTextNode(String(Math.round(box.median))));
+  if (box.min !== box.max) {
+    wrap.appendChild(el("span", { className: "spread", text: `${box.min}–${box.max}` }));
+  }
+  cell.appendChild(wrap);
   return cell;
 }
