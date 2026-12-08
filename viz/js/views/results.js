@@ -174,6 +174,7 @@ export async function mount(root) {
     btn.dataset.metric = key;
     return btn;
   });
+  let searchFile = "";
   const searchTitle = el("h3", { text: "Suche" });
   const searchWrap = el("div", { className: "chart-wrap" }, [
     el("div", { className: "chart-head" }, [
@@ -416,7 +417,16 @@ export async function mount(root) {
     einzelHost.replaceChildren(einzelRows.length ? pagedTrials(einzelRows, report, { kind: "einzel" }) : []);
 
     if (hasSearch) {
-      const { rows } = await loadCsv(`/${report.search}`);
+      const loaded = await loadCsv(`/${report.search}`);
+      let rows = loaded.rows;
+      const files = [...new Set(rows.map((row) => row.file).filter(Boolean))];
+      if (files.length > 1) {
+        if (!files.includes(searchFile)) searchFile = files[0];
+        rows = rows.filter((row) => row.file === searchFile);
+        searchTitle.textContent = `Suche · ${searchFile}`;
+      } else {
+        searchTitle.textContent = "Suche";
+      }
       const labels = rows.map((row) => String(row.trial));
       const scoreOf = (row, medianKey, meanKey) => {
         const median = row[medianKey];

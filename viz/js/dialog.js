@@ -62,6 +62,37 @@ export function askVizChoice() {
   });
 }
 
+/** Entwurf speichern, Workflow starten, oder abbrechen. */
+export function askGithubAction() {
+  return new Promise((resolve) => {
+    const backdrop = el("div", { className: "modal-backdrop" });
+    const finish = (value) => {
+      backdrop.remove();
+      resolve(value);
+    };
+    const draftBtn = el("button", { type: "button", text: "Entwurf speichern" });
+    const runBtn = el("button", { type: "button", className: "primary", text: "Auf GitHub starten" });
+    const cancelBtn = el("button", { type: "button", text: "Abbrechen" });
+    draftBtn.addEventListener("click", () => finish("draft"));
+    runBtn.addEventListener("click", () => finish("dispatch"));
+    cancelBtn.addEventListener("click", () => finish(null));
+    backdrop.addEventListener("click", (event) => {
+      if (event.target === backdrop) finish(null);
+    });
+    backdrop.appendChild(
+      el("div", { className: "modal" }, [
+        el("h3", { text: "GitHub Actions" }),
+        el("p", {
+          text: "Entwurf schreibt das Szenario und den gh-Befehl, ohne einen Lauf zu starten. Auf GitHub starten schickt das Szenario, sobald es committet und gepusht ist.",
+        }),
+        el("div", { className: "row-actions" }, [draftBtn, runBtn, cancelBtn]),
+      ])
+    );
+    document.body.appendChild(backdrop);
+    runBtn.focus();
+  });
+}
+
 /** Ask archive / overwrite / cancel for an occupied slot. Resolves to "archive", "overwrite", or null. */
 export function askSlotAction(slotLabel) {
   return new Promise((resolve) => {

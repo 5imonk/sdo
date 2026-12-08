@@ -1,0 +1,208 @@
+#!/usr/bin/env python3
+"""Merge shard outputs into one report tree.
+
+Each shard directory is a `--out-dir` tree. Detail rows are concatenated and
+`search.csv` aggregates are recomputed from `search_detail.csv`, because a
+file or repeat shard only saw part of a trial.
+"""
+
+from __future__ import annotations
+
+import csv
+import json
+import math
+import sys
+from collections import defaultdict
+from pathlib import Path
+
+
+def _median(values: list[float]) -> float:
+    finite = sorted(v for v in values if math.isfinite(v))
+    if not finite:
+        return math.nan
+    mid = len(finite) // 2
+    if len(finite) % 2:
+        return finite[mid]
+    return 0.5 * (finite[mid - 1] + finite[mid])
+
+
+def _mean_std(values: list[float]) -> tuple[float, float]:
+    finite = [v for v in values if math.isfinite(v)]
+    if not finite:
+        return math.nan, math.nan
+    mean = sum(finite) / len(finite)
+    if len(finite) == 1:
+        return mean, 0.0
+    var = sum((v - mean) ** 2 for v in finite) / (len(finite) - 1)
+    return mean, math.sqrt(var)
+
+
+def _num(text: str) -> float:
+    try:
+        return float(text)
+    except (TypeError, ValueError):
+        return math.nan
+
+
+def _read_rows(path: Path) -> tuple[list[str], list[dict[str, str]]]:
+    with path.open(newline="", encoding="utf-8") as handle:
+        reader = csv.DictReader(handle)
+        return list(reader.fieldnames or []), list(reader)
+
+
+def _write_rows(path: Path, header: list[str], rows: list[dict[str, str]]) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open("w", newline="", encoding="utf-8") as handle:
+        writer = csv.DictWriter(handle, fieldnames=header, extrasaction="ignore")
+        writer.writeheader()
+        writer.writerows(rows)
+
+
+def _concat(paths: list[Path], dest: Path) -> None:
+    header: list[str] = []
+    seen: set[tuple[str, ...]] = set()
+    rows: list[dict[str, str]] = []
+    for path in paths:
+        if not path.is_file():
+            continue
+        fields, got = _read_rows(path)
+        if not header:
+            header = fields
+        for row in got:
+            key = tuple(row.get(name, "") for name in header)
+            if key in seen:
+                continue
+            seen.add(key)
+            rows.append(row)
+    if header:
+        _write_rows(dest, header, rows)
+
+
+def _rescore(detail_paths: list[Path], template_paths: list[Path], dest_dir: Path) -> None:
+    header: list[str] = []
+    details: list[dict[str, str]] = []
+    seen: set[tuple[str, str, str]] = set()
+    for path in detail_paths:
+        fields, rows = _read_rows(path)
+        if not header:
+            header = fields
+        for row in rows:
+            key = (row.get("trial", ""), row.get("seed", ""), row.get("file", ""))
+            if key in seen:
+                continue
+            seen.add(key)
+            details.append(row)
+    if not details or not header:
+        return
+    _write_rows(dest_dir / "search_detail.csv", header, details)
+
+    template: dict[str, dict[str, str]] = {}
+    search_header: list[str] = []
+    for path in template_paths:
+        if not path.is_file():
+            continue
+        fields, rows = _read_rows(path)
+        if not search_header:
+            search_header = fields
+        for row in rows:
+            template.setdefault(row.get("trial", ""), row)
+    if not search_header:
+        return
+
+    by_trial: dict[str, list[dict[str, str]]] = defaultdict(list)
+    for row in details:
+        by_trial[row.get("trial", "")].append(row)
+
+    scored: list[dict[str, str]] = []
+    for trial, rows in by_trial.items():
+        base = dict(template.get(trial) or {})
+        base.setdefault("trial", trial)
+        seeds = sorted({row.get("seed", "") for row in rows})
+        files = []
+        for row in rows:
+            if row.get("file", "") not in files:
+                files.append(row.get("file", ""))
+        per_seed: dict[str, list[float]] = {name: [] for name in ("ari", "nmi", "purity", "ts", "outlier_roc_auc", "outlier_ap", "elapsed_s")}
+        for seed in seeds:
+            seed_rows = [row for row in rows if row.get("seed") == seed]
+            for name in per_seed:
+                per_seed[name].append(_mean_std([_num(row.get(name, "")) for row in seed_rows])[0])
+        per_file: dict[str, list[float]] = {name: [] for name in ("ari", "nmi", "purity", "ts")}
+        for file in files:
+            file_rows = [row for row in rows if row.get("file") == file]
+            for name in per_file:
+                per_file[name].append(_median([_num(row.get(name, "")) for row in file_rows]))
+        elapsed = per_seed["elapsed_s"]
+        base["n_files"] = str(len(files))
+        for name in ("ari", "nmi", "purity", "ts"):
+            mean, std = _mean_std(per_file[name])
+            base[f"mean_{name}"] = f"{mean:.6g}"
+            base[f"std_{name}"] = f"{std:.6g}"
+            base[f"median_{name}"] = f"{_median(per_seed[name]):.6g}"
+            finite = [v for v in per_seed[name] if math.isfinite(v)]
+            base[f"min_{name}"] = f"{(min(finite) if finite else math.nan):.6g}"
+            base[f"max_{name}"] = f"{(max(finite) if finite else math.nan):.6g}"
+            base[f"kpi_{name}"] = base[f"median_{name}"]
+        base["median_outlier_roc_auc"] = f"{_median(per_seed['outlier_roc_auc']):.6g}"
+        base["median_outlier_ap"] = f"{_median(per_seed['outlier_ap']):.6g}"
+        base["kpi_outlier_roc_auc"] = base["median_outlier_roc_auc"]
+        base["kpi_outlier_ap"] = base["median_outlier_ap"]
+        mean_elapsed, _ = _mean_std(elapsed)
+        finite_elapsed = [v for v in elapsed if math.isfinite(v)]
+        base["elapsed_s"] = f"{mean_elapsed:.4f}"
+        base["elapsed_min"] = f"{(min(finite_elapsed) if finite_elapsed else math.nan):.4f}"
+        base["elapsed_max"] = f"{(max(finite_elapsed) if finite_elapsed else math.nan):.4f}"
+        scored.append(base)
+
+    def kpi(row: dict[str, str]) -> float:
+        return _num(row.get("kpi_ari", "nan"))
+
+    scored.sort(key=kpi, reverse=True)
+    _write_rows(dest_dir / "search.csv", search_header, scored)
+
+
+def _shard_dirs(root: Path) -> list[Path]:
+    if (root / "shard.json").is_file():
+        return [root]
+    found = []
+    for path in root.rglob("shard.json"):
+        found.append(path.parent)
+    return found or [root]
+
+
+def main() -> None:
+    if len(sys.argv) != 3:
+        raise SystemExit("usage: merge_ci_shards.py <shards-dir> <out-dir>")
+    src = Path(sys.argv[1])
+    dest = Path(sys.argv[2])
+    dest.mkdir(parents=True, exist_ok=True)
+    shards = _shard_dirs(src)
+    groups: dict[Path, list[Path]] = defaultdict(list)
+    for shard in shards:
+        for detail in shard.rglob("search_detail.csv"):
+            groups[detail.parent.relative_to(shard)].append(detail)
+    for rel, details in groups.items():
+        templates = [path.parent / "search.csv" for path in details]
+        _rescore(details, templates, dest / rel)
+    for name in ("test.csv", "validation.csv", "summary.csv", "budget.csv"):
+        buckets: dict[Path, list[Path]] = defaultdict(list)
+        for shard in shards:
+            for path in shard.rglob(name):
+                buckets[path.relative_to(shard)].append(path)
+        for rel, paths in buckets.items():
+            _concat(paths, dest / rel)
+    meta = {
+        "shards": len(shards),
+        "search_seed_note": "Trial order follows one --search-seed; shard index selects every k-th draw.",
+    }
+    for shard in shards:
+        side = shard / "shard.json"
+        if side.is_file():
+            meta = json.loads(side.read_text(encoding="utf-8"))
+            meta["shards_merged"] = len(shards)
+            break
+    (dest / "parallel.json").write_text(json.dumps(meta, indent=2) + "\n", encoding="utf-8")
+
+
+if __name__ == "__main__":
+    main()

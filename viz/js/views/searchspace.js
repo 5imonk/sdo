@@ -290,7 +290,16 @@ export async function mount(root) {
   }
 
   async function seriesFor(report, colorIndex, spec) {
-    const data = await loadReportData(report);
+    const loaded = await loadReportData(report);
+    const files = [...new Set(loaded.detailRows.map((row) => row.file).filter(Boolean))];
+    const file = files[0];
+    const data = file
+      ? {
+          ...loaded,
+          searchRows: loaded.searchRows.filter((row) => !row.file || row.file === file),
+          detailRows: loaded.detailRows.filter((row) => row.file === file),
+        }
+      : loaded;
     let scoreByTrial;
     const notes = [];
     if (data.hasDetail) {

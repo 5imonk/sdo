@@ -99,7 +99,8 @@ export function reportFilterBar(el, reports, { reportLabel = "Bericht", stored =
     reportSelect.replaceChildren();
     if (allowNone) reportSelect.appendChild(el("option", { value: "", text: "keine" }));
     for (const report of visible) {
-      const label = report.archived ? `${report.id} (Archiv)` : report.id;
+      const origin = report.source === "remote" ? `CI ${report.run_id}` : "lokal";
+      const label = report.archived ? `${origin} · ${report.id} (Archiv)` : `${origin} · ${report.id}`;
       reportSelect.appendChild(el("option", { value: report.id, text: label }));
     }
     if (!visible.length && !allowNone) {
