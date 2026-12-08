@@ -1,5 +1,8 @@
+import { eyeToggle } from "./icons.js";
+
 const ALGORITHMS = new Set(["sdo", "dbstream", "denstream", "clustream"]);
 const MODES = new Set(["random", "tpe", "de", "grid"]);
+const ARCHIVE_KEY = "sdo-show-archive";
 
 export function classifyReport(id) {
   const parts = String(id || "")
@@ -30,8 +33,6 @@ export function matchesReport(id, filter) {
   return true;
 }
 
-const ARCHIVE_KEY = "sdo-show-archive";
-
 function control(el, label, node, className = "") {
   return el("div", { className: className ? `control ${className}` : "control" }, [
     el("label", { text: label }),
@@ -51,8 +52,7 @@ export function reportFilterBar(el, reports, { reportLabel = "Bericht", stored =
   const algorithmSelect = el("select");
   const modeSelect = el("select");
   const reportSelect = el("select");
-  const archiveBox = el("input", { type: "checkbox" });
-  archiveBox.checked = sessionStorage.getItem(ARCHIVE_KEY) === "1";
+  const archiveBox = eyeToggle("Archiv anzeigen", sessionStorage.getItem(ARCHIVE_KEY) === "1");
 
   const datasets = [...new Set(reports.map((report) => classifyReport(report.id).dataset))].sort();
   const algorithms = [
@@ -69,10 +69,11 @@ export function reportFilterBar(el, reports, { reportLabel = "Bericht", stored =
   algorithmSelect.value = algorithms.includes(stored.algorithm) ? stored.algorithm : "all";
   modeSelect.value = ["all", "random", "optimizer"].includes(stored.mode) ? stored.mode : "all";
 
+  const headTools = el("span", { className: "icon-quiet-row" }, [archiveBox]);
   const reportField = el("div", { className: "control report-select" }, [
     el("div", { className: "report-field-head" }, [
       el("label", { text: reportLabel }),
-      el("label", { className: "archive-toggle", title: "Archivierte Berichte einblenden" }, [archiveBox]),
+      headTools,
     ]),
     reportSelect,
   ]);
@@ -127,5 +128,5 @@ export function reportFilterBar(el, reports, { reportLabel = "Bericht", stored =
     }
   }
 
-  return { bar, reportSelect, fill, values, onFilter, archiveBox };
+  return { bar, reportSelect, fill, values, onFilter, archiveBox, headTools };
 }

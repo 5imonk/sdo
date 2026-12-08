@@ -43,7 +43,7 @@ export function unmount() {
   unmountLogDock();
 }
 
-export async function mount(root) {
+export async function mount(root, pageMode = "trial") {
   algorithmUiReady = false;
   window.clearInterval(pollTimer);
   const [catalog, store] = await Promise.all([
@@ -114,12 +114,20 @@ export async function mount(root) {
 
   store.ui = store.ui || {};
   if (store.ui.place !== "github") store.ui.place = "local";
-  const placeSelect = el("select");
-  placeSelect.append(
-    el("option", { value: "local", text: "Lokal" }),
-    el("option", { value: "github", text: "GitHub Actions" }),
-  );
-  placeSelect.value = store.ui.place;
+  const placeLocal = el("button", { type: "button", className: "chip place-chip", text: "Lokal" });
+  const placeRemote = el("button", { type: "button", className: "chip place-chip", text: "Remote" });
+  function setPlace(value) {
+    store.ui.place = value === "github" ? "github" : "local";
+    placeLocal.classList.toggle("on", store.ui.place !== "github");
+    placeRemote.classList.toggle("on", store.ui.place === "github");
+    syncPlace();
+    refreshPreview();
+    persist(false);
+  }
+  placeLocal.addEventListener("click", () => setPlace("local"));
+  placeRemote.addEventListener("click", () => setPlace("github"));
+  placeLocal.classList.toggle("on", store.ui.place !== "github");
+  placeRemote.classList.toggle("on", store.ui.place === "github");
   const scenarioName = el("input", {
     type: "text",
     value: store.ui.scenario || "",
@@ -140,7 +148,6 @@ export async function mount(root) {
     return { key, input, wrap };
   });
   const remoteBar = el("div", { className: "controls" }, [
-    el("div", { className: "control" }, [el("label", { text: "Ort" }), placeSelect]),
     el("div", { className: "control", id: "scenario-name" }, [el("label", { text: "Szenario" }), scenarioName]),
     ...shardInputs.map((item) => item.wrap),
   ]);
@@ -159,9 +166,17 @@ export async function mount(root) {
   });
   const searchCount = el("span", { className: "meta" });
   searchCount.hidden = true;
+  const pageTitle = {
+    random: "Parameteranalyse",
+    optimizer: "Hyperparameter",
+    experiment: "Experiment",
+  }[pageMode] || "Trial";
   root.appendChild(
     el("div", { className: "view-header" }, [
-      el("h2", { text: "Ausführen" }),
+      el("div", { className: "title-row" }, [
+        el("h2", { text: pageTitle }),
+        el("span", { className: "place-chips" }, [placeLocal, placeRemote]),
+      ]),
       el("div", { className: "header-actions" }, [startBtn, stopBtn, searchCount]),
     ])
   );
@@ -247,11 +262,10 @@ export async function mount(root) {
   const searchMode = radioValue(
     "search-mode",
     [
-      ["random", "random"],
       ["tpe", "tpe"],
       ["de", "de"],
     ],
-    state.params.search === "off" ? state.params.search_method || "random" : state.params.search,
+    state.params.search === "de" ? "de" : "tpe",
     () => {
       state.params.search_method = searchMode.value;
       syncSearch({ swap: true });
@@ -857,6 +871,16 @@ export async function mount(root) {
   const testOffsetWrap = el("div", { className: "control" }, [paramLabel("test-score-offset", "test-score-offset", { for: "f-test-offset" }), testOffset]);
   const valFields = el("div", { className: "stack" });
   const testFields = el("div", { className: "stack" });
+  const experimentOn = el("input", { type: "checkbox" });
+  experimentOn.checked = pageMode !== "trial" && state.params.experiment === true;
+  experimentOn.addEventListener("click", (event) => event.stopPropagation());
+  experimentOn.addEventListener("change", () => {
+    syncSearch({ swap: true });
+    refreshPreview();
+    persist(true);
+  });
+  const experimentToggle = el("label", { className: "radio" }, [experimentOn, "an"]);
+  experimentToggle.addEventListener("click", (event) => event.stopPropagation());
   const experimentPanel = el("details", { className: "panel stack", open: "" }, [
     el("summary", { text: "Experiment" }),
     el("div", { className: "control" }, [paramLabel("Validierungsanteil", "val-fraction", { for: "f-val-fraction" }), valFraction]),
@@ -890,21 +914,6 @@ export async function mount(root) {
     refreshPreview();
     persist(true);
   });
-  const runKind = radioValue(
-    "run-kind",
-    [
-      ["single", "trial"],
-      ["search", "search"],
-      ["experiment", "experiment"],
-    ],
-    state.params.experiment ? "experiment" : state.params.search === "off" ? "single" : "search",
-    () => {
-      syncSearch({ swap: true });
-      refreshPreview();
-      persist(true);
-    }
-  );
-  bindHelp(runKind.wrap, "run-kind");
   const algorithmMode = radioValue("algorithm", ALGORITHMS, state.params.algorithm || "sdo", (value) => {
     state.params.algorithm = value;
     syncAlgorithms();
@@ -932,8 +941,7 @@ export async function mount(root) {
     algorithmChecks.appendChild(el("label", { className: "radio" }, [box, label]));
   }
   trialPanel.append(
-    heading("Auswertung", runKind.wrap),
-    algorithmMode.wrap,
+    heading("Auswertung", algorithmMode.wrap),
     algorithmChecks,
     trialControls.n_repeats,
     trialControls.score_offset,
@@ -1188,47 +1196,39 @@ export async function mount(root) {
   function syncSearch(opts = {}) {
     const prev = state.params.search;
     const prevExperiment = state.params.experiment === true;
-    const method = searchMode.value;
-    const kind = runKind.value;
-    const next = kind === "single" ? "off" : method;
-    state.params.search_method = method;
-    const slotFor = (mode, experiment) => (experiment ? "experiment" : mode === "off" ? "run" : "search");
-    const crossed = slotFor(prev, prevExperiment) !== slotFor(next, kind === "experiment");
+    const experiment = pageMode === "experiment";
+    const method = searchMode.value === "de" ? "de" : "tpe";
+    const next = pageMode === "trial" ? "off" : pageMode === "random" ? "random" : method;
+    state.params.search_method = pageMode === "random" ? "random" : method;
+    const slotFor = (mode, isExperiment) => (isExperiment ? "experiment" : mode === "off" ? "run" : "search");
+    const crossed = slotFor(prev, prevExperiment) !== slotFor(next, experiment);
     if (opts.swap && !restoring && crossed && state.selected.size === 1) {
       const id = [...state.selected][0];
-      const saved = sanitizeParams(store.datasets[id]?.[slotFor(next, kind === "experiment")]);
+      const saved = sanitizeParams(store.datasets[id]?.[slotFor(next, experiment)]);
       if (saved) {
         if (next === "off") saved.search = "off";
-        saved.experiment = kind === "experiment";
+        saved.experiment = experiment;
         restoring = true;
         applyStored(saved);
-        if (kind === "experiment") {
-          runKind.value = "experiment";
-          searchMode.value = next;
-          state.params.search = next;
-          state.params.experiment = true;
-          state.params.search_method = next;
-        } else if (next !== "off") {
-          runKind.value = "search";
-          searchMode.value = next;
-          state.params.search = next;
-          state.params.experiment = false;
-          state.params.search_method = next;
-        } else {
-          runKind.value = "single";
-          state.params.experiment = false;
-        }
+        state.params.search = next;
+        state.params.experiment = experiment;
+        state.params.search_method = state.params.search_method || method;
+        if (next === "tpe" || next === "de") searchMode.value = next;
+        experimentOn.checked = experiment;
         restoring = false;
         syncSearch();
         return;
       }
     }
     state.params.search = next;
-    state.params.experiment = kind === "experiment";
-    experimentPanel.hidden = kind !== "experiment";
-    placeEvalRows(kind === "experiment");
+    state.params.experiment = experiment;
+    experimentPanel.hidden = pageMode !== "experiment";
+    for (const node of experimentPanel.children) {
+      if (node.tagName !== "SUMMARY") node.hidden = !experiment;
+    }
+    placeEvalRows(experiment);
     syncAlgorithms();
-    if (kind === "experiment" && !prevExperiment) {
+    if (experiment && !prevExperiment) {
       state.params.metric = "ts";
       ensureComputeTs(true);
       if (!String(state.params.test_score_offset || "").trim()) {
@@ -1255,10 +1255,11 @@ export async function mount(root) {
     state.params.stop_plateau_rel = stopRel.value.trim();
     const searching = state.params.search !== "off";
     searchBar.hidden = !searching;
-    sampleWrap.hidden = method !== "random";
-    tpePanel.hidden = method !== "tpe";
-    dePanel.hidden = method !== "de";
-    stopPanel.hidden = method !== "tpe" && method !== "de";
+    searchMode.wrap.hidden = !searching || next === "random";
+    sampleWrap.hidden = next !== "random";
+    tpePanel.hidden = next !== "tpe";
+    dePanel.hidden = next !== "de";
+    stopPanel.hidden = next !== "tpe" && next !== "de";
     if (searching) {
       if (prev === "off") {
         savedScatter = {
@@ -1353,9 +1354,8 @@ export async function mount(root) {
   }
 
   function syncPlace() {
-    const github = placeSelect.value === "github";
-    remoteBar.hidden = false;
-    scenarioName.parentElement.hidden = !github;
+    const github = store.ui.place === "github";
+    remoteBar.hidden = !github;
     stopBtn.hidden = false;
     startBtn.textContent = "▶";
     startBtn.title = "Start";
@@ -1385,7 +1385,7 @@ export async function mount(root) {
       extra[`${item.key}_shards`] = count;
       store.ui[`${item.key}_shards`] = count;
     }
-    store.ui.place = placeSelect.value;
+    store.ui.place = store.ui.place === "github" ? "github" : "local";
     store.ui.scenario = scenarioName.value.trim();
     return extra;
   }
@@ -1445,8 +1445,9 @@ export async function mount(root) {
   function applyStored(next) {
     state.params = next;
     if (!next.arm_flags || typeof next.arm_flags !== "object") next.arm_flags = {};
-    runKind.value = next.experiment ? "experiment" : next.search === "off" ? "single" : "search";
-    searchMode.value = next.search === "off" ? next.search_method || "random" : next.search;
+    experimentOn.checked = pageMode === "experiment";
+    if (next.search === "de" || next.search === "tpe") searchMode.value = next.search;
+    else if (next.search_method === "de" || next.search_method === "tpe") searchMode.value = next.search_method;
     valFraction.value = next.val_fraction || "0.5";
     valOffset.value = next.score_offset ?? "";
     testOffset.value = next.test_score_offset || next.score_offset || "0";
@@ -1614,17 +1615,12 @@ export async function mount(root) {
     }
   }
 
-  placeSelect.addEventListener("change", () => {
-    store.ui.place = placeSelect.value;
-    persist(false);
-    syncPlace();
-  });
   scenarioName.addEventListener("change", () => {
     store.ui.scenario = scenarioName.value.trim();
     persist(false);
   });
   startBtn.addEventListener("click", async () => {
-    if (placeSelect.value === "github") {
+    if (store.ui.place === "github") {
       const mode = await askGithubAction();
       if (mode == null) return;
       try {

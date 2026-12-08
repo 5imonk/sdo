@@ -1,5 +1,7 @@
 import { boxChart, colorAt, destroyChart, el, formatDuration, spanWantsLog } from "../charts.js";
 import { loadCsv } from "../csv.js";
+import { askDelete, askRestore } from "../dialog.js";
+import { eyeToggle, iconButton } from "../icons.js";
 
 const KPIS = [
   ["ari", "ARI"],
@@ -34,6 +36,8 @@ export function unmount() {
   timeChart = null;
 }
 
+const EXP_ARCHIVE_KEY = "sdo-show-experiment-archive";
+
 export async function mount(root) {
   root.appendChild(
     el("div", { className: "view-header" }, [
@@ -58,21 +62,29 @@ export async function mount(root) {
   }
 
   const experiment = el("select");
-  for (const item of items) {
-    const origin = item.source === "remote" ? `CI ${item.run_id}` : "lokal";
-    experiment.appendChild(el("option", { value: item.id, text: `${origin} · ${item.id}` }));
-  }
+  const showArchive = eyeToggle("Archiv anzeigen", sessionStorage.getItem(EXP_ARCHIVE_KEY) === "1");
+  const dataset = el("select");
   const phase = el("select");
   phase.append(el("option", { value: "test", text: "Test" }), el("option", { value: "validation", text: "Validation" }));
   const kpi = el("select");
   for (const [value, label] of KPIS) kpi.appendChild(el("option", { value, text: label }));
   const agg = el("select");
   for (const [value, label] of AGGS) agg.appendChild(el("option", { value, text: label }));
-  const param = el("input", { type: "number", step: "any" });
+  const param = el("input", { type: "text" });
 
+  const archive = iconButton("archive", { title: "Archivieren" });
+  const restore = iconButton("restore", { title: "Wiederherstellen" });
+  const remove = iconButton("trash", { title: "Löschen", danger: true, gap: true });
   root.appendChild(
     el("div", { className: "controls" }, [
-      field("Experiment", experiment, "report-select"),
+      el("div", { className: "control report-select" }, [
+        el("div", { className: "report-field-head" }, [
+          el("label", { text: "Experiment" }),
+          el("span", { className: "icon-quiet-row" }, [showArchive, archive, restore, remove]),
+        ]),
+        experiment,
+      ]),
+      field("Datensatz", dataset),
       field("Phase", phase),
       field("KPI", kpi),
       field("Aggregator", agg),
@@ -172,7 +184,7 @@ export async function mount(root) {
       rows
         .filter((row) => file == null || row.file === file)
         .map((row) => Number(row.elapsed_s))
-        .filter((n) => Number.isFinite(n) && n > 0);
+        .filter((n) => Number.isFinite(n) && n >= 0);
     const timeBoxes = arms.map((arm) => {
       const rows = arm[phase.value] || [];
       return files.map((file) => fiveNumber(timeValues(rows, file)));
@@ -214,38 +226,154 @@ export async function mount(root) {
     timeTable.replaceChildren(timeRows);
   }
 
+  function fillDatasets(item) {
+    const previous = dataset.value;
+    const sets = item?.datasets?.length
+      ? item.datasets
+      : item
+        ? [{ id: item.id, budget: item.budget, arms: item.arms || [] }]
+        : [];
+    dataset.replaceChildren(el("option", { value: "all", text: "alle" }));
+    for (const set of sets) dataset.appendChild(el("option", { value: set.id, text: set.id }));
+    dataset.value = [...dataset.options].some((option) => option.value === previous) ? previous : "all";
+    dataset.parentElement.hidden = sets.length < 2;
+  }
+
   async function load() {
     open = false;
-    const item = items.find((row) => row.id === experiment.value) || items[0];
-    const budget = (await loadCsv("/" + item.budget)).rows[0] || {};
+    const item = items.find((row) => row.id === experiment.value);
+    if (!item) {
+      budgetLine.textContent = "";
+      arms = [];
+      render();
+      return;
+    }
+    fillDatasets(item);
+    const sets = (item.datasets || []).filter((set) => dataset.value === "all" || set.id === dataset.value);
+    const chosen = sets[0];
+    const budget = chosen ? (await loadCsv("/" + chosen.budget)).rows[0] || {} : {};
     const done = budget.trials_done && budget.trials_done !== budget.n_trials
       ? `${budget.trials_done}/${budget.n_trials}`
       : budget.n_trials;
     const stopped = budget.stop_reason ? ` · Stopp ${budget.stop_reason}` : "";
-    budgetLine.textContent = `${done} Trials${stopped} · ${budget.search} · Seed ${budget.search_seed} · Validierung ${budget.val_fraction} auf ${budget.val_metric} (${budget.val_repeat_agg} ${budget.val_repeat_agg_param}) · ${budget.n_repeats} Seeds`;
+    budgetLine.textContent = `${done || "–"} Trials${stopped} · ${budget.search || "–"} · Seed ${budget.search_seed || "–"} · Validierung ${budget.val_fraction || "–"} auf ${budget.val_metric || "–"} (${budget.val_repeat_agg || "–"} ${budget.val_repeat_agg_param || ""}) · ${budget.n_repeats || "–"} Seeds`;
     if ([...kpi.options].some((option) => option.value === budget.val_metric)) kpi.value = budget.val_metric;
     if (budget.val_repeat_agg) agg.value = budget.val_repeat_agg;
     param.value = budget.val_repeat_agg_param ?? "";
-    arms = [];
-    for (const arm of item.arms) {
-      arms.push({
-        name: arm.name,
-        test: arm.test ? (await loadCsv("/" + arm.test)).rows : [],
-        validation: arm.validation ? (await loadCsv("/" + arm.validation)).rows : [],
-      });
+    const prefix = sets.length > 1;
+    const byName = new Map();
+    for (const set of sets) {
+      for (const arm of set.arms || []) {
+        if (!byName.has(arm.name)) byName.set(arm.name, { name: arm.name, test: [], validation: [] });
+        const bucket = byName.get(arm.name);
+        for (const phaseName of ["test", "validation"]) {
+          if (!arm[phaseName]) continue;
+          const rows = (await loadCsv("/" + arm[phaseName])).rows;
+          for (const row of rows) {
+            bucket[phaseName].push(prefix && row.file ? { ...row, file: `${set.id}/${row.file}` } : row);
+          }
+        }
+      }
     }
+    arms = [...byName.values()];
     render();
   }
 
-  for (const node of [phase, kpi, agg, param]) {
+  for (const node of [phase, kpi, agg, param, dataset]) {
     node.addEventListener("change", render);
     node.addEventListener("input", render);
   }
   experiment.addEventListener("change", () => {
+    dataset.value = "all";
     load().catch((err) => {
       tableHost.replaceChildren(el("div", { className: "msg warn", text: String(err) }));
     });
   });
+  function fillExperiments(preferred) {
+    const visible = items.filter((item) => showArchive.checked || !item.archived);
+    const current = preferred ?? experiment.value;
+    experiment.replaceChildren();
+    if (!visible.length) {
+      experiment.appendChild(el("option", { value: "", text: "kein Experiment" }));
+      syncDispose();
+      return;
+    }
+    for (const item of visible) {
+      const origin = item.source === "remote" ? `CI ${item.run_id}` : "lokal";
+      const label = item.archived ? `${origin} · ${item.id} (Archiv)` : `${origin} · ${item.id}`;
+      experiment.appendChild(el("option", { value: item.id, text: label }));
+    }
+    experiment.value = visible.some((item) => item.id === current) ? current : visible[0].id;
+    syncDispose();
+  }
+  function syncDispose() {
+    const item = items.find((row) => row.id === experiment.value);
+    archive.hidden = !item || item.archived;
+    restore.hidden = !item || !item.archived;
+    remove.hidden = !item;
+  }
+  experiment.addEventListener("change", syncDispose);
+  showArchive.addEventListener("change", () => {
+    sessionStorage.setItem(EXP_ARCHIVE_KEY, showArchive.checked ? "1" : "0");
+    fillExperiments();
+    load().catch((err) => {
+      tableHost.replaceChildren(el("div", { className: "msg warn", text: String(err) }));
+    });
+  });
+  archive.addEventListener("click", async () => {
+    const item = items.find((row) => row.id === experiment.value);
+    if (!item || item.archived) return;
+    const res = await fetch("/api/experiment/archive", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ id: item.id }),
+    });
+    const body = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      window.alert(body.error || "Archivieren fehlgeschlagen.");
+      return;
+    }
+    location.reload();
+  });
+  restore.addEventListener("click", async () => {
+    const item = items.find((row) => row.id === experiment.value);
+    if (!item?.archived) return;
+    const liveId = item.id.replace(/^archive\//, "");
+    const occupied = items.some((row) => row.id === liveId && !row.archived);
+    let displaced = null;
+    if (occupied) {
+      displaced = await askRestore(liveId);
+      if (!displaced) return;
+    }
+    const res = await fetch("/api/experiment/restore", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ id: item.id, displaced }),
+    });
+    const body = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      window.alert(body.error || "Wiederherstellen fehlgeschlagen.");
+      return;
+    }
+    location.reload();
+  });
+  remove.addEventListener("click", async () => {
+    const item = items.find((row) => row.id === experiment.value);
+    if (!item) return;
+    if (!(await askDelete(item.id))) return;
+    const res = await fetch("/api/experiment/delete", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ id: item.id }),
+    });
+    const body = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      window.alert(body.error || "Löschen fehlgeschlagen.");
+      return;
+    }
+    location.reload();
+  });
+  fillExperiments();
   await load();
 }
 

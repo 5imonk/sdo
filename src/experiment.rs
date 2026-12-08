@@ -159,14 +159,15 @@ pub struct SeedRow {
     pub ts: f64,
     pub roc: f64,
     pub ap: f64,
+    pub elapsed_s: f64,
 }
 
 pub fn write_seeds(dir: &Path, name: &str, rows: &[SeedRow]) -> Result<()> {
     fs::create_dir_all(dir)?;
-    let mut csv = String::from("file,seed,ari,nmi,purity,ts,outlier_roc_auc,outlier_ap\n");
+    let mut csv = String::from("file,seed,ari,nmi,purity,ts,outlier_roc_auc,outlier_ap,elapsed_s\n");
     for row in rows {
         csv.push_str(&format!(
-            "{},{},{},{},{},{},{},{}\n",
+            "{},{},{},{},{},{},{},{},{}\n",
             csv_cell(&row.file),
             row.seed,
             fmt(row.ari),
@@ -175,6 +176,7 @@ pub fn write_seeds(dir: &Path, name: &str, rows: &[SeedRow]) -> Result<()> {
             fmt(row.ts),
             fmt(row.roc),
             fmt(row.ap),
+            fmt(row.elapsed_s),
         ));
     }
     fs::write(dir.join(name), csv)?;
@@ -242,6 +244,7 @@ pub fn take_validation(dir: &Path) -> Result<(usize, usize, Vec<SeedRow>)> {
     let ts_i = dcol("ts")?;
     let roc_i = dcol("outlier_roc_auc")?;
     let ap_i = dcol("outlier_ap")?;
+    let elapsed_i = dheader.iter().position(|h| *h == "elapsed_s");
     let cell = |cells: &[&str], idx: usize| -> f64 {
         cells.get(idx).and_then(|v| v.parse().ok()).unwrap_or(f64::NAN)
     };
@@ -268,6 +271,9 @@ pub fn take_validation(dir: &Path) -> Result<(usize, usize, Vec<SeedRow>)> {
             ts: cell(&cells, ts_i),
             roc: cell(&cells, roc_i),
             ap: cell(&cells, ap_i),
+            elapsed_s: elapsed_i
+                .and_then(|idx| cells.get(idx).and_then(|v| v.parse().ok()))
+                .unwrap_or(f64::NAN),
         });
     }
 

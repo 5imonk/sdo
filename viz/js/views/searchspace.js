@@ -17,7 +17,7 @@ import {
   REPEAT_AGG_HELP,
   REPEAT_AGGS,
 } from "../params.js";
-import { reportFilterBar } from "../report-path.js";
+import { classifyReport, reportFilterBar } from "../report-path.js";
 import {
   hpColumns,
   METRIC_KEYS,
@@ -148,10 +148,12 @@ export async function mount(root) {
     hpCorr: null,
     hpPar: null,
     eval: evalState(stored),
+    hpLocal: stored.hpLocal && typeof stored.hpLocal === "object" ? stored.hpLocal : {},
     ...stored,
     compare: typeof stored.compare === "string" ? stored.compare : "",
   };
   ui.eval = evalState(stored);
+  ui.hpLocal = stored.hpLocal && typeof stored.hpLocal === "object" ? stored.hpLocal : {};
   if (!ui.primary && Array.isArray(stored.selected) && stored.selected.length) {
     ui.primary = stored.selected[0];
   }
@@ -238,7 +240,9 @@ export async function mount(root) {
   }
 
   function readEval(key) {
-    const spec = { ...EVAL_DEFAULT, ...(ui.eval[key] || {}) };
+    const base = String(key).split("::")[0];
+    const spec = { ...EVAL_DEFAULT, ...(ui.eval[base] || {}) };
+    if (key !== base) Object.assign(spec, ui.eval[key] || {});
     const maxRateRaw = String(spec.maxRate ?? "").trim();
     const maxRate = maxRateRaw === "" ? Infinity : Number(maxRateRaw);
     const topRaw = String(spec.topFrac ?? "").trim();
@@ -286,6 +290,7 @@ export async function mount(root) {
       hpImportance: ui.hpImportance,
       hpCorr: ui.hpCorr,
       hpPar: ui.hpPar,
+      hpLocal: ui.hpLocal,
     });
   }
 
@@ -321,19 +326,42 @@ export async function mount(root) {
       trials,
       keys,
       notes,
+      logScale: String(data.report.replay?.log_scale || "")
+        .split(/[^A-Za-z0-9_]+/)
+        .filter((token) => token && token !== "none"),
     };
   }
 
-  async function loadPair(spec) {
-    const primaryReport = reportById(reportSelect.value);
-    const series = [await seriesFor(primaryReport, 0, spec)];
-    const compareReport = ui.compare ? reportById(ui.compare) : null;
-    if (compareReport) series.push(await seriesFor(compareReport, 1, spec));
+  function pairIds() {
+    const ids = [reportSelect.value];
+    if (ui.compare && ui.compare !== reportSelect.value) ids.push(ui.compare);
+    return ids.filter(Boolean);
+  }
+
+  function willSplit(same) {
+    const ids = pairIds();
+    if (ids.length < 2) return false;
+    return !same({ id: ids[0] }, { id: ids[1] });
+  }
+
+  function evalKeyFor(base, id, split) {
+    return split ? `${base}::${id}` : base;
+  }
+
+  async function loadPair(base, split) {
+    const ids = pairIds();
+    const series = [];
+    for (let i = 0; i < ids.length; i += 1) {
+      const report = reportById(ids[i]);
+      if (!report) continue;
+      series.push(await seriesFor(report, i, readEval(evalKeyFor(base, ids[i], split))));
+    }
     return series;
   }
 
   function syncArchive(source, target) {
     target.archiveBox.checked = source.archiveBox.checked;
+    target.archiveBox.classList.toggle("on", source.archiveBox.checked);
   }
 
   async function refresh() {
@@ -433,20 +461,66 @@ export async function mount(root) {
 
   await refresh();
 
-  function toggleKey(listName, key, on) {
-    const current = new Set(ui[listName]);
+  function toggleKey(listName, key, on, owner) {
+    const current = new Set(owner);
     if (on) current.add(key);
     else current.delete(key);
-    ui[listName] = primaryKeys().filter((k) => current.has(k));
+    const next = primaryKeys().filter((item) => current.has(item));
+    owner.splice(0, owner.length, ...next);
     refresh();
   }
 
-  function hpPicker(listName) {
+  function localList(listName, id, split) {
+    if (!split) return ui[listName];
+    const key = `${listName}::${id}`;
+    if (!Array.isArray(ui.hpLocal[key])) ui.hpLocal[key] = [...(ui[listName] || [])];
+    return ui.hpLocal[key];
+  }
+
+  function localChoice(field, id, split) {
+    if (!split) return ui[field];
+    const key = `${field}::${id}`;
+    if (ui.hpLocal[key] == null || ui.hpLocal[key] === "") ui.hpLocal[key] = ui[field];
+    return ui.hpLocal[key];
+  }
+
+  function broadcastList(listName, values) {
+    ui[listName] = [...values];
+    for (const key of Object.keys(ui.hpLocal)) {
+      if (key.startsWith(`${listName}::`)) ui.hpLocal[key] = [...values];
+    }
+    refresh();
+  }
+
+  function broadcastChoice(field, value) {
+    ui[field] = value;
+    for (const key of Object.keys(ui.hpLocal)) {
+      if (key.startsWith(`${field}::`)) ui.hpLocal[key] = value;
+    }
+    refresh();
+  }
+
+  function spreadButton(title, onClick) {
+    const icon = el("button", {
+      type: "button",
+      className: "eval-broadcast",
+      title,
+      text: "⇉",
+    });
+    icon.addEventListener("click", (event) => {
+      event.preventDefault();
+      onClick();
+    });
+    return icon;
+  }
+
+  function hpPicker(listName, id, split) {
+    const owner = localList(listName, id, split);
     const box = el("div", { className: "hp-picker" });
     for (const key of primaryKeys()) {
       const cb = el("input", { type: "checkbox", value: key });
-      cb.checked = ui[listName].includes(key);
-      cb.addEventListener("change", () => toggleKey(listName, key, cb.checked));
+      cb.checked = owner.includes(key);
+      cb.addEventListener("change", () => toggleKey(listName, key, cb.checked, owner));
       box.appendChild(
         el("label", { className: "hp-check" }, [
           cb,
@@ -454,7 +528,28 @@ export async function mount(root) {
         ])
       );
     }
-    return box;
+    return el("div", { className: "param-own" }, [
+      box,
+      spreadButton("Parameter auf alle Grafiken setzen", () => broadcastList(listName, owner)),
+    ]);
+  }
+
+  function hpSelect(field, id, split, keys) {
+    const select = el("select");
+    for (const key of keys) {
+      select.appendChild(el("option", { value: key, text: HP_LABEL[key] || key }));
+    }
+    const current = localChoice(field, id, split);
+    if ([...select.options].some((option) => option.value === current)) select.value = current;
+    select.addEventListener("change", () => {
+      if (split) ui.hpLocal[`${field}::${id}`] = select.value;
+      else ui[field] = select.value;
+      refresh();
+    });
+    return el("span", { className: "param-own" }, [
+      select,
+      spreadButton("Parameter auf alle Grafiken setzen", () => broadcastChoice(field, select.value)),
+    ]);
   }
 
   function evalPanel(key) {
@@ -510,8 +605,17 @@ export async function mount(root) {
       const next = snapshot();
       for (const other of EVAL_KEYS) {
         if (field === "topFrac" && !TOP_FRAC_KEYS.has(other)) continue;
-        const prev = { ...EVAL_DEFAULT, ...(ui.eval[other] || {}) };
-        writeEval(other, { ...prev, [field]: next[field] });
+        const keys = Object.keys(ui.eval).filter((stored) => stored === other || stored.startsWith(`${other}::`));
+        if (!keys.includes(other)) keys.push(other);
+        for (const stored of keys) {
+          const base = stored.split("::")[0];
+          const prev = {
+            ...EVAL_DEFAULT,
+            ...(ui.eval[base] || {}),
+            ...(stored === base ? {} : ui.eval[stored] || {}),
+          };
+          writeEval(stored, { ...prev, [field]: next[field] });
+        }
       }
       refresh();
     }
@@ -584,124 +688,139 @@ export async function mount(root) {
   }
 
   async function renderHistogram(host) {
-    const spec = readEval("hist");
-    const series = await loadPair(spec);
-    const wrap = el("div", { className: "plot" });
-    const canvas = el("canvas");
-    wrap.appendChild(canvas);
-    host.appendChild(
-      section(`Score-Verteilung (${spec.metricLabel}, ≥ ${spec.topFrac} × best)`, wrap, el("div", { className: "section-tools" }, [
-        evalPanel("hist"),
-      ]))
-    );
-    const filtered = series.map((s) => ({ ...s, trials: topFraction(s.trials, spec.topFrac) }));
-    const allScores = filtered.flatMap((s) => s.trials.map((t) => t.score)).filter(Number.isFinite);
-    const { centers, edges } = histogramBins(allScores, 20);
-    if (!centers.length) {
-      wrap.replaceChildren(el("div", { className: "meta", text: "Keine Scores nach Filter." }));
-      return;
-    }
-    const labels = centers.map((c) => c.toFixed(2));
-    const width = edges[1] - edges[0];
-    const datasets = filtered.map((s) => {
-      const shared = new Array(centers.length).fill(0);
-      for (const t of s.trials) {
-        if (!Number.isFinite(t.score)) continue;
-        let i = Math.floor((t.score - edges[0]) / width);
-        if (i >= shared.length) i = shared.length - 1;
-        if (i < 0) i = 0;
-        shared[i]++;
+    const splitOn = willSplit(sameDataset);
+    const series = await loadPair("hist", splitOn);
+    const groups = chartGroups(series, sameDataset);
+    const split = openSplit();
+    for (const group of groups) {
+      const own = groups.length > 1;
+      const spec = readEval(evalKeyFor("hist", group[0].id, own));
+      const wrap = el("div", { className: "plot" });
+      const canvas = el("canvas");
+      wrap.appendChild(canvas);
+      const title = `Score-Verteilung (${spec.metricLabel}, ≥ ${spec.topFrac} × best)`;
+      split.add(
+        section(own ? `${title} · ${group[0].label}` : title, wrap, el("div", { className: "section-tools" }, [
+          evalPanel(evalKeyFor("hist", group[0].id, own)),
+        ]))
+      );
+      const filtered = group.map((s) => ({ ...s, trials: topFraction(s.trials, spec.topFrac) }));
+      const allScores = filtered.flatMap((s) => s.trials.map((t) => t.score)).filter(Number.isFinite);
+      const { centers, edges } = histogramBins(allScores, 20);
+      if (!centers.length) {
+        wrap.replaceChildren(el("div", { className: "meta", text: "Keine Scores nach Filter." }));
+        continue;
       }
-      return { label: s.label, data: shared, color: s.color };
-    });
-    charts.push(histogramChart(canvas.getContext("2d"), { labels, datasets, xTitle: spec.metricLabel }));
+      const labels = centers.map((c) => c.toFixed(2));
+      const width = edges[1] - edges[0];
+      const datasets = filtered.map((s) => {
+        const shared = new Array(centers.length).fill(0);
+        for (const t of s.trials) {
+          if (!Number.isFinite(t.score)) continue;
+          let i = Math.floor((t.score - edges[0]) / width);
+          if (i >= shared.length) i = shared.length - 1;
+          if (i < 0) i = 0;
+          shared[i]++;
+        }
+        return { label: s.label, data: shared, color: s.color };
+      });
+      charts.push(histogramChart(canvas.getContext("2d"), { labels, datasets, xTitle: spec.metricLabel }));
+    }
+    split.mount(host);
   }
 
   async function renderScatter(host) {
-    const spec = readEval("scatter");
-    const series = await loadPair(spec);
-    const scatterHpSelect = el("select");
-    for (const key of primaryKeys()) {
-      scatterHpSelect.appendChild(el("option", { value: key, text: HP_LABEL[key] || key }));
-    }
-    scatterHpSelect.value = ui.scatterHp;
-    scatterHpSelect.addEventListener("change", () => {
-      ui.scatterHp = scatterHpSelect.value;
-      refresh();
+    const splitOn = willSplit(sameDataset);
+    const series = await loadPair("scatter", splitOn);
+    const groups = chartGroups(series, sameDataset);
+    const split = openSplit();
+    groups.forEach((group) => {
+      const own = groups.length > 1;
+      const spec = readEval(evalKeyFor("scatter", group[0].id, own));
+      const hpKey = localChoice("scatterHp", group[0].id, own);
+      const hpLabel = HP_LABEL[hpKey] || hpKey;
+      const wrap = el("div", { className: "plot" });
+      const canvas = el("canvas");
+      wrap.appendChild(canvas);
+      const title = `Param × Score (${hpLabel}, ≥ ${spec.topFrac} × best)`;
+      split.add(
+        section(own ? `${title} · ${group[0].label}` : title, wrap, el("div", { className: "section-tools" }, [
+          el("label", { className: "section-field" }, [
+            el("span", { text: "Parameter" }),
+            hpSelect("scatterHp", group[0].id, own, primaryKeys()),
+          ]),
+          evalPanel(evalKeyFor("scatter", group[0].id, own)),
+        ]))
+      );
+      charts.push(
+        scatterChart(canvas.getContext("2d"), {
+          datasets: scatterDatasets(
+            group.map((item) => ({ ...item, trials: topFraction(item.trials, spec.topFrac) })),
+            hpKey
+          ),
+          xTitle: hpLabel,
+          yTitle: spec.metricLabel,
+          xLog: loggedParam(group, hpKey) || LOG_HINT.has(hpKey),
+        })
+      );
     });
-    const hpKey = ui.scatterHp;
-    const wrap = el("div", { className: "plot" });
-    const canvas = el("canvas");
-    wrap.appendChild(canvas);
-    const hpLabel = HP_LABEL[hpKey] || hpKey;
-    host.appendChild(
-      section(`Param × Score (${hpLabel}, ≥ ${spec.topFrac} × best)`, wrap, el("div", { className: "section-tools" }, [
-        el("label", { className: "section-field" }, [
-          el("span", { text: "Parameter" }),
-          scatterHpSelect,
-        ]),
-        evalPanel("scatter"),
-      ]))
-    );
-    charts.push(
-      scatterChart(canvas.getContext("2d"), {
-        datasets: scatterDatasets(
-          series.map((item) => ({ ...item, trials: topFraction(item.trials, spec.topFrac) })),
-          hpKey
-        ),
-        xTitle: hpLabel,
-        yTitle: spec.metricLabel,
-        xLog: LOG_HINT.has(hpKey),
-      })
-    );
+    split.mount(host);
   }
 
   async function renderImportance(host) {
-    const spec = readEval("importance");
-    const series = await loadPair(spec);
-    const wrap = el("div", { className: "plot plot-tall" });
-    const canvas = el("canvas");
-    wrap.appendChild(canvas);
-    host.appendChild(
-      section(
-        `Parameter-Importance (|OLS|, Score ≥ ${spec.topFrac} × best)`,
-        wrap,
-        el("div", { className: "section-tools" }, [
-          el("div", { className: "section-tool" }, [
-            el("div", { className: "tool-label", text: "Parameter" }),
-            hpPicker("hpImportance"),
-          ]),
-          evalPanel("importance"),
-        ])
-      )
-    );
-    const keys = ui.hpImportance;
-    if (!keys.length) {
-      wrap.replaceChildren(el("div", { className: "meta", text: "Mindestens einen Parameter wählen." }));
-      return;
-    }
-    const labels = keys.map((k) => HP_LABEL[k] || k);
-    const datasets = series.map((s) => {
-      const top = olsImportance(topFraction(s.trials, spec.topFrac), keys);
-      const byKey = Object.fromEntries(top.map((r) => [r.key, r.weight]));
-      const raw = keys.map((k) => byKey[k] || 0);
-      const max = Math.max(...raw, 0);
-      return {
-        label: s.label,
-        data: max > 0 ? raw.map((v) => v / max) : raw,
-        color: s.color,
-      };
+    const splitOn = willSplit(sameAlgorithm);
+    const series = await loadPair("importance", splitOn);
+    const groups = chartGroups(series, sameAlgorithm);
+    const split = openSplit();
+    groups.forEach((group) => {
+      const own = groups.length > 1;
+      const spec = readEval(evalKeyFor("importance", group[0].id, own));
+      const keys = localList("hpImportance", group[0].id, own);
+      const wrap = el("div", { className: "plot plot-tall" });
+      const canvas = el("canvas");
+      wrap.appendChild(canvas);
+      const title = `Parameter-Importance (|OLS|, Score ≥ ${spec.topFrac} × best)`;
+      split.add(
+        section(
+          own ? `${title} · ${group[0].label}` : title,
+          wrap,
+          el("div", { className: "section-tools" }, [
+            el("div", { className: "section-tool" }, [
+              el("div", { className: "tool-label", text: "Parameter" }),
+              hpPicker("hpImportance", group[0].id, own),
+            ]),
+            evalPanel(evalKeyFor("importance", group[0].id, own)),
+          ])
+        )
+      );
+      if (!keys.length) {
+        wrap.replaceChildren(el("div", { className: "meta", text: "Mindestens einen Parameter wählen." }));
+        return;
+      }
+      const labels = keys.map((k) => HP_LABEL[k] || k);
+      const datasets = group.map((s) => {
+        const top = olsImportance(topFraction(s.trials, spec.topFrac), keys);
+        const byKey = Object.fromEntries(top.map((r) => [r.key, r.weight]));
+        const raw = keys.map((k) => byKey[k] || 0);
+        const max = Math.max(...raw, 0);
+        return {
+          label: s.label,
+          data: max > 0 ? raw.map((v) => v / max) : raw,
+          color: s.color,
+        };
+      });
+      charts.push(
+        barChart(canvas.getContext("2d"), {
+          labels,
+          datasets,
+          yTitle: "relative importance",
+          suggestedMin: 0,
+          suggestedMax: 1,
+          horizontal: true,
+        })
+      );
     });
-    charts.push(
-      barChart(canvas.getContext("2d"), {
-        labels,
-        datasets,
-        yTitle: "relative importance",
-        suggestedMin: 0,
-        suggestedMax: 1,
-        horizontal: true,
-      })
-    );
+    split.mount(host);
   }
 
   async function renderRuntime(host) {
@@ -717,72 +836,73 @@ export async function mount(root) {
       const keys = hpColumns(data.headers);
       const trials = joinTrials(data.searchRows, new Map(), keys).filter((t) => Number.isFinite(t.elapsed));
       series.push({
+        id: data.report.id,
         label: data.report.id,
         color: colorAt(i),
         trials,
+        logScale: String(data.report.replay?.log_scale || "")
+          .split(/[^A-Za-z0-9_]+/)
+          .filter((token) => token && token !== "none"),
       });
     }
-    const hpKey = ui.runtimeHp;
-    const hpSelect = el("select");
-    for (const key of currentKeys) {
-      hpSelect.appendChild(el("option", { value: key, text: HP_LABEL[key] || key }));
-    }
-    if ([...hpSelect.options].some((option) => option.value === hpKey)) hpSelect.value = hpKey;
-    hpSelect.addEventListener("change", () => {
-      ui.runtimeHp = hpSelect.value;
-      refresh();
+    const groups = chartGroups(series, sameDataset);
+    const splitBox = openSplit();
+    const own = groups.length > 1;
+    groups.forEach((group) => {
+      const hpKey = localChoice("runtimeHp", group[0].id, own);
+      const hpLabel = HP_LABEL[hpKey] || hpKey;
+      const wrap = el("div", { className: "runtime-layout" });
+      const plot = el("div", { className: "plot plot-tall" });
+      const canvas = el("canvas");
+      plot.appendChild(canvas);
+      const tableWrap = el("div", { className: "table-wrap" });
+      wrap.append(plot, tableWrap);
+      const title = "Laufzeit × Parameter (alle Trials)";
+      splitBox.add(
+        section(
+          own ? `${title} · ${group[0].label}` : title,
+          wrap,
+          el("div", { className: "section-tools" }, [
+            el("label", { className: "section-field" }, [
+              el("span", { text: "Parameter" }),
+              hpSelect("runtimeHp", group[0].id, own, currentKeys),
+            ]),
+          ])
+        )
+      );
+      const log = loggedParam(group, hpKey);
+      const points = group.map((s) =>
+        s.trials
+          .filter((t) => Number.isFinite(t.hparams[hpKey]) && t.elapsed > 0)
+          .map((t) => ({ x: t.hparams[hpKey], y: t.elapsed }))
+      );
+      const yLog = spanWantsLog(points.flatMap((rows) => rows.map((p) => p.y)));
+      charts.push(
+        scatterChart(canvas.getContext("2d"), {
+          datasets: group.map((s, i) => ({
+            label: s.label,
+            data: points[i],
+            color: s.color,
+          })),
+          xTitle: hpLabel,
+          yTitle: yLog ? "Laufzeit (log)" : "Laufzeit",
+          xLog: log,
+          yLog,
+          ySuggestedMax: null,
+        })
+      );
+      const prepared = group.map((item) => ({
+        ...item,
+        trials: bucketTrials(item.trials, hpKey, log),
+      }));
+      tableWrap.appendChild(runtimeTable(prepared, hpKey, hpLabel));
     });
-    const hpLabel = HP_LABEL[hpKey] || hpKey;
-    const wrap = el("div", { className: "runtime-layout" });
-    const plot = el("div", { className: "plot plot-tall" });
-    const canvas = el("canvas");
-    plot.appendChild(canvas);
-    const tableWrap = el("div", { className: "table-wrap" });
-    wrap.append(plot, tableWrap);
-    host.appendChild(
-      section(
-        "Laufzeit × Parameter (alle Trials)",
-        wrap,
-        el("div", { className: "section-tools" }, [
-          el("label", { className: "section-field" }, [
-            el("span", { text: "Parameter" }),
-            hpSelect,
-          ]),
-        ])
-      )
-    );
-    const points = series.map((s) =>
-      s.trials
-        .filter((t) => Number.isFinite(t.hparams[hpKey]) && t.elapsed > 0)
-        .map((t) => ({ x: t.hparams[hpKey], y: t.elapsed }))
-    );
-    const yLog = spanWantsLog(points.flatMap((rows) => rows.map((p) => p.y)));
-    charts.push(
-      scatterChart(canvas.getContext("2d"), {
-        datasets: series.map((s, i) => ({
-          label: s.label,
-          data: points[i],
-          color: s.color,
-        })),
-        xTitle: hpLabel,
-        yTitle: yLog ? "Laufzeit (log)" : "Laufzeit",
-        xLog: LOG_HINT.has(hpKey),
-        yLog,
-        ySuggestedMax: null,
-      })
-    );
-    tableWrap.appendChild(runtimeTable(series, hpKey, hpLabel));
+    splitBox.mount(host);
   }
 
   function runtimeTable(series, hpKey, hpLabel) {
     const groups = series.map((s) => groupElapsed(s.trials, hpKey));
     const unique = new Set(groups.flatMap((rows) => rows.map((row) => row.x)));
-    if (unique.size > 24) {
-      return el("div", {
-        className: "meta",
-        text: `${unique.size} verschiedene ${hpLabel}-Werte — die Tabelle zeigt nur diskrete Stufen, der Scatter bleibt die Ansicht.`,
-      });
-    }
     const xs = [...unique].sort((a, b) => a - b);
     const table = el("table", { className: "data" });
     const head = [el("th", { text: hpLabel })];
@@ -810,8 +930,7 @@ export async function mount(root) {
     return table;
   }
 
-  function heatmapBlock(series, frac) {
-    const keys = ui.hpCorr;
+  function heatmapBlock(series, frac, keys) {
     const top = topFraction(series.trials, frac);
     const block = el("div", { className: "heatmap-block" });
     block.appendChild(el("h4", { text: `${series.label} · n=${top.length}` }));
@@ -827,26 +946,34 @@ export async function mount(root) {
   }
 
   async function renderHeatmaps(host) {
-    const spec = readEval("corr");
-    const series = await loadPair(spec);
-    const blocks = series.map((item) => heatmapBlock(item, spec.topFrac));
-    host.appendChild(
-      section(
-        `Korrelationen (Score ≥ ${spec.topFrac} × best)`,
-        sideBySide(blocks),
-        el("div", { className: "section-tools" }, [
-          el("div", { className: "section-tool" }, [
-            el("div", { className: "tool-label", text: "Parameter" }),
-            hpPicker("hpCorr"),
-          ]),
-          evalPanel("corr"),
-        ])
-      )
-    );
+    const splitOn = willSplit(sameAlgorithm);
+    const series = await loadPair("corr", splitOn);
+    const groups = chartGroups(series, sameAlgorithm);
+    const split = openSplit();
+    groups.forEach((group) => {
+      const own = groups.length > 1;
+      const spec = readEval(evalKeyFor("corr", group[0].id, own));
+      const keys = localList("hpCorr", group[0].id, own);
+      const blocks = group.map((item) => heatmapBlock(item, spec.topFrac, keys));
+      const title = `Korrelationen (Score ≥ ${spec.topFrac} × best)`;
+      split.add(
+        section(
+          own ? `${title} · ${group[0].label}` : title,
+          sideBySide(blocks),
+          el("div", { className: "section-tools" }, [
+            el("div", { className: "section-tool" }, [
+              el("div", { className: "tool-label", text: "Parameter" }),
+              hpPicker("hpCorr", group[0].id, own),
+            ]),
+            evalPanel(evalKeyFor("corr", group[0].id, own)),
+          ])
+        )
+      );
+    });
+    split.mount(host);
   }
 
-  function parBlock(series, redraws) {
-    const axisKeys = ui.hpPar;
+  function parBlock(series, redraws, axisKeys, frac) {
     const block = el("div", { className: "parcoords-block" });
     block.appendChild(el("h4", { text: series.label }));
     if (!axisKeys.length) {
@@ -860,7 +987,7 @@ export async function mount(root) {
       label: HP_LABEL[key] || key,
       log: LOG_HINT.has(key),
     }));
-    const rows = topFraction(series.trials, readEval("par").topFrac)
+    const rows = topFraction(series.trials, frac)
       .filter((t) => Number.isFinite(t.score))
       .map((t) => ({
         score: t.score,
@@ -873,28 +1000,37 @@ export async function mount(root) {
   }
 
   async function renderParCoords(host) {
-    const series = await loadPair(readEval("par"));
+    const splitOn = willSplit(sameAlgorithm);
+    const series = await loadPair("par", splitOn);
+    const groups = chartGroups(series, sameAlgorithm);
+    const split = openSplit();
     const redraws = [];
-    const blocks = series.map((item) => parBlock(item, redraws));
+    groups.forEach((group) => {
+      const own = groups.length > 1;
+      const spec = readEval(evalKeyFor("par", group[0].id, own));
+      const axisKeys = localList("hpPar", group[0].id, own);
+      const blocks = group.map((item) => parBlock(item, redraws, axisKeys, spec.topFrac));
+      split.add(
+        section(
+          own ? `Parallel Coordinates · ${group[0].label}` : `Parallel Coordinates (≥ ${spec.topFrac} × best)`,
+          sideBySide(blocks),
+          el("div", { className: "section-tools" }, [
+            el("div", { className: "section-tool" }, [
+              el("div", { className: "tool-label", text: "Achsen" }),
+              hpPicker("hpPar", group[0].id, own),
+            ]),
+            evalPanel(evalKeyFor("par", group[0].id, own)),
+          ])
+        )
+      );
+    });
+    split.mount(host);
     if (redraws.length) {
       resizeObserver = new ResizeObserver(() => {
         for (const item of redraws) item.draw();
       });
       for (const item of redraws) resizeObserver.observe(item.canvas);
     }
-    host.appendChild(
-      section(
-        `Parallel Coordinates (≥ ${readEval("par").topFrac} × best)`,
-        sideBySide(blocks),
-        el("div", { className: "section-tools" }, [
-          el("div", { className: "section-tool" }, [
-            el("div", { className: "tool-label", text: "Parameter" }),
-            hpPicker("hpPar"),
-          ]),
-          evalPanel("par"),
-        ])
-      )
-    );
   }
 
   function rateBlock(series, metricLabel) {
@@ -939,7 +1075,7 @@ export async function mount(root) {
 
   async function renderRateTables(host) {
     const spec = readEval("rate");
-    const series = await loadPair(spec);
+    const series = await loadPair("rate", false);
     host.appendChild(
       section(
         `Sampling-Rate-Tabelle (best ${spec.metricLabel})`,
@@ -999,4 +1135,57 @@ function formatHp(value) {
   if (Number.isInteger(value)) return String(value);
   const text = value.toPrecision(4);
   return text.replace(/\.?0+e/, "e").replace(/(\.\d*?)0+$/, "$1");
+}
+
+function sameDataset(a, b) {
+  return classifyReport(a.id).dataset === classifyReport(b.id).dataset;
+}
+
+function sameAlgorithm(a, b) {
+  const left = classifyReport(a.id).algorithm;
+  const right = classifyReport(b.id).algorithm;
+  return left !== "" && left === right;
+}
+
+function chartGroups(series, same) {
+  if (series.length < 2 || same(series[0], series[1])) return [series];
+  return series.map((item) => [item]);
+}
+
+function openSplit() {
+  const nodes = [];
+  return {
+    add(node) {
+      nodes.push(node);
+    },
+    mount(parent) {
+      if (nodes.length > 1) parent.appendChild(el("div", { className: "chart-split" }, nodes));
+      else if (nodes[0]) parent.appendChild(nodes[0]);
+    },
+  };
+}
+
+function loggedParam(series, hpKey) {
+  return series.some((item) => (item.logScale || []).includes(hpKey));
+}
+
+function bucketTrials(trials, hpKey, log) {
+  const xs = trials
+    .map((trial) => Number(trial.hparams[hpKey]))
+    .filter((value) => Number.isFinite(value) && (!log || value > 0));
+  if (new Set(xs.map((value) => String(value))).size <= 12) return trials;
+  const lo = log ? Math.log(Math.min(...xs)) : Math.min(...xs);
+  const hi = log ? Math.log(Math.max(...xs)) : Math.max(...xs);
+  const count = 8;
+  const span = hi === lo ? 1 : hi - lo;
+  return trials.map((trial) => {
+    const value = Number(trial.hparams[hpKey]);
+    if (!Number.isFinite(value) || (log && !(value > 0))) return trial;
+    const unit = log ? Math.log(value) : value;
+    const index = Math.min(count - 1, Math.max(0, Math.floor(((unit - lo) / span) * count)));
+    const left = lo + (span * index) / count;
+    const right = lo + (span * (index + 1)) / count;
+    const mid = log ? Math.exp((left + right) / 2) : (left + right) / 2;
+    return { ...trial, hparams: { ...trial.hparams, [hpKey]: mid } };
+  });
 }

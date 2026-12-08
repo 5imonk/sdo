@@ -43,10 +43,14 @@ Statisches Dashboard, Deutsch, kein npm. Server: `python3 scripts/viz_server.py`
 
 | View | Aufgabe |
 |------|---------|
-| `#run` | Flags setzen und `cargo run --release` starten (Einzel, Suche, Experiment) |
+| `#trial` | Einzelauswertung: Flags setzen und lokal oder per GitHub Actions starten |
+| `#random` | Parameteranalyse (`--search random`) |
+| `#optimizer` | Hyperparametersuche mit TPE oder DE |
+| `#experiment` | Experiment starten: Validierung, Test und Arme |
+| `#results` | Einzelläufe und Search-Trials; Stern setzt den aktiven Trial; Spalten sortierbar. Suche archivieren, wiederherstellen oder löschen |
+| `#experiments` | KPI-Tabelle und Laufzeit über Experiment-Arme, Datensätze eines Starts gemeinsam. Experiment archivieren, wiederherstellen oder löschen |
+| `#searchspace` | `search.csv`: Importance, Laufzeit, Vergleich nach Datensatz oder Algorithmus |
 | `#viz` | Scatter-Player eines fertigen Trials |
-| `#searchspace` | `search.csv`: Importance, Laufzeit gegen einen Hyperparameter |
-| `#results` | Einzelläufe und Search-Trials; Stern setzt den aktiven Trial |
-| `#experiments` | KPI-Tabelle und Laufzeit über Experiment-Arme |
+| `#settings` | Pfade für Daten und Berichte |
 
 Ein neues Flag, eine neue Metrik oder ein neues Scatter-Feld muss CLI, Lauf, Report **und** den View treffen, der den Wert anzeigt. Die Kopplungen stehen in [AGENTS.md](AGENTS.md).

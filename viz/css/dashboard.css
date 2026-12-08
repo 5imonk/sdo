@@ -90,6 +90,86 @@ nav a.nav-link.active {
   color: #fff;
 }
 
+.param-own {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.25rem;
+}
+
+.place-chips {
+  display: inline-flex;
+  gap: 0.45rem;
+  margin-left: 0.15rem;
+}
+
+button.chip.place-chip {
+  font-size: 0.72rem;
+}
+
+.chart-split {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 0.75rem;
+  align-items: start;
+}
+
+.chart-split > * {
+  min-width: 0;
+}
+
+.title-row {
+  display: flex;
+  align-items: center;
+  gap: 0.35rem;
+}
+
+.icon-quiet-row {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.05rem;
+}
+
+.icon-quiet {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 1.35rem;
+  height: 1.35rem;
+  border: 0;
+  background: transparent;
+  color: var(--muted);
+  padding: 0;
+  cursor: pointer;
+}
+
+.icon-quiet svg {
+  width: 0.95rem;
+  height: 0.95rem;
+  display: block;
+}
+
+.icon-quiet:hover,
+.icon-quiet.on {
+  color: var(--text);
+}
+
+.icon-quiet.danger {
+  color: var(--danger);
+  margin-left: 0.55rem;
+}
+
+.icon-quiet.danger:hover {
+  color: #e07070;
+}
+
+.path-input {
+  width: min(100%, 42rem);
+}
+
+.path-input:focus {
+  width: min(100%, 64rem);
+}
+
 main {
   padding: 1.5rem 1.75rem 3rem;
   max-width: 1200px;
@@ -358,25 +438,6 @@ details.panel.stack > :not(summary) {
   align-items: center;
   justify-content: space-between;
   gap: 0.4rem;
-}
-
-.archive-toggle {
-  display: flex;
-  margin: 0;
-  opacity: 0.35;
-  cursor: pointer;
-}
-
-.archive-toggle:hover,
-.archive-toggle:has(input:checked) {
-  opacity: 0.9;
-}
-
-.archive-toggle input {
-  width: 0.7rem;
-  height: 0.7rem;
-  margin: 0;
-  accent-color: var(--muted);
 }
 
 .file-note {

@@ -503,6 +503,10 @@ struct Args {
     /// Validation search, then one test evaluation of the winning hyperparameters.
     #[arg(long, default_value_t = false)]
     experiment: bool,
+    /// Reuse this directory (`experiments/exp-<n>`) instead of allocating a new one.
+    /// Relative paths are joined onto `--out-dir`. Each dataset is a subdirectory.
+    #[arg(long)]
+    experiment_dir: Option<PathBuf>,
     /// Leading fraction of each stream used as the validation split. In `(0, 1)`.
     #[arg(long)]
     val_fraction: Option<f64>,
@@ -2159,6 +2163,10 @@ fn run_baseline_search_into(
         write_search_argv(report_root)?;
     }
     let best = scored[0].0.clone();
+    write_active_trial(
+        report_root,
+        &TrialId::parse(&owned_rows[0].trial.to_string())?,
+    )?;
     eprintln!("best trial {}: {}", owned_rows[0].trial, best.brief());
     if stop_reason != stop::StopReason::Budget {
         eprintln!(
@@ -2537,6 +2545,10 @@ fn run_search_into(
     }
 
     let best = &trial_rows[0];
+    write_active_trial(
+        report_root,
+        &TrialId::parse(&best.trial.to_string())?,
+    )?;
     eprintln!(
         "best trial {}: {} {}_{}={}",
         best.trial,
@@ -2826,7 +2838,16 @@ fn run_experiment(args: &Args, files: &[PathBuf], report_root: &Path) -> Result<
     let dataset_rel = report_root
         .strip_prefix(&args.out_dir)
         .unwrap_or(report_root);
-    let exp_dir = experiment::next_experiment_dir(&args.out_dir, dataset_rel)?;
+    let exp_dir = if let Some(root) = &args.experiment_dir {
+        let base = if root.is_absolute() {
+            root.clone()
+        } else {
+            args.out_dir.join(root)
+        };
+        base.join(dataset_rel)
+    } else {
+        experiment::next_experiment_dir(&args.out_dir, dataset_rel)?
+    };
     fs::create_dir_all(&exp_dir)?;
     let mut sdo_sequence: Option<Vec<HParams>> = None;
     let mut baseline_sequences: Vec<(String, Vec<baselines::search::BaselineParams>)> = Vec::new();
@@ -2938,6 +2959,7 @@ fn run_experiment(args: &Args, files: &[PathBuf], report_root: &Path) -> Result<
                     ts: ev.scores.ts,
                     roc: ev.outlier_roc_auc,
                     ap: ev.outlier_ap,
+                    elapsed_s: ev.elapsed_s,
                 });
             }
         }

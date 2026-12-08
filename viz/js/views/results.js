@@ -3,6 +3,8 @@ import { CLUSTREAM_FIELDS, DBSTREAM_FIELDS, DENSTREAM_FIELDS, paramLine } from "
 import { classifyReport, reportFilterBar } from "../report-path.js";
 import { rememberViz } from "./viz.js";
 import { loadCsv } from "../csv.js";
+import { askDelete, askRestore } from "../dialog.js";
+import { iconButton } from "../icons.js";
 import { mountLogDock, unmountLogDock } from "../logdock.js";
 
 let chart = null;
@@ -87,6 +89,8 @@ export async function mount(root) {
   const picker = reportFilterBar(el, reports, { reportLabel: "Bericht" });
   const select = picker.reportSelect;
   const fileNote = el("div", { className: "file-note" });
+  const disposeRow = searchIcons(() => select.value, () => reports);
+  picker.headTools.appendChild(disposeRow);
   picker.bar.querySelector(".report-select").appendChild(fileNote);
   const linkHost = el("div", { className: "kpi-links" });
   root.appendChild(el("div", { className: "controls" }, [picker.bar]));
@@ -324,6 +328,7 @@ export async function mount(root) {
   async function show(id) {
     const report = reports.find((r) => r.id === id);
     if (!report) {
+      disposeRow.sync();
       stats.hidden = true;
       chartRow.hidden = true;
       searchWrap.hidden = true;
@@ -333,6 +338,7 @@ export async function mount(root) {
       return;
     }
     indexTrials(report);
+    disposeRow.sync();
     fillReportLinks(linkHost, fileNote, report, null);
     loadReportLog(report.id);
 
@@ -535,6 +541,9 @@ export async function mount(root) {
         if (span) {
           row.elapsed_min = span.min;
           row.elapsed_max = span.max;
+          if (row.elapsed_s == null || row.elapsed_s === "" || !Number.isFinite(Number(row.elapsed_s))) {
+            row.elapsed_s = (span.min + span.max) / 2;
+          }
         }
         const trialBoxes = boxes.get(String(row.trial));
         for (const name of OUTLIER_METRICS) {
@@ -730,26 +739,37 @@ export async function mount(root) {
     return sdo;
   }
 
-  function runTable(rows, report, { kind }) {
+  function runTable(rows, report, opts) {
+    const { kind } = opts;
+    const sort = opts.sort || { key: "", dir: -1 };
     const table = el("table", { className: "data" });
     const head = el("tr");
     const hp = hpColumns(rows[0]);
     const cols = [
-      ["", "star"],
-      ["", "toggle"],
-      ["trial", "num"],
-      ...hp.map(([, label]) => [label, "num"]),
-      ["ARI", "num"],
-      ["NMI", "num"],
-      ["purity", "num"],
-      ["TS", "num"],
-      ["ROC", "num"],
-      ["AP", "num"],
-      ["Zeit", "num"],
-      ["Viz", "run"],
+      ["", "star", ""],
+      ["", "toggle", ""],
+      ["trial", "num", "trial"],
+      ...hp.map(([key, label]) => [label, "num", key]),
+      ["ARI", "num", "ari"],
+      ["NMI", "num", "nmi"],
+      ["purity", "num", "purity"],
+      ["TS", "num", "ts"],
+      ["ROC", "num", "roc"],
+      ["AP", "num", "ap"],
+      ["Zeit", "num", "elapsed"],
+      ["Viz", "run", ""],
     ];
-    for (const [label, cls] of cols) {
-      head.appendChild(el("th", { className: cls, text: label }));
+    for (const [label, cls, key] of cols) {
+      const th = el("th", { className: cls });
+      if (!key) {
+        th.textContent = label;
+      } else {
+        const mark = sort.key === key ? (sort.dir > 0 ? " ↑" : " ↓") : "";
+        const btn = el("button", { type: "button", className: "linkish", text: `${label}${mark}` });
+        btn.addEventListener("click", () => opts.onSort && opts.onSort(key));
+        th.appendChild(btn);
+      }
+      head.appendChild(th);
     }
     table.appendChild(el("thead", {}, [head]));
     const body = el("tbody");
@@ -805,11 +825,37 @@ export async function mount(root) {
   function pagedTrials(rows, report, opts) {
     const host = el("div");
     let page = 0;
-    const pages = Math.max(1, Math.ceil(rows.length / PAGE_SIZE));
+    const sort = { key: "", dir: -1 };
+    function ordered() {
+      if (!sort.key) return rows;
+      const dir = sort.dir;
+      return rows.slice().sort((a, b) => {
+        const left = sortValue(a, sort.key);
+        const right = sortValue(b, sort.key);
+        const ln = Number.isFinite(left) ? left : -Infinity;
+        const rn = Number.isFinite(right) ? right : -Infinity;
+        if (ln === rn) return 0;
+        return ln < rn ? -dir : dir;
+      });
+    }
     function render() {
+      const sorted = ordered();
+      const pages = Math.max(1, Math.ceil(sorted.length / PAGE_SIZE));
+      if (page > pages - 1) page = pages - 1;
       const start = page * PAGE_SIZE;
-      const slice = rows.slice(start, start + PAGE_SIZE);
-      const parts = [runTable(slice, report, opts)];
+      const slice = sorted.slice(start, start + PAGE_SIZE);
+      const parts = [
+        runTable(slice, report, {
+          ...opts,
+          sort,
+          onSort: (key) => {
+            sort.dir = sort.key === key ? -sort.dir : -1;
+            sort.key = key;
+            page = 0;
+            render();
+          },
+        }),
+      ];
       if (rows.length > PAGE_SIZE) {
         const prev = el("button", { type: "button", text: "zurück" });
         const next = el("button", { type: "button", text: "weiter" });
@@ -1229,6 +1275,105 @@ async function reloadReports(previous) {
 function stem(file) {
   const base = file.split("/").pop() || file;
   return base.replace(/\.arff$/, "");
+}
+
+function sortValue(row, key) {
+  if (key === "trial") {
+    const text = String(row.trial);
+    if (text.startsWith("e")) return Number(text.slice(1));
+    const n = Number(text);
+    return Number.isFinite(n) ? n : NaN;
+  }
+  if (key === "elapsed") return Number(row.elapsed_s);
+  if (key === "roc") return Number(metricValue(row, "outlier_roc_auc").value);
+  if (key === "ap") return Number(metricValue(row, "outlier_ap").value);
+  if (key === "ari" || key === "nmi" || key === "purity" || key === "ts") {
+    return Number(metricValue(row, key).value);
+  }
+  return Number(row[key]);
+}
+
+function liveSearchId(archivedId) {
+  const parts = String(archivedId).split("/").filter(Boolean);
+  const at = parts.lastIndexOf("search");
+  if (at < 0) return "";
+  return parts.slice(0, at).filter((part) => part !== "archive").join("/");
+}
+
+function searchIcons(currentId, reportList) {
+  const archive = iconButton("archive", { title: "Archivieren" });
+  const restore = iconButton("restore", { title: "Wiederherstellen" });
+  const remove = iconButton("trash", { title: "Löschen", danger: true, gap: true });
+  const row = el("span", { className: "icon-quiet-row" }, [archive, restore, remove]);
+
+  function current() {
+    return reportList().find((item) => item.id === currentId());
+  }
+
+  function sync() {
+    const report = current();
+    const hasSearch = Boolean(report?.search);
+    archive.hidden = !hasSearch || Boolean(report?.archived);
+    restore.hidden = !hasSearch || !report?.archived;
+    remove.hidden = !hasSearch;
+  }
+
+  archive.addEventListener("click", async () => {
+    const report = current();
+    if (!report || report.archived || !report.search) return;
+    const res = await fetch("/api/report/archive", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ report_id: report.id }),
+    });
+    const body = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      window.alert(body.error || "Archivieren fehlgeschlagen.");
+      return;
+    }
+    location.reload();
+  });
+  restore.addEventListener("click", async () => {
+    const report = current();
+    if (!report?.archived || !report.search) return;
+    const liveId = liveSearchId(report.id);
+    const occupied = reportList().some((item) => item.id === liveId && item.search && !item.archived);
+    let displaced = null;
+    if (occupied) {
+      displaced = await askRestore(liveId);
+      if (!displaced) return;
+    }
+    const res = await fetch("/api/report/restore", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ report_id: report.id, displaced }),
+    });
+    const body = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      window.alert(body.error || "Wiederherstellen fehlgeschlagen.");
+      return;
+    }
+    location.reload();
+  });
+  remove.addEventListener("click", async () => {
+    const report = current();
+    if (!report?.search) return;
+    if (!(await askDelete(report.id))) return;
+    const res = await fetch("/api/report/delete-search", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ report_id: report.id }),
+    });
+    const body = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      window.alert(body.error || "Löschen fehlgeschlagen.");
+      return;
+    }
+    location.reload();
+  });
+  sync();
+  row.sync = sync;
+  return row;
 }
 
 function metricValue(row, name) {
