@@ -43,7 +43,7 @@ Statisches Dashboard, Deutsch, kein npm. Server: `python3 scripts/viz_server.py`
 
 | View | Aufgabe |
 |------|---------|
-| `#trial` | Einzelauswertung: Flags setzen und lokal oder per GitHub Actions starten |
+| `#trial` | Einzelauswertung: Flags setzen, lokal starten oder als GitHub-Entwurf speichern (`gh`-Befehle zum Kopieren) |
 | `#random` | Parameteranalyse (`--search random`) |
 | `#optimizer` | Hyperparametersuche mit TPE oder DE |
 | `#experiment` | Experiment starten: Validierung, Test und Arme |

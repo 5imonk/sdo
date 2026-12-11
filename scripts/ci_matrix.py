@@ -37,7 +37,7 @@ def matrix_for(doc: dict) -> dict:
         max(1, int(raw_counts[index])) if index < len(raw_counts) else files
         for index in range(len(commands))
     ]
-    repeats = max(1, int(shards.get("repeats") or 1))
+    repeats = 1 if sequential else max(1, int(shards.get("repeats") or 1))
     arms = max(1, int(shards.get("arms") or 1))
     experiments = max(1, int(shards.get("experiments") or 1))
     if doc.get("kind") != "experiment":

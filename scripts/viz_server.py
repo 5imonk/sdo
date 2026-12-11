@@ -1943,6 +1943,55 @@ def _git_status(paths: list[str]) -> str:
     return out.stdout.strip()
 
 
+def git_branch() -> str:
+    out = subprocess.run(
+        ["git", "rev-parse", "--abbrev-ref", "HEAD"],
+        cwd=ROOT,
+        check=False,
+        capture_output=True,
+        text=True,
+    ).stdout.strip()
+    return out or "HEAD"
+
+
+def scenario_cli(name: str, branch: str) -> dict[str, str]:
+    rel = f"ci/scenarios/{name}.json"
+    run = f"gh workflow run eval.yml --ref {branch} -f scenario={name}.json"
+    push = (
+        f"git add {rel}\n"
+        f'git commit -m "Add scenario {name}"\n'
+        "git push\n"
+        f"{run}"
+    )
+    return {"branch": branch, "command": run, "commands": push}
+
+
+def list_scenario_names() -> list[str]:
+    folder = ROOT / "ci" / "scenarios"
+    if not folder.is_dir():
+        return []
+    names = []
+    for path in sorted(folder.glob("*.json")):
+        if re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}", path.stem):
+            names.append(path.stem)
+    return names
+
+
+def read_scenario(name: str) -> dict:
+    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}", name):
+        raise ValueError("Szenario-Name ungültig")
+    path = ROOT / "ci" / "scenarios" / f"{name}.json"
+    if not path.is_file():
+        raise ValueError("Szenario fehlt")
+    try:
+        doc = json.loads(path.read_text(encoding="utf-8"))
+    except json.JSONDecodeError as exc:
+        raise ValueError("Szenario-JSON ungültig") from exc
+    if not isinstance(doc, dict):
+        raise ValueError("Szenario-JSON ungültig")
+    return doc
+
+
 def write_scenario(body: dict, params: dict) -> dict:
     name = str(body.get("scenario") or "").strip()
     if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}", name):
@@ -1959,12 +2008,13 @@ def write_scenario(body: dict, params: dict) -> dict:
     shards = {
         "trials": 1 if sequential or search == "off" else _shard_count(body.get("trial_shards", 1), "trial-shards"),
         "files": _shard_count(body.get("file_shards", 1), "file-shards"),
-        "repeats": _shard_count(body.get("repeat_shards", 1), "repeat-shards"),
+        "repeats": 1 if sequential else _shard_count(body.get("repeat_shards", 1), "repeat-shards"),
         "arms": _shard_count(body.get("arm_shards", 1), "arm-shards") if experiment else 1,
         "experiments": _shard_count(body.get("experiment_shards", 1), "experiment-shards") if experiment else 1,
     }
     if experiment:
-        shards["experiments"] = min(shards["experiments"], max(1, int(params.get("n_experiments") or 1)))
+        n_experiments = max(1, int(params.get("n_experiments") or 1))
+        shards["experiments"] = min(shards["experiments"], n_experiments, 60)
     catalog = {item["id"]: item for item in scan_targets()}
     commands = [_strip_run_flags(cmd) for cmd in build_commands(targets, params)]
     shards["file_counts"] = [int(catalog[item].get("n_files") or 1) for item in targets]
@@ -1986,6 +2036,18 @@ def write_scenario(body: dict, params: dict) -> dict:
         if custom:
             spec = {"arms": arms}
             commands = [cmd + ["--experiment-spec", "ci-spec.json"] for cmd in commands]
+    form = body.get("form")
+    if not isinstance(form, dict):
+        raise ValueError("form fehlt")
+    page = form.get("page")
+    if page not in ("trial", "random", "optimizer", "experiment"):
+        raise ValueError("form.page ungültig")
+    form_targets = form.get("targets")
+    if not isinstance(form_targets, list) or not all(isinstance(item, str) for item in form_targets):
+        raise ValueError("form.targets muss eine Liste von Ids sein")
+    form_params = form.get("params")
+    if not isinstance(form_params, dict):
+        raise ValueError("form.params fehlt")
     doc = {
         "name": name,
         "kind": kind,
@@ -1993,20 +2055,16 @@ def write_scenario(body: dict, params: dict) -> dict:
         "commands": commands,
         "spec": spec,
         "shards": shards,
+        "form": {"params": form_params, "targets": form_targets, "page": page},
     }
     folder = ROOT / "ci" / "scenarios"
     folder.mkdir(parents=True, exist_ok=True)
     path = folder / f"{name}.json"
     path.write_text(json.dumps(doc, indent=2) + "\n", encoding="utf-8")
     rel = path.relative_to(ROOT).as_posix()
-    branch = subprocess.run(
-        ["git", "rev-parse", "--abbrev-ref", "HEAD"],
-        cwd=ROOT,
-        check=False,
-        capture_output=True,
-        text=True,
-    ).stdout.strip() or "HEAD"
-    command = f"gh workflow run eval.yml --ref {branch} -f scenario={name}.json"
+    cli = scenario_cli(name, git_branch())
+    command = cli["command"]
+    branch = cli["branch"]
     warning = ""
     dirty = _git_status([rel])
     if dirty:
@@ -2031,6 +2089,8 @@ def write_scenario(body: dict, params: dict) -> dict:
         "path": rel,
         "scenario": doc,
         "command": command,
+        "commands": cli["commands"],
+        "branch": branch,
         "warning": warning,
         "dispatched": dispatched,
         "mode": mode,
@@ -2179,6 +2239,19 @@ class Handler(SimpleHTTPRequestHandler):
 
     def do_GET(self) -> None:
         path = urlparse(self.path).path
+        if path == "/api/scenarios":
+            self.end_json(200, {"scenarios": list_scenario_names(), "branch": git_branch()})
+            return
+        if path.startswith("/api/scenarios/"):
+            name = path.removeprefix("/api/scenarios/")
+            if "/" in name:
+                self.end_json(404, {"error": "unbekannt"})
+                return
+            try:
+                self.end_json(200, read_scenario(name))
+            except ValueError as exc:
+                self.end_json(404, {"error": str(exc)})
+            return
         if path == "/api/datasets":
             self.end_json(
                 200,

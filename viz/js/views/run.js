@@ -1,5 +1,5 @@
 import { el } from "../charts.js";
-import { askGithubAction, askSeedChoice, askSlotAction, askVizChoice } from "../dialog.js";
+import { askSeedChoice, askSlotAction, askVizChoice, showGithubCommands } from "../dialog.js";
 import { mountLogDock, unmountLogDock } from "../logdock.js";
 import {
   ADVANCED,
@@ -147,8 +147,13 @@ export async function mount(root, pageMode = "trial") {
     ]);
     return { key, input, wrap };
   });
+  const scenarioPick = el("select");
+  scenarioPick.appendChild(el("option", { value: "", text: "Entwurf laden" }));
+  const cliBtn = el("button", { type: "button", text: "Befehle" });
   const remoteBar = el("div", { className: "controls" }, [
     el("div", { className: "control", id: "scenario-name" }, [el("label", { text: "Szenario" }), scenarioName]),
+    el("div", { className: "control", id: "scenario-pick" }, [el("label", { text: "Entwurf" }), scenarioPick]),
+    el("div", { className: "control", id: "scenario-cli" }, [el("label", { text: "CLI" }), cliBtn]),
     ...shardInputs.map((item) => item.wrap),
   ]);
   const startBtn = el("button", {
@@ -1377,9 +1382,21 @@ export async function mount(root, pageMode = "trial") {
     return catalog.targets.filter((t) => state.selected.has(t.id));
   }
 
+  const EXPERIMENT_SHARD_CAP = 60;
+  let lastExperimentShardDefault = 1;
+
+  function sequentialSearch() {
+    return state.params.search === "tpe" || state.params.search === "de";
+  }
+
+  function experimentShardDefault() {
+    if (!state.params.experiment) return 1;
+    return Math.min(EXPERIMENT_SHARD_CAP, Math.max(1, Number(state.params.n_experiments) || 1));
+  }
+
   function shardMax(key) {
     if (key === "trial") {
-      if (state.params.search === "tpe" || state.params.search === "de") return 1;
+      if (sequentialSearch()) return 1;
       if (state.params.search === "random") return Math.max(1, Number(state.params.n_trials) || 1);
       return 64;
     }
@@ -1388,14 +1405,19 @@ export async function mount(root, pageMode = "trial") {
       if (!selected.length) return 64;
       return Math.max(1, ...selected.map((target) => Number(target.n_files) || 1));
     }
-    if (key === "repeat") return Math.max(1, Number(state.params.n_repeats) || 1);
+    if (key === "repeat") {
+      if (sequentialSearch()) return 1;
+      return Math.max(1, Number(state.params.n_repeats) || 1);
+    }
     if (key === "arm") return state.params.experiment ? Math.max(1, expandArms(state.params).length) : 1;
-    if (key === "experiment") return state.params.experiment ? Math.max(1, Number(state.params.n_experiments) || 1) : 1;
+    if (key === "experiment") return experimentShardDefault();
     return 64;
   }
 
   function syncPlace() {
     const github = store.ui.place === "github";
+    const sequential = sequentialSearch();
+    const nextExperimentDefault = experimentShardDefault();
     remoteBar.hidden = !github;
     stopBtn.hidden = false;
     startBtn.textContent = "▶";
@@ -1405,12 +1427,14 @@ export async function mount(root, pageMode = "trial") {
       item.wrap.hidden = !show;
       const max = shardMax(item.key);
       item.input.max = String(max);
-      item.input.disabled = !github || max <= 1 && item.key === "trial" && (state.params.search === "tpe" || state.params.search === "de");
+      item.input.disabled = !github || (sequential && (item.key === "trial" || item.key === "repeat"));
       let count = Math.round(Number(item.input.value) || 1);
+      if (item.key === "experiment" && count === lastExperimentShardDefault) count = nextExperimentDefault;
       if (count > max) count = max;
       if (count < 1) count = 1;
       item.input.value = String(count);
     }
+    lastExperimentShardDefault = nextExperimentDefault;
   }
 
   function shardPayload() {
@@ -1419,9 +1443,7 @@ export async function mount(root, pageMode = "trial") {
       const max = shardMax(item.key);
       let count = Math.round(Number(item.input.value) || 1);
       if (!state.params.experiment && (item.key === "arm" || item.key === "experiment")) count = 1;
-      if (state.params.search === "tpe" || state.params.search === "de") {
-        if (item.key === "trial") count = 1;
-      }
+      if (sequentialSearch() && (item.key === "trial" || item.key === "repeat")) count = 1;
       count = Math.min(max, Math.max(1, count));
       extra[`${item.key}_shards`] = count;
       store.ui[`${item.key}_shards`] = count;
@@ -1431,7 +1453,7 @@ export async function mount(root, pageMode = "trial") {
     return extra;
   }
 
-  async function submitScenario(mode) {
+  async function submitScenario() {
     const targets = [...state.selected];
     if (targets.length === 0) {
       logDock.setStatus("Mindestens einen Datensatz wählen.", "warn");
@@ -1447,7 +1469,13 @@ export async function mount(root, pageMode = "trial") {
       ...state.params,
       ...shardPayload(),
       scenario: name,
-      mode,
+      page: pageMode,
+      form: {
+        params: JSON.parse(JSON.stringify(state.params)),
+        targets,
+        page: pageMode,
+      },
+      mode: "draft",
       targets,
       overwrite: false,
       archive: false,
@@ -1456,18 +1484,116 @@ export async function mount(root, pageMode = "trial") {
       no_viz: true,
       viz: false,
     };
-    const res = await fetch("/api/scenario", {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify(payload),
-    });
-    const body = await res.json().catch(() => ({}));
+    let res;
+    let body = {};
+    try {
+      res = await fetch("/api/scenario", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify(payload),
+      });
+      body = await res.json().catch(() => ({}));
+    } catch (err) {
+      const message = err instanceof Error ? err.message : "Szenario-Anfrage fehlgeschlagen.";
+      logDock.setStatus(message, "warn");
+      return;
+    }
     if (!res.ok) {
-      logDock.setStatus(body.error || `Szenario fehlgeschlagen (HTTP ${res.status}).`, "warn");
+      const message = body.error || `Szenario fehlgeschlagen (HTTP ${res.status}).`;
+      logDock.setStatus(message, "warn");
       return;
     }
     const lines = [body.path, body.command, body.warning].filter(Boolean);
-    logDock.setStatus(lines.join(" · "), body.warning && !body.dispatched ? "warn" : "info");
+    logDock.setStatus(lines.join(" · "), body.warning ? "warn" : "info");
+    gitBranch = body.branch || gitBranch;
+    await showGithubCommands({
+      name,
+      command: body.command,
+      commands: body.commands,
+    });
+    fillScenarios().catch(() => {});
+  }
+
+  const LOAD_KEY = "sdo-eval.load-scenario";
+  let gitBranch = "HEAD";
+
+  function scenarioCli(name) {
+    const branch = gitBranch || "HEAD";
+    const command = `gh workflow run eval.yml --ref ${branch} -f scenario=${name}.json`;
+    const commands = [
+      `git add ci/scenarios/${name}.json`,
+      `git commit -m "Add scenario ${name}"`,
+      "git push",
+      command,
+    ].join("\n");
+    return { name, command, commands };
+  }
+  const SHARD_FIELDS = {
+    file: "files",
+    trial: "trials",
+    repeat: "repeats",
+    arm: "arms",
+    experiment: "experiments",
+  };
+
+  function applyLoaded(doc) {
+    const form = doc.form;
+    restoring = true;
+    applyStored(form.params);
+    restoring = false;
+    scenarioName.value = doc.name || "";
+    store.ui.scenario = scenarioName.value.trim();
+    const shards = doc.shards || {};
+    for (const item of shardInputs) {
+      const raw = shards[SHARD_FIELDS[item.key]];
+      if (raw != null) item.input.value = String(raw);
+    }
+    const wanted = Array.isArray(form.targets) ? form.targets : [];
+    const ids = wanted.filter((id) => known.has(id));
+    const missing = wanted.filter((id) => !known.has(id));
+    setSelection(ids);
+    state.statusHold = true;
+    logDock.setStatus(
+      missing.length
+        ? `Entwurf ${doc.name} geladen. Unbekannte Datensätze: ${missing.join(", ")}.`
+        : `Entwurf ${doc.name} geladen.`,
+      missing.length ? "warn" : "info"
+    );
+  }
+
+  async function fillScenarios() {
+    const res = await fetch("/api/scenarios");
+    if (!res.ok) return;
+    const body = await res.json();
+    if (body.branch) gitBranch = body.branch;
+    const current = scenarioPick.value;
+    scenarioPick.replaceChildren(el("option", { value: "", text: "Entwurf laden" }));
+    for (const name of body.scenarios || []) {
+      scenarioPick.appendChild(el("option", { value: name, text: name }));
+    }
+    scenarioPick.value = [...scenarioPick.options].some((option) => option.value === current) ? current : "";
+  }
+
+  async function loadScenario(name) {
+    const res = await fetch(`/api/scenarios/${encodeURIComponent(name)}`);
+    const doc = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      state.statusHold = true;
+      logDock.setStatus(doc.error || `Entwurf fehlt (HTTP ${res.status}).`, "warn");
+      return;
+    }
+    if (!doc.form || typeof doc.form.params !== "object" || doc.form.params == null) {
+      state.statusHold = true;
+      logDock.setStatus(`Entwurf ${name} hat keinen Formularstand und lässt sich nicht laden.`, "warn");
+      return;
+    }
+    const page = doc.form.page;
+    if (page && page !== pageMode) {
+      sessionStorage.setItem(LOAD_KEY, JSON.stringify(doc));
+      location.hash = `#${page}`;
+      return;
+    }
+    applyLoaded(doc);
   }
 
   function refreshPreview() {
@@ -1662,12 +1788,31 @@ export async function mount(root, pageMode = "trial") {
     store.ui.scenario = scenarioName.value.trim();
     persist(false);
   });
+  cliBtn.addEventListener("click", async () => {
+    const name = scenarioName.value.trim();
+    if (!/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(name)) {
+      state.statusHold = true;
+      logDock.setStatus("Szenario-Name fehlt oder enthält unerlaubte Zeichen.", "warn");
+      return;
+    }
+    await showGithubCommands(scenarioCli(name));
+  });
+  scenarioPick.addEventListener("change", () => {
+    const name = scenarioPick.value;
+    if (!name) return;
+    loadScenario(name)
+      .catch((err) => {
+        state.statusHold = true;
+        logDock.setStatus(err instanceof Error ? err.message : "Entwurf laden fehlgeschlagen.", "warn");
+      })
+      .finally(() => {
+        scenarioPick.value = "";
+      });
+  });
   startBtn.addEventListener("click", async () => {
     if (store.ui.place === "github") {
-      const mode = await askGithubAction();
-      if (mode == null) return;
       try {
-        await submitScenario(mode);
+        await submitScenario();
       } catch (err) {
         logDock.setStatus(String(err), "warn");
       }
@@ -1761,18 +1906,33 @@ export async function mount(root, pageMode = "trial") {
     await refreshStatus();
   });
 
-  if (store.form) {
+  let pending = null;
+  const pendingRaw = sessionStorage.getItem(LOAD_KEY);
+  if (pendingRaw) {
+    sessionStorage.removeItem(LOAD_KEY);
+    try {
+      pending = JSON.parse(pendingRaw);
+    } catch {
+      pending = null;
+    }
+  }
+  const pendingHere = pending?.form?.params && pending.form.page === pageMode;
+  if (!pendingHere && store.form) {
     restoring = true;
     applyStored(store.form);
     restoring = false;
     scatterTouched = true;
-  } else {
+  } else if (!pendingHere) {
     syncSearch();
     refreshPreview();
   }
-  setSelection(store.selected.filter((id) => known.has(id)));
-  if (!store.form) applyScatterDefault(true);
+  if (!pendingHere) {
+    setSelection(store.selected.filter((id) => known.has(id)));
+    if (!store.form) applyScatterDefault(true);
+  }
   ready = true;
+  if (pendingHere) applyLoaded(pending);
+  fillScenarios().catch(() => {});
   await refreshStatus();
   pollTimer = window.setInterval(() => {
     refreshStatus().catch(() => { });

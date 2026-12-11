@@ -1264,6 +1264,23 @@ button.linkish:hover {
   font-size: 0.9rem;
 }
 
+.modal.wide {
+  max-width: 40rem;
+  width: min(40rem, calc(100vw - 2rem));
+}
+
+.modal pre.cli {
+  margin: 0 0 1rem;
+  padding: 0.65rem 0.75rem;
+  overflow: auto;
+  font-size: 0.8rem;
+  line-height: 1.45;
+  background: var(--bg, #0e141c);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  white-space: pre-wrap;
+}
+
 .modal .row-actions {
   margin-bottom: 0;
   justify-content: flex-end;

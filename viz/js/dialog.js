@@ -62,34 +62,48 @@ export function askVizChoice() {
   });
 }
 
-/** Entwurf speichern, Workflow starten, oder abbrechen. */
-export function askGithubAction() {
+/** Copybare git- und gh-Befehle für den manuellen Actions-Start. */
+export function showGithubCommands({ commands, command, name }) {
   return new Promise((resolve) => {
     const backdrop = el("div", { className: "modal-backdrop" });
-    const finish = (value) => {
+    const finish = () => {
       backdrop.remove();
-      resolve(value);
+      resolve();
     };
-    const draftBtn = el("button", { type: "button", text: "Entwurf speichern" });
-    const runBtn = el("button", { type: "button", className: "primary", text: "Auf GitHub starten" });
-    const cancelBtn = el("button", { type: "button", text: "Abbrechen" });
-    draftBtn.addEventListener("click", () => finish("draft"));
-    runBtn.addEventListener("click", () => finish("dispatch"));
-    cancelBtn.addEventListener("click", () => finish(null));
-    backdrop.addEventListener("click", (event) => {
-      if (event.target === backdrop) finish(null);
+    const text = String(commands || command || "").trim();
+    const pre = el("pre", { className: "cli", text });
+    const copyBtn = el("button", { type: "button", className: "primary", text: "Kopieren" });
+    const closeBtn = el("button", { type: "button", text: "Schließen" });
+    copyBtn.addEventListener("click", async () => {
+      try {
+        await navigator.clipboard.writeText(text);
+        copyBtn.textContent = "Kopiert";
+      } catch {
+        const range = document.createRange();
+        range.selectNodeContents(pre);
+        const sel = window.getSelection();
+        sel.removeAllRanges();
+        sel.addRange(range);
+        copyBtn.textContent = "Markiert";
+      }
     });
+    closeBtn.addEventListener("click", finish);
+    backdrop.addEventListener("click", (event) => {
+      if (event.target === backdrop) finish();
+    });
+    const title = name ? `Befehle für ${name}` : "GitHub Actions";
     backdrop.appendChild(
-      el("div", { className: "modal" }, [
-        el("h3", { text: "GitHub Actions" }),
+      el("div", { className: "modal wide" }, [
+        el("h3", { text: title }),
         el("p", {
-          text: "Entwurf schreibt das Szenario und den gh-Befehl, ohne einen Lauf zu starten. Auf GitHub starten schickt das Szenario, sobald es committet und gepusht ist.",
+          text: "Commit und Push selbst ausführen. Liegt die Datei schon auf dem Remote, reicht die letzte Zeile.",
         }),
-        el("div", { className: "row-actions" }, [draftBtn, runBtn, cancelBtn]),
+        pre,
+        el("div", { className: "row-actions" }, [copyBtn, closeBtn]),
       ])
     );
     document.body.appendChild(backdrop);
-    runBtn.focus();
+    copyBtn.focus();
   });
 }
 
