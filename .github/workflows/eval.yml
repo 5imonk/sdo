@@ -1,0 +1,36 @@
+# Registered on the default branch so `gh workflow run eval.yml` can find it.
+# A dispatch with `--ref eval/standalone` runs the workflow file from that branch.
+name: eval
+
+on:
+  workflow_dispatch:
+    inputs:
+      scenario:
+        description: File name under ci/scenarios
+        required: true
+        type: string
+      sdo_ref:
+        description: Ref of the sdo library checkout
+        required: false
+        default: main
+        type: string
+      mtree_ref:
+        description: Ref of the mtree checkout
+        required: false
+        default: main
+        type: string
+      data_ref:
+        description: Ref of 5imonk/sdo-data
+        required: false
+        default: main
+        type: string
+
+jobs:
+  hint:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Dispatch from eval/standalone
+        run: |
+          echo "eval.yml on main only registers workflow_dispatch."
+          echo "Run: gh workflow run eval.yml --ref eval/standalone -f scenario=<name>.json"
+          exit 1
