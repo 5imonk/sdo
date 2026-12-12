@@ -1,6 +1,5 @@
 {
   "repositoryDependencies": [
-    "github.com/5imonk/sdo",
     "github.com/5imonk/mtree"
   ],
   "install": "bash .cursor/cloud-install.sh"
