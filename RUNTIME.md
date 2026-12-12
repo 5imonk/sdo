@@ -40,10 +40,23 @@ Die drei Baselines fassen Punkte in Mikroclustern zusammen (CF-Vektoren, feste R
 
 Kurz: Faktor \(k\) Laufzeit gegen eine feste Modellgröße, nicht-konvexe Cluster ohne vorgegebenes \(k\), und Labelkontinuität über Drift. Mit Batch-Rebuild bleibt davon nur noch ein kleiner konstanter Faktor übrig.
 
-## Messen: Idee statt Wanduhr
+## Messen: Instructions neben der Wanduhr
 
-Die Reports zählen `elapsed_s` (Wanduhr). Für den algorithmischen Vergleich oben ist das rauschig: Cache, Scheduler, parallele Last.
+Die Reports von `cargo run` zählen `elapsed_s` (Wanduhr). Für den algorithmischen Vergleich oben ist das rauschig: Cache, Scheduler, parallele Last. Die Wanduhr bleibt die Zahl für echte Datensätze und fürs Such-Grid. Auf einem festen Runner wird sie vergleichbar; das steht in `IDEAS.md`.
 
-Idee, noch nicht verdrahtet: [iai-callgrind](https://github.com/iai-callgrind/iai-callgrind) (Valgrind Callgrind, Instruction-Counts statt Zeit). Ein fester Ausschnitt des Punktpfads pro Verfahren, dann Instructions als zweite Skala neben `elapsed_s`. Passt zum Kostenmodell (Distanzarbeit, Graph), nicht zur gemessenen Sekunde auf einer Maschine. Valgrind macht echte ARFF-Läufe teuer; eher kurze synthetische Prefixe oder ein eigener Bench-Pfad, nicht jeder Trial im Grid.
+Daneben gibt es einen Bench-Pfad, der [iai-callgrind](https://github.com/iai-callgrind/iai-callgrind) (Valgrind Callgrind) nutzt. Gezählt wird `Ir`: die Maschineninstruktionen im Lernschritt, nicht die Wandzeit und nicht die Distanzoperationen aus der Tabelle oben. Im Count steckt der ganze Schritt, also Nachbarschaftssuche, Graph oder Mikrocluster-Pflege, Sampling und Allokationen. ARFF-Parse, Modellbau und der Prefix-Aufbau liegen davor und zählen nicht. Callgrind ist grob 20- bis 50-mal langsamer als ein nativer Lauf, deshalb kein Trial im Grid und kein Ersatz für `elapsed_s` in `summary.csv`.
 
-Dieselbe Richtung, eine Ebene höher: Experimente auf einem festen GitHub-Actions-Runner laufen lassen, damit die Wanduhr überhaupt vergleichbar ist. Steht in `IDEAS.md`.
+```bash
+cargo bench --bench instructions
+```
+
+Dafür muss `valgrind` installiert sein. Die Bench druckt `Ir` pro Verfahren. Dieselben 1000 Zeilen, 2 Features, Seed 1:
+
+| Verfahren | Was läuft | Modellgröße |
+|---|---|---|
+| SDOstreamclust | `learn`, inkrementell, `k = 40`, `x = 8`, `χ = 0.2`, `ζ = 1`, Rate `2` | 40 Beobachter |
+| CluStream | prequential (`predict_one`, dann `learn_one`) | 40 Mikrocluster, 4 Makrocluster |
+| DenStream | prequential | kein hartes Cap (`ε = 0.15`, `μ = 20`) |
+| DBSTREAM | prequential | kein hartes Cap (Schwelle `0.3`) |
+
+`k`, `χ` und die Sampling-Rate bleiben die großen Treiber aus dem Abschnitt davor. Diese Bench hält sie fest, damit die vier Verfahren auf demselben Prefix vergleichbar sind. Ein Gitter über diese drei Achsen ist sie nicht.

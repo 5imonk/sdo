@@ -10,6 +10,14 @@ publish = false
 name = "sdostream-clust-eval"
 path = "src/main.rs"
 
+[lib]
+name = "sdostream_clust_eval"
+path = "src/lib.rs"
+
+[profile.bench]
+# Callgrind attributes stacks. This profile is the bench target only.
+debug = 1
+
 [dependencies]
 # Local sibling checkout (worktree / clone next to this tree).
 sdostream-clust = { path = "../sdo/crates/sdostream-clust" }
@@ -29,3 +37,10 @@ optimizer = { version = "1", features = ["sobol"] }
 rayon = "1"
 
 # sdo itself depends on the sibling checkout ../mtree (2.1.1, Live + Active RkNN).
+
+[dev-dependencies]
+iai-callgrind = "0.16"
+
+[[bench]]
+name = "instructions"
+harness = false

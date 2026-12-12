@@ -232,16 +232,22 @@ pub fn plot_label_hist(path: &Path, y_pred: &[i64]) -> Result<()> {
         .margin(12)
         .x_label_area_size(40)
         .y_label_area_size(50)
-        .build_cartesian_2d(0usize..(labels.len() + 1).max(1), 0usize..(max_y + max_y / 10 + 1))?;
+        .build_cartesian_2d(
+            0usize..(labels.len() + 1).max(1),
+            0usize..(max_y + max_y / 10 + 1),
+        )?;
     chart
         .configure_mesh()
         .x_labels(labels.len().min(20))
         .x_label_formatter(&|i| labels.get(*i).cloned().unwrap_or_default())
         .y_desc("count")
         .draw()?;
-    chart.draw_series(values.iter().enumerate().map(|(i, &v)| {
-        Rectangle::new([(i, 0), (i + 1, v)], BLUE.filled())
-    }))?;
+    chart.draw_series(
+        values
+            .iter()
+            .enumerate()
+            .map(|(i, &v)| Rectangle::new([(i, 0), (i + 1, v)], BLUE.filled())),
+    )?;
     root.present()?;
     Ok(())
 }
@@ -262,10 +268,7 @@ pub fn plot_clusters_over_time(path: &Path, series: &[(usize, usize)]) -> Result
         .x_desc("points")
         .y_desc("unique labels")
         .draw()?;
-    chart.draw_series(LineSeries::new(
-        series.iter().map(|(x, y)| (*x, *y)),
-        RED,
-    ))?;
+    chart.draw_series(LineSeries::new(series.iter().map(|(x, y)| (*x, *y)), RED))?;
     root.present()?;
     Ok(())
 }
@@ -331,7 +334,12 @@ fn fmt_score(v: f64) -> String {
     }
 }
 
-pub fn write_predictions(path: &Path, y_true: &[i64], y_pred: &[i64], scores: &[f64]) -> Result<()> {
+pub fn write_predictions(
+    path: &Path,
+    y_true: &[i64],
+    y_pred: &[i64],
+    scores: &[f64],
+) -> Result<()> {
     let mut out = String::from("index,y_true,y_pred,score\n");
     for (i, ((&t, &p), &s)) in y_true.iter().zip(y_pred).zip(scores).enumerate() {
         out.push_str(&format!("{i},{t},{p},{s}\n"));
@@ -771,7 +779,9 @@ pub fn write_search_reports(
     md.push_str(&optimizer_stop_line(meta));
     md.push_str(&extension_note(out_dir));
     md.push_str("| trial | k | x | t | chi | zeta | rho | rate | neutral | max_w | neutral_o | max_w_o | e | median ARI | median NMI | median purity | median TS |\n");
-    md.push_str("|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|\n");
+    md.push_str(
+        "|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|\n",
+    );
 
     let mut html = String::from(
         r#"<!DOCTYPE html>
@@ -1057,7 +1067,9 @@ fn write_baseline_search_reports(
     for name in &meta.param_columns {
         html.push_str(&format!("<th>{}</th>", escape(name)));
     }
-    html.push_str("<th>median ARI</th><th>median NMI</th><th>median purity</th></tr></thead><tbody>");
+    html.push_str(
+        "<th>median ARI</th><th>median NMI</th><th>median purity</th></tr></thead><tbody>",
+    );
 
     for t in trials {
         csv.push_str(&format!(
@@ -1168,12 +1180,12 @@ const SEARCH_CSV_HEADER: &str = "trial,k,x,t,chi,zeta,rho,target_sampling_rate,n
 
 fn metric_detail_column(metric: RankMetric) -> &'static str {
     match metric {
-        crate::RankMetric::Ari => "ari",
-        crate::RankMetric::Nmi => "nmi",
-        crate::RankMetric::Purity => "purity",
-        crate::RankMetric::Ts => "ts",
-        crate::RankMetric::OutlierRocAuc => "outlier_roc_auc",
-        crate::RankMetric::OutlierAp => "outlier_ap",
+        RankMetric::Ari => "ari",
+        RankMetric::Nmi => "nmi",
+        RankMetric::Purity => "purity",
+        RankMetric::Ts => "ts",
+        RankMetric::OutlierRocAuc => "outlier_roc_auc",
+        RankMetric::OutlierAp => "outlier_ap",
     }
 }
 
@@ -1186,13 +1198,26 @@ pub fn write_per_file_ranking(out_dir: &Path, metric: RankMetric) -> Result<()> 
     let mut lines = text.lines();
     let header: Vec<&str> = lines.next().unwrap_or("").split(',').collect();
     let col = |name: &str| header.iter().position(|h| *h == name);
-    let Some(trial_i) = col("trial") else { return Ok(()) };
-    let Some(file_i) = col("file") else { return Ok(()) };
-    let Some(score_i) = col(metric_detail_column(metric)) else { return Ok(()) };
+    let Some(trial_i) = col("trial") else {
+        return Ok(());
+    };
+    let Some(file_i) = col("file") else {
+        return Ok(());
+    };
+    let Some(score_i) = col(metric_detail_column(metric)) else {
+        return Ok(());
+    };
     let elapsed_i = col("elapsed_s");
     let param_end = file_i;
     let param_start = col("seed").map(|i| i + 1).unwrap_or(1);
-    let score_names = ["ari", "nmi", "purity", "ts", "outlier_roc_auc", "outlier_ap"];
+    let score_names = [
+        "ari",
+        "nmi",
+        "purity",
+        "ts",
+        "outlier_roc_auc",
+        "outlier_ap",
+    ];
     let score_idx: Vec<Option<usize>> = score_names.iter().map(|name| col(name)).collect();
     let mut groups: Vec<((String, usize), Vec<Vec<f64>>, Vec<f64>, Vec<String>)> = Vec::new();
     for line in lines {
@@ -1202,7 +1227,10 @@ pub fn write_per_file_ranking(out_dir: &Path, metric: RankMetric) -> Result<()> 
         let cells: Vec<&str> = line.split(',').collect();
         let file = cells.get(file_i).unwrap_or(&"").to_string();
         let trial: usize = cells.get(trial_i).and_then(|v| v.parse().ok()).unwrap_or(0);
-        let _score: f64 = cells.get(score_i).and_then(|v| v.parse().ok()).unwrap_or(f64::NAN);
+        let _score: f64 = cells
+            .get(score_i)
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(f64::NAN);
         let elapsed: f64 = elapsed_i
             .and_then(|i| cells.get(i))
             .and_then(|v| v.parse().ok())
@@ -1221,17 +1249,17 @@ pub fn write_per_file_ranking(out_dir: &Path, metric: RankMetric) -> Result<()> 
                     .unwrap_or(f64::NAN)
             })
             .collect();
-        if let Some(group) = groups.iter_mut().find(|item| item.0 == (file.clone(), trial)) {
+        if let Some(group) = groups
+            .iter_mut()
+            .find(|item| item.0 == (file.clone(), trial))
+        {
             group.1.push(scores);
             group.2.push(elapsed);
         } else {
             groups.push(((file, trial), vec![scores], vec![elapsed], params));
         }
     }
-    let param_names: Vec<&str> = header
-        .get(param_start..param_end)
-        .unwrap_or(&[])
-        .to_vec();
+    let param_names: Vec<&str> = header.get(param_start..param_end).unwrap_or(&[]).to_vec();
     let mut csv = String::from("file,trial,");
     csv.push_str(&param_names.join(","));
     csv.push_str(",n_files,median_ari,min_ari,max_ari,median_nmi,min_nmi,max_nmi,median_purity,min_purity,max_purity,median_ts,min_ts,max_ts,median_outlier_roc_auc,median_outlier_ap,elapsed_s,kpi\n");
@@ -1250,7 +1278,12 @@ pub fn write_per_file_ranking(out_dir: &Path, metric: RankMetric) -> Result<()> 
             finite_elapsed.iter().sum::<f64>() / finite_elapsed.len() as f64
         };
         let kpi = stats
-            .get(score_names.iter().position(|n| *n == metric_detail_column(metric)).unwrap_or(0))
+            .get(
+                score_names
+                    .iter()
+                    .position(|n| *n == metric_detail_column(metric))
+                    .unwrap_or(0),
+            )
             .map(|item| item.0)
             .unwrap_or(f64::NAN);
         let mut line = format!("{},{},", file, trial);
@@ -1324,12 +1357,18 @@ pub fn record_einzel_search(
             .flat_map(|files| files.iter())
             .filter(|ev| ev.rel_path == *path)
             .collect();
-        file_ari.push(median_of(&evals.iter().map(|e| e.scores.ari).collect::<Vec<_>>()));
-        file_nmi.push(median_of(&evals.iter().map(|e| e.scores.nmi).collect::<Vec<_>>()));
+        file_ari.push(median_of(
+            &evals.iter().map(|e| e.scores.ari).collect::<Vec<_>>(),
+        ));
+        file_nmi.push(median_of(
+            &evals.iter().map(|e| e.scores.nmi).collect::<Vec<_>>(),
+        ));
         file_purity.push(median_of(
             &evals.iter().map(|e| e.scores.purity).collect::<Vec<_>>(),
         ));
-        file_ts.push(median_of(&evals.iter().map(|e| e.scores.ts).collect::<Vec<_>>()));
+        file_ts.push(median_of(
+            &evals.iter().map(|e| e.scores.ts).collect::<Vec<_>>(),
+        ));
         let uns: Vec<f64> = evals.iter().map(|e| e.n_unassigned as f64).collect();
         file_unassigned.push(median_of(&uns));
     }
@@ -1370,7 +1409,10 @@ pub fn record_einzel_search(
     }
     let (elapsed_s, _) = mean_std(&seed_elapsed);
     let elapsed_min = seed_elapsed.iter().copied().fold(f64::INFINITY, f64::min);
-    let elapsed_max = seed_elapsed.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+    let elapsed_max = seed_elapsed
+        .iter()
+        .copied()
+        .fold(f64::NEG_INFINITY, f64::max);
     let summary = format!(
         "{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{}\n",
         trial,
@@ -1452,7 +1494,11 @@ pub fn record_einzel_search(
     for line in &detail_lines {
         details.push(line.trim_end().to_string());
     }
-    write_csv(&out_dir.join("search_detail.csv"), SEARCH_DETAIL_HEADER, &details)?;
+    write_csv(
+        &out_dir.join("search_detail.csv"),
+        SEARCH_DETAIL_HEADER,
+        &details,
+    )?;
     refresh_einzel_section(out_dir, &rows)?;
     Ok(())
 }
@@ -1540,11 +1586,19 @@ pub fn load_prior_trials(path: &Path) -> Result<Vec<SearchTrialRow>> {
                 max_weight: at("max_weight"),
                 observe_neutral_ratio: {
                     let v = at("observe_neutral_ratio");
-                    if v.is_nan() { at("neutral_ratio") } else { v }
+                    if v.is_nan() {
+                        at("neutral_ratio")
+                    } else {
+                        v
+                    }
                 },
                 observe_max_weight: {
                     let v = at("observe_max_weight");
-                    if v.is_nan() { at("max_weight") } else { v }
+                    if v.is_nan() {
+                        at("max_weight")
+                    } else {
+                        v
+                    }
                 },
                 outlier_ref_ratio: at("outlier_ref_ratio"),
                 chi_buffer: at("chi_buffer"),
@@ -1677,7 +1731,10 @@ fn write_csv(path: &Path, header: &str, rows: &[String]) -> Result<()> {
 }
 
 fn refresh_einzel_section(out_dir: &Path, rows: &[String]) -> Result<()> {
-    let einzel: Vec<&String> = rows.iter().filter(|line| trial_field(line).starts_with('e')).collect();
+    let einzel: Vec<&String> = rows
+        .iter()
+        .filter(|line| trial_field(line).starts_with('e'))
+        .collect();
     let mut md_rows = String::from(
         "\n<!-- einzel -->\n\n## Einzelläufe\n\nKPI-Läufe mit Wiederholungen. Visualisierungsläufe stehen hier nicht, ihre Laufzeit ist kein KPI.\n\n| trial | k | x | t | median ARI | median NMI | median purity | elapsed |\n|---:|---:|---:|---:|---:|---:|---:|---:|\n",
     );
@@ -1748,7 +1805,11 @@ fn rel_href(root: &Path, file: &Path) -> String {
 }
 
 fn log_scale_label(names: &str) -> &str {
-    if names.is_empty() { "none" } else { names }
+    if names.is_empty() {
+        "none"
+    } else {
+        names
+    }
 }
 
 fn escape(s: &str) -> String {

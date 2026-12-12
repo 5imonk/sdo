@@ -1,14 +1,3 @@
-mod arff;
-mod baselines;
-mod experiment;
-mod grid;
-mod metrics;
-mod report;
-mod scatter;
-mod slots;
-mod stop;
-mod tpe_search;
-
 use anyhow::{bail, Context, Result};
 use clap::{ArgAction, Parser, ValueEnum};
 use rand::Rng;
@@ -18,6 +7,9 @@ use sdostream::OutlierScoreMode;
 use sdostream_clust::{
     ComplementarityRatioAgg, InitialCounts, InitialModelSpec, InitialPoints, ObserverScatterPoint,
     SampleRepair, SdoStreamClust, SdoStreamClustConfig, StreamBatchMode, UNASSIGNED_LABEL,
+};
+use sdostream_clust_eval::{
+    arff, baselines, experiment, grid, metrics, report, scatter, slots, stop, tpe_search,
 };
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -43,7 +35,8 @@ use report::{
 };
 use scatter::write_scatter_html;
 use slots::{
-    next_einzel_id, prepare_slot, prepare_trial_folder, trial_dir, write_active_trial, Slot, TrialId,
+    next_einzel_id, prepare_slot, prepare_trial_folder, trial_dir, write_active_trial, Slot,
+    TrialId,
 };
 
 const DEFAULT_FILE: &str = "synthetic/sequential_clean/sequentialdata_clean_1.arff";
@@ -572,7 +565,10 @@ struct StreamCut {
 /// Holdout phase. `None` is a normal full-stream run.
 #[derive(Clone, Copy, Debug)]
 enum Holdout {
-    Validation { fraction: f64, score_offset: usize },
+    Validation {
+        fraction: f64,
+        score_offset: usize,
+    },
     Test {
         fraction: f64,
         continue_model: bool,
@@ -665,7 +661,9 @@ fn stop_policy(args: &Args) -> Result<stop::StopPolicy> {
         || args.stop_plateau_rel.is_some()
         || args.stop_min_delta != 0.0;
     if asked && !optimizer {
-        bail!("--stop-patience and --stop-plateau-* are only valid with --search tpe or --search de");
+        bail!(
+            "--stop-patience and --stop-plateau-* are only valid with --search tpe or --search de"
+        );
     }
     if let Some(n) = args.stop_patience {
         if n < 1 {
@@ -875,7 +873,9 @@ fn eval_file(
     holdout: Option<Holdout>,
 ) -> Result<PointEval> {
     match choice {
-        TrialChoice::Sdo(hp) => Ok(eval_file_with_preds(args, hp, path, seed, false, holdout)?.eval),
+        TrialChoice::Sdo(hp) => {
+            Ok(eval_file_with_preds(args, hp, path, seed, false, holdout)?.eval)
+        }
         TrialChoice::Baseline(params) => {
             Ok(eval_baseline_file(args, params, path, seed, holdout)?.eval)
         }
@@ -1022,18 +1022,17 @@ fn eval_file_with_preds(
     };
     let n_features = table.n_features;
     let n_rows = table.n_rows;
-    let mut config = SdoStreamClustConfig::new(
-        hp.k, hp.x, hp.rho, seed, hp.t, n_features, hp.chi, hp.zeta,
-    )
-    .with_e(hp.e)
-    .with_target_sampling_rate(hp.target_sampling_rate)
-    .with_sample_neutral_ratio(hp.neutral_ratio)
-    .with_sample_max_weight(hp.max_weight)
-    .with_observe_neutral_ratio(hp.observe_neutral_ratio)
-    .with_observe_max_weight(hp.observe_max_weight)
-    .with_chi_buffer(hp.chi_buffer)
-    .with_label_outliers(args.label_outliers)
-    .with_weight_labels_by_fit(args.weight_labels_by_fit);
+    let mut config =
+        SdoStreamClustConfig::new(hp.k, hp.x, hp.rho, seed, hp.t, n_features, hp.chi, hp.zeta)
+            .with_e(hp.e)
+            .with_target_sampling_rate(hp.target_sampling_rate)
+            .with_sample_neutral_ratio(hp.neutral_ratio)
+            .with_sample_max_weight(hp.max_weight)
+            .with_observe_neutral_ratio(hp.observe_neutral_ratio)
+            .with_observe_max_weight(hp.observe_max_weight)
+            .with_chi_buffer(hp.chi_buffer)
+            .with_label_outliers(args.label_outliers)
+            .with_weight_labels_by_fit(args.weight_labels_by_fit);
     config.stream = config
         .stream
         .clone()
@@ -1051,11 +1050,7 @@ fn eval_file_with_preds(
         .with_observe_ratio_agg(args.observe_ratio_agg.to_lib());
     if let Some(init_path) = &args.initial_points {
         config = config.with_initial(initial_spec(
-            init_path,
-            hp.k,
-            n_features,
-            &col_min,
-            &col_max,
+            init_path, hp.k, n_features, &col_min, &col_max,
         )?);
     }
     if let Some(mode) = batch_mode(args)? {
@@ -1103,13 +1098,7 @@ fn eval_file_with_preds(
 
     let (outcomes, forward_frames) = if snapshot_observers {
         let (outcomes, frames) = model
-            .learn_with_observer_scatter(
-                &table.features,
-                n_rows,
-                times_fwd_ref,
-                args.viz_x,
-                y_idx,
-            )
+            .learn_with_observer_scatter(&table.features, n_rows, times_fwd_ref, args.viz_x, y_idx)
             .context("learn")?;
         (outcomes, Some(frames))
     } else {
@@ -1427,8 +1416,12 @@ fn aggregate_file(
     base.outlier_roc_auc = span_from(&score_values(&evals, |e| e.outlier_roc_auc)).median;
     base.outlier_ap = span_from(&score_values(&evals, |e| e.outlier_ap)).median;
     base.n_unassigned = median_usize(&evals.iter().map(|e| e.n_unassigned).collect::<Vec<_>>());
-    base.scores.n_pred_clusters =
-        median_usize(&evals.iter().map(|e| e.scores.n_pred_clusters).collect::<Vec<_>>());
+    base.scores.n_pred_clusters = median_usize(
+        &evals
+            .iter()
+            .map(|e| e.scores.n_pred_clusters)
+            .collect::<Vec<_>>(),
+    );
     let n = evals.len() as f64;
     base.elapsed_s = evals.iter().map(|e| e.elapsed_s).sum::<f64>() / n;
     let windows: Vec<&crate::metrics::ClusterScores> =
@@ -1449,7 +1442,17 @@ fn trial_spans(
     per_seed: &[Vec<PointEval>],
     agg: RepeatAgg,
     param: f64,
-) -> (ScoreSpan, ScoreSpan, ScoreSpan, ScoreSpan, ScoreSpan, ScoreSpan, f64, f64, f64) {
+) -> (
+    ScoreSpan,
+    ScoreSpan,
+    ScoreSpan,
+    ScoreSpan,
+    ScoreSpan,
+    ScoreSpan,
+    f64,
+    f64,
+    f64,
+) {
     let mut ari = Vec::with_capacity(per_seed.len());
     let mut nmi = Vec::with_capacity(per_seed.len());
     let mut purity = Vec::with_capacity(per_seed.len());
@@ -1498,7 +1501,12 @@ fn eval_trial_across_files(
     holdout: Option<Holdout>,
 ) -> Option<SearchTrialRow> {
     let mut per_seed: Vec<Vec<PointEval>> = Vec::new();
-    for seed in sharded_seeds(args.seed, args.n_repeats, args.repeat_shard, args.repeat_shards) {
+    for seed in sharded_seeds(
+        args.seed,
+        args.n_repeats,
+        args.repeat_shard,
+        args.repeat_shards,
+    ) {
         let mut evals = Vec::new();
         for path in files {
             eprintln!(
@@ -1566,9 +1574,8 @@ fn eval_trial_across_files(
         file_nmi.push(span_from(&score_values(&evals, |e| e.scores.nmi)).median);
         file_purity.push(span_from(&score_values(&evals, |e| e.scores.purity)).median);
         file_ts.push(span_from(&score_values(&evals, |e| e.scores.ts)).median);
-        file_unassigned.push(
-            median_usize(&evals.iter().map(|e| e.n_unassigned).collect::<Vec<_>>()) as f64
-        );
+        file_unassigned
+            .push(median_usize(&evals.iter().map(|e| e.n_unassigned).collect::<Vec<_>>()) as f64);
     }
     let (mean_ari, std_ari) = mean_std(&file_ari);
     let (mean_nmi, std_nmi) = mean_std(&file_nmi);
@@ -1696,7 +1703,11 @@ fn open_search(args: &Args, report_root: &Path) -> Result<SearchResume> {
 fn argv_flag(report_root: &Path, flag: &str) -> Result<String> {
     let path = report_root.join("search_argv.txt");
     let text = fs::read_to_string(&path).with_context(|| format!("read {}", path.display()))?;
-    let args: Vec<&str> = text.lines().map(str::trim).filter(|line| !line.is_empty()).collect();
+    let args: Vec<&str> = text
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .collect();
     let pos = args
         .iter()
         .position(|arg| *arg == flag)
@@ -1831,7 +1842,12 @@ fn run_baseline_search_into(
                     details: &mut Vec<SearchDetailRow>|
      -> Option<SearchTrialRow> {
         let mut per_seed: Vec<Vec<PointEval>> = Vec::new();
-        for seed in sharded_seeds(args.seed, args.n_repeats, args.repeat_shard, args.repeat_shards) {
+        for seed in sharded_seeds(
+            args.seed,
+            args.n_repeats,
+            args.repeat_shard,
+            args.repeat_shards,
+        ) {
             let mut evals = Vec::new();
             let scoped: Vec<&PathBuf> = match only_file.get() {
                 Some(index) => vec![&files[index]],
@@ -2006,18 +2022,22 @@ fn run_baseline_search_into(
                 for index in 0..files.len() {
                     only_file.set(Some(index));
                     let run = baselines::search::run_tpe(
-                    &space,
-                    n,
-                    args.search_seed,
-                    tpe_search::TpeOptions {
-                        startup: args.tpe_startup,
-                        gamma: args.tpe_gamma,
-                        init_sobol: args.tpe_init == TpeInit::Sobol,
-                        random_frac: args.tpe_random,
-                    },
-                    policy,
-                    |trial_no, n_trials, params| {
-                        match evaluate(trial_no, n_trials, params, &mut details) {
+                        &space,
+                        n,
+                        args.search_seed,
+                        tpe_search::TpeOptions {
+                            startup: args.tpe_startup,
+                            gamma: args.tpe_gamma,
+                            init_sobol: args.tpe_init == TpeInit::Sobol,
+                            random_frac: args.tpe_random,
+                        },
+                        policy,
+                        |trial_no, n_trials, params| match evaluate(
+                            trial_no,
+                            n_trials,
+                            params,
+                            &mut details,
+                        ) {
                             Some(row) => {
                                 let score = pick_metric(
                                     args.metric,
@@ -2032,9 +2052,8 @@ fn run_baseline_search_into(
                                 Ok(Some(score))
                             }
                             None => Ok(None),
-                        }
-                    },
-                )?;
+                        },
+                    )?;
                     done = done.max(run.completed.len());
                     stop_reason = run.stop;
                 }
@@ -2049,13 +2068,17 @@ fn run_baseline_search_into(
                 for index in 0..files.len() {
                     only_file.set(Some(index));
                     let run = baselines::search::run_de(
-                    &space,
-                    n,
-                    args.search_seed,
-                    Some(args.de_population),
-                    policy,
-                    |trial_no, n_trials, params| {
-                        match evaluate(trial_no, n_trials, params, &mut details) {
+                        &space,
+                        n,
+                        args.search_seed,
+                        Some(args.de_population),
+                        policy,
+                        |trial_no, n_trials, params| match evaluate(
+                            trial_no,
+                            n_trials,
+                            params,
+                            &mut details,
+                        ) {
                             Some(row) => {
                                 let score = pick_metric(
                                     args.metric,
@@ -2070,9 +2093,8 @@ fn run_baseline_search_into(
                                 Ok(Some(score))
                             }
                             None => Ok(None),
-                        }
-                    },
-                )?;
+                        },
+                    )?;
                     done = done.max(run.completed.len());
                     stop_reason = run.stop;
                 }
@@ -2163,7 +2185,10 @@ fn run_baseline_search_into(
             weighted_sampling,
             weighted_observe,
             sample_repair: args.sample_repair.as_str().to_string(),
-            initial_points: args.initial_points.as_ref().map(|p| p.display().to_string()),
+            initial_points: args
+                .initial_points
+                .as_ref()
+                .map(|p| p.display().to_string()),
             ratio_agg: args.ratio_agg.as_str().to_string(),
             observe_ratio_agg: args.observe_ratio_agg.as_str().to_string(),
             outlier_score: args.outlier_score.as_str().to_string(),
@@ -2335,142 +2360,147 @@ fn run_search_into(
             }
         }
     } else {
-    match mode {
-        SearchMode::Grid | SearchMode::Random => {
-            let trials_hp = match mode {
-                SearchMode::Grid => expand_grid(&space)?,
-                SearchMode::Random => {
-                    let n = if args.append_trials.is_some() {
-                        resume.draw_n
-                    } else {
-                        args.n_trials.unwrap()
-                    };
-                    match args.sample {
-                        SampleKind::Uniform => {
-                            let mut rng = ChaCha8Rng::seed_from_u64(args.search_seed);
-                            sample_random(&space, n, &mut rng)?
+        match mode {
+            SearchMode::Grid | SearchMode::Random => {
+                let trials_hp = match mode {
+                    SearchMode::Grid => expand_grid(&space)?,
+                    SearchMode::Random => {
+                        let n = if args.append_trials.is_some() {
+                            resume.draw_n
+                        } else {
+                            args.n_trials.unwrap()
+                        };
+                        match args.sample {
+                            SampleKind::Uniform => {
+                                let mut rng = ChaCha8Rng::seed_from_u64(args.search_seed);
+                                sample_random(&space, n, &mut rng)?
+                            }
+                            SampleKind::Sobol => {
+                                tpe_search::sample_sobol(&space, n, args.search_seed)?
+                            }
                         }
-                        SampleKind::Sobol => tpe_search::sample_sobol(&space, n, args.search_seed)?,
                     }
-                }
-                SearchMode::Tpe | SearchMode::De => unreachable!(),
-            };
-            let offset = if mode == SearchMode::Random {
-                resume.trial_offset
-            } else {
-                0
-            };
-            n_hp = offset + trials_hp.len();
-            trial_rows.reserve(trials_hp.len());
-            for (i, hp) in trials_hp.iter().enumerate() {
-                if !shard_keep(i, args.trial_shard, args.trial_shards) {
-                    continue;
-                }
-                let trial_no = offset + i + 1;
-                if let Some(row) =
-                    eval_trial_across_files(args, files, trial_no, n_hp, hp, &mut details, holdout)
-                {
-                    trial_rows.push(row);
-                }
-            }
-        }
-        SearchMode::Tpe => {
-            let n = args.n_trials.unwrap();
-            n_hp = n;
-            trial_rows.reserve(n.saturating_mul(files.len()));
-            let mut done = 0usize;
-            let mut stop_reason = stop::StopReason::Budget;
-            for file in files {
-                let one = std::slice::from_ref(file);
-                let run = tpe_search::run_tpe_search_with(
-                    &space,
-                    n,
-                    args.search_seed,
-                    tpe_search::TpeOptions {
-                        startup: args.tpe_startup,
-                        gamma: args.tpe_gamma,
-                        init_sobol: args.tpe_init == TpeInit::Sobol,
-                        random_frac: args.tpe_random,
-                    },
-                    policy,
-                    |trial_no, n_trials, hp| {
-                    match eval_trial_across_files(
+                    SearchMode::Tpe | SearchMode::De => unreachable!(),
+                };
+                let offset = if mode == SearchMode::Random {
+                    resume.trial_offset
+                } else {
+                    0
+                };
+                n_hp = offset + trials_hp.len();
+                trial_rows.reserve(trials_hp.len());
+                for (i, hp) in trials_hp.iter().enumerate() {
+                    if !shard_keep(i, args.trial_shard, args.trial_shards) {
+                        continue;
+                    }
+                    let trial_no = offset + i + 1;
+                    if let Some(row) = eval_trial_across_files(
                         args,
-                        one,
+                        files,
                         trial_no,
-                        n_trials,
+                        n_hp,
                         hp,
                         &mut details,
                         holdout,
                     ) {
-                    Some(row) => {
-                        let score = pick_metric(
-                            args.metric,
-                            row.kpi_ari,
-                            row.kpi_nmi,
-                            row.kpi_purity,
-                            row.kpi_ts,
-                            row.kpi_outlier_roc_auc,
-                            row.kpi_outlier_ap,
-                        );
                         trial_rows.push(row);
-                        Ok(Some(score))
                     }
-                    None => Ok(None),
                 }
-            })?;
-                done = done.max(run.completed.len());
-                stop_reason = run.stop;
             }
-            optimizer_done = Some((done, stop_reason));
-        }
-        SearchMode::De => {
-            let n = args.n_trials.unwrap();
-            n_hp = n;
-            trial_rows.reserve(n.saturating_mul(files.len()));
-            let mut done = 0usize;
-            let mut stop_reason = stop::StopReason::Budget;
-            for file in files {
-                let one = std::slice::from_ref(file);
-                let run = tpe_search::run_de_search(
-                    &space,
-                    n,
-                    args.search_seed,
-                    Some(args.de_population),
-                    policy,
-                    |trial_no, n_trials, hp| {
-                    match eval_trial_across_files(
-                        args,
-                        one,
-                        trial_no,
-                        n_trials,
-                        hp,
-                        &mut details,
-                        holdout,
-                    ) {
-                        Some(row) => {
-                            let score = pick_metric(
-                                args.metric,
-                                row.kpi_ari,
-                                row.kpi_nmi,
-                                row.kpi_purity,
-                                row.kpi_ts,
-                                row.kpi_outlier_roc_auc,
-                                row.kpi_outlier_ap,
-                            );
-                            trial_rows.push(row);
-                            Ok(Some(score))
-                        }
-                        None => Ok(None),
-                    }
-                },
-            )?;
-                done = done.max(run.completed.len());
-                stop_reason = run.stop;
+            SearchMode::Tpe => {
+                let n = args.n_trials.unwrap();
+                n_hp = n;
+                trial_rows.reserve(n.saturating_mul(files.len()));
+                let mut done = 0usize;
+                let mut stop_reason = stop::StopReason::Budget;
+                for file in files {
+                    let one = std::slice::from_ref(file);
+                    let run = tpe_search::run_tpe_search_with(
+                        &space,
+                        n,
+                        args.search_seed,
+                        tpe_search::TpeOptions {
+                            startup: args.tpe_startup,
+                            gamma: args.tpe_gamma,
+                            init_sobol: args.tpe_init == TpeInit::Sobol,
+                            random_frac: args.tpe_random,
+                        },
+                        policy,
+                        |trial_no, n_trials, hp| match eval_trial_across_files(
+                            args,
+                            one,
+                            trial_no,
+                            n_trials,
+                            hp,
+                            &mut details,
+                            holdout,
+                        ) {
+                            Some(row) => {
+                                let score = pick_metric(
+                                    args.metric,
+                                    row.kpi_ari,
+                                    row.kpi_nmi,
+                                    row.kpi_purity,
+                                    row.kpi_ts,
+                                    row.kpi_outlier_roc_auc,
+                                    row.kpi_outlier_ap,
+                                );
+                                trial_rows.push(row);
+                                Ok(Some(score))
+                            }
+                            None => Ok(None),
+                        },
+                    )?;
+                    done = done.max(run.completed.len());
+                    stop_reason = run.stop;
+                }
+                optimizer_done = Some((done, stop_reason));
             }
-            optimizer_done = Some((done, stop_reason));
+            SearchMode::De => {
+                let n = args.n_trials.unwrap();
+                n_hp = n;
+                trial_rows.reserve(n.saturating_mul(files.len()));
+                let mut done = 0usize;
+                let mut stop_reason = stop::StopReason::Budget;
+                for file in files {
+                    let one = std::slice::from_ref(file);
+                    let run = tpe_search::run_de_search(
+                        &space,
+                        n,
+                        args.search_seed,
+                        Some(args.de_population),
+                        policy,
+                        |trial_no, n_trials, hp| match eval_trial_across_files(
+                            args,
+                            one,
+                            trial_no,
+                            n_trials,
+                            hp,
+                            &mut details,
+                            holdout,
+                        ) {
+                            Some(row) => {
+                                let score = pick_metric(
+                                    args.metric,
+                                    row.kpi_ari,
+                                    row.kpi_nmi,
+                                    row.kpi_purity,
+                                    row.kpi_ts,
+                                    row.kpi_outlier_roc_auc,
+                                    row.kpi_outlier_ap,
+                                );
+                                trial_rows.push(row);
+                                Ok(Some(score))
+                            }
+                            None => Ok(None),
+                        },
+                    )?;
+                    done = done.max(run.completed.len());
+                    stop_reason = run.stop;
+                }
+                optimizer_done = Some((done, stop_reason));
+            }
         }
-    }
     }
 
     let (trials_done, stop_reason) = optimizer_done.unwrap_or((n_hp, stop::StopReason::Budget));
@@ -2535,7 +2565,10 @@ fn run_search_into(
             weighted_sampling,
             weighted_observe,
             sample_repair: args.sample_repair.as_str().to_string(),
-            initial_points: args.initial_points.as_ref().map(|p| p.display().to_string()),
+            initial_points: args
+                .initial_points
+                .as_ref()
+                .map(|p| p.display().to_string()),
             ratio_agg: args.ratio_agg.as_str().to_string(),
             observe_ratio_agg: args.observe_ratio_agg.as_str().to_string(),
             outlier_score: args.outlier_score.as_str().to_string(),
@@ -2577,10 +2610,7 @@ fn run_search_into(
     }
 
     let best = &trial_rows[0];
-    write_active_trial(
-        report_root,
-        &TrialId::parse(&best.trial.to_string())?,
-    )?;
+    write_active_trial(report_root, &TrialId::parse(&best.trial.to_string())?)?;
     eprintln!(
         "best trial {}: {} {}_{}={}",
         best.trial,
@@ -2967,13 +2997,8 @@ fn run_experiment_once(
                 .iter()
                 .find(|(name, _)| name == &arm_args.algorithm)
                 .map(|(_, sequence)| sequence.clone());
-            let outcome = run_baseline_search_into(
-                &arm_args,
-                files,
-                &dir,
-                Some(holdout),
-                replay.as_deref(),
-            )?;
+            let outcome =
+                run_baseline_search_into(&arm_args, files, &dir, Some(holdout), replay.as_deref())?;
             if replay.is_none() {
                 if sampled.is_none() {
                     sampled = Some((outcome.trials_done, outcome.stop));
@@ -3022,9 +3047,13 @@ fn run_experiment_once(
                             .context("no per-file winner")?;
                         eval_file(&tested, TrialChoice::Sdo(hp), path, seed, Some(phase))?
                     }
-                    ExperimentBest::Baseline(params) => {
-                        eval_file(&tested, TrialChoice::Baseline(params), path, seed, Some(phase))?
-                    }
+                    ExperimentBest::Baseline(params) => eval_file(
+                        &tested,
+                        TrialChoice::Baseline(params),
+                        path,
+                        seed,
+                        Some(phase),
+                    )?,
                 };
                 eprintln!(
                     "  {} ARI={} ({:.2}s)",
@@ -3128,7 +3157,10 @@ fn sdo_winners(dir: &Path) -> Result<Vec<(String, HParams)>> {
                     target_sampling_rate: cell("target_sampling_rate")?,
                     neutral_ratio: cell("neutral_ratio")?,
                     max_weight: cell("max_weight")?,
-                    observe_neutral_ratio: cell_or("observe_neutral_ratio", cell("neutral_ratio")?)?,
+                    observe_neutral_ratio: cell_or(
+                        "observe_neutral_ratio",
+                        cell("neutral_ratio")?,
+                    )?,
                     observe_max_weight: cell_or("observe_max_weight", cell("max_weight")?)?,
                     outlier_ref_ratio: cell("outlier_ref_ratio")?,
                     chi_buffer: cell("chi_buffer")?,
@@ -3201,7 +3233,12 @@ fn run_baseline_einzel(
     let algorithm = baselines::search::Algorithm::parse(&args.algorithm)?;
     let space = baselines::search::build_space(algorithm, &cli_baseline(args))?;
     let params = baselines::search::fixed_point(&space)?;
-    let seeds = sharded_seeds(args.seed, args.n_repeats, args.repeat_shard, args.repeat_shards);
+    let seeds = sharded_seeds(
+        args.seed,
+        args.n_repeats,
+        args.repeat_shard,
+        args.repeat_shards,
+    );
     let mut per_seed: Vec<Vec<PointEval>> = Vec::with_capacity(seeds.len());
     let mut first_preds: Vec<BaselineFile> = Vec::new();
     for (rep, seed) in seeds.iter().copied().enumerate() {
@@ -3246,7 +3283,9 @@ fn run_baseline_einzel(
             viz_frames: None,
             warmup_n: 0,
         };
-        results.push(write_file_artifacts(args, fe, path, args.seed, write_root, true)?);
+        results.push(write_file_artifacts(
+            args, fe, path, args.seed, write_root, true,
+        )?);
     }
     let (repeat_agg, repeat_param) = validation_repeat(args);
     let (ari, nmi, purity, ts, _, _, elapsed_s, elapsed_min, elapsed_max) =
@@ -3453,7 +3492,7 @@ fn main() -> Result<()> {
             weighted_observe,
             args.sample_repair.as_str(),
             args.ratio_agg.as_str(),
-        args.observe_ratio_agg.as_str(),
+            args.observe_ratio_agg.as_str(),
             args.outlier_score.as_str(),
             args.absolute_outlier_agg.as_str(),
             args.relative_outlier_agg.as_str(),
@@ -3477,7 +3516,12 @@ fn main() -> Result<()> {
         );
         return Ok(());
     }
-    let seeds = sharded_seeds(args.seed, args.n_repeats, args.repeat_shard, args.repeat_shards);
+    let seeds = sharded_seeds(
+        args.seed,
+        args.n_repeats,
+        args.repeat_shard,
+        args.repeat_shards,
+    );
     let mut per_seed: Vec<Vec<PointEval>> = Vec::with_capacity(seeds.len());
     let mut first_preds: Vec<FileEval> = Vec::new();
     for (rep, seed) in seeds.iter().copied().enumerate() {
@@ -3536,7 +3580,14 @@ fn main() -> Result<()> {
         }
     } else {
         for (path, fe) in files.iter().zip(first_preds) {
-            results.push(write_file_artifacts(&args, fe, path, args.seed, &write_root, true)?);
+            results.push(write_file_artifacts(
+                &args,
+                fe,
+                path,
+                args.seed,
+                &write_root,
+                true,
+            )?);
         }
     }
 
