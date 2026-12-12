@@ -1464,6 +1464,7 @@ export async function mount(root, pageMode = "trial") {
       logDock.setStatus("Szenario-Name fehlt oder enthält unerlaubte Zeichen.", "warn");
       return;
     }
+    if (!(await confirmSeeds())) return;
     persist("all", { flush: true });
     const shards = shardPayload();
     const jobs =
@@ -1763,6 +1764,21 @@ export async function mount(root, pageMode = "trial") {
     persist(false);
   }
 
+  async function confirmSeeds() {
+    const seeds = await askSeedChoice();
+    if (seeds == null) return false;
+    if (seeds === "yes") {
+      inputs.seed.value = drawSeed();
+      state.params.seed = inputs.seed.value;
+      if (state.params.search !== "off") {
+        searchSeed.value = drawSeed();
+        state.params.search_seed = searchSeed.value;
+      }
+      refreshPreview();
+    }
+    return true;
+  }
+
   function setBusy(running) {
     state.running = running;
     startBtn.disabled = running;
@@ -1867,17 +1883,7 @@ export async function mount(root, pageMode = "trial") {
       syncRepeatHint();
       refreshPreview();
     }
-    const seeds = await askSeedChoice();
-    if (seeds == null) return;
-    if (seeds === "yes") {
-      inputs.seed.value = drawSeed();
-      state.params.seed = inputs.seed.value;
-      if (state.params.search !== "off") {
-        searchSeed.value = drawSeed();
-        state.params.search_seed = searchSeed.value;
-      }
-      refreshPreview();
-    }
+    if (!(await confirmSeeds())) return;
     persist("all", { flush: true });
     const payload = {
       ...state.params,
