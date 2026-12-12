@@ -62,6 +62,41 @@ export function askVizChoice() {
   });
 }
 
+/** Hinweis, der nur bestätigt wird. */
+function showNotice(title, text) {
+  return new Promise((resolve) => {
+    const backdrop = el("div", { className: "modal-backdrop" });
+    const finish = () => {
+      backdrop.remove();
+      resolve();
+    };
+    const okBtn = el("button", { type: "button", className: "primary", text: "OK" });
+    okBtn.addEventListener("click", finish);
+    backdrop.addEventListener("click", (event) => {
+      if (event.target === backdrop) finish();
+    });
+    backdrop.appendChild(
+      el("div", { className: "modal" }, [
+        el("h3", { text: title }),
+        el("p", { text }),
+        el("div", { className: "row-actions" }, [okBtn]),
+      ])
+    );
+    document.body.appendChild(backdrop);
+    okBtn.focus();
+  });
+}
+
+/** Shard-Produkt liegt über dem GitHub-Job-Limit. Die Datei wird nicht geschrieben. */
+export function showJobLimit({ jobs, trials, files, repeats, arms, experiments, datasets }) {
+  const text =
+    `GitHub erlaubt höchstens 256 Jobs. Dieses Szenario hätte ${jobs}: ` +
+    `${trials} × ${files} × ${repeats} × ${arms} × ${experiments} × ${datasets} ` +
+    "(Trials × Dateien × Wiederholungen × Arme × Läufe × Datensätze). " +
+    "Die Shard-Zahlen in der Leiste senken, dann erneut starten.";
+  return showNotice("Zu viele Jobs", text);
+}
+
 /** Copybare git- und gh-Befehle für den manuellen Actions-Start. */
 export function showGithubCommands({ commands, command, name }) {
   return new Promise((resolve) => {

@@ -1,5 +1,5 @@
 import { el } from "../charts.js";
-import { askSeedChoice, askSlotAction, askVizChoice, showGithubCommands } from "../dialog.js";
+import { askSeedChoice, askSlotAction, askVizChoice, showGithubCommands, showJobLimit } from "../dialog.js";
 import { mountLogDock, unmountLogDock } from "../logdock.js";
 import {
   ADVANCED,
@@ -1465,9 +1465,31 @@ export async function mount(root, pageMode = "trial") {
       return;
     }
     persist("all", { flush: true });
+    const shards = shardPayload();
+    const jobs =
+      shards.trial_shards *
+      shards.file_shards *
+      shards.repeat_shards *
+      shards.arm_shards *
+      shards.experiment_shards *
+      Math.max(1, targets.length);
+    if (jobs > 256) {
+      state.statusHold = true;
+      logDock.setStatus(`Shard-Produkt ist ${jobs}; GitHub erlaubt höchstens 256 Jobs.`, "warn");
+      await showJobLimit({
+        jobs,
+        trials: shards.trial_shards,
+        files: shards.file_shards,
+        repeats: shards.repeat_shards,
+        arms: shards.arm_shards,
+        experiments: shards.experiment_shards,
+        datasets: targets.length,
+      });
+      return;
+    }
     const payload = {
       ...state.params,
-      ...shardPayload(),
+      ...shards,
       scenario: name,
       page: pageMode,
       form: {
@@ -1501,6 +1523,18 @@ export async function mount(root, pageMode = "trial") {
     if (!res.ok) {
       const message = body.error || `Szenario fehlgeschlagen (HTTP ${res.status}).`;
       logDock.setStatus(message, "warn");
+      const match = /Shard-Produkt ist (\d+)/.exec(message);
+      if (match) {
+        await showJobLimit({
+          jobs: Number(match[1]),
+          trials: shards.trial_shards,
+          files: shards.file_shards,
+          repeats: shards.repeat_shards,
+          arms: shards.arm_shards,
+          experiments: shards.experiment_shards,
+          datasets: targets.length,
+        });
+      }
       return;
     }
     const lines = [body.path, body.command, body.warning].filter(Boolean);
