@@ -31,7 +31,14 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - id: gen
-        run: python3 scripts/ci_matrix.py "ci/scenarios/${{ inputs.scenario }}"
+        run: |
+          python3 scripts/ci_matrix.py "ci/scenarios/${{ inputs.scenario }}" > "$RUNNER_TEMP/matrix.json"
+          python3 -c 'import json,os; ids=[c["id"] for c in json.load(open(os.environ["RUNNER_TEMP"]+"/matrix.json"))["include"]]; open("shard-ids.txt","w").write("\n".join(ids)+"\n")'
+      - uses: actions/upload-artifact@v4
+        with:
+          name: matrix-ids
+          path: shard-ids.txt
+          if-no-files-found: error
 
   shard:
     needs: prepare
@@ -70,24 +77,41 @@ jobs:
           set -euo pipefail
           python3 scripts/ci_argv.py "ci/scenarios/${{ inputs.scenario }}" "$CELL" > /tmp/eval-args.json
           mapfile -t ARGS < <(python3 -c 'import json; print("\n".join(json.load(open("/tmp/eval-args.json"))))')
-          cargo run --release -- --data-dir "$GITHUB_WORKSPACE/data" --out-dir "$GITHUB_WORKSPACE/ci-out" "${ARGS[@]}"
-          python3 - <<'PY'
+          mkdir -p "$GITHUB_WORKSPACE/ci-out"
+          # Stay under the 6h runner cap so this step can still write shard.json and upload.
+          set +e
+          timeout --signal=TERM --kill-after=60s 330m \
+            cargo run --release -- --data-dir "$GITHUB_WORKSPACE/data" --out-dir "$GITHUB_WORKSPACE/ci-out" "${ARGS[@]}"
+          code=$?
+          set -e
+          EVAL_CODE="$code" python3 - <<'PY'
           import json, os
           from pathlib import Path
+          code = int(os.environ["EVAL_CODE"])
           cell = json.loads(os.environ["CELL"])
           cell["sdo_ref"] = "${{ inputs.sdo_ref }}"
           cell["mtree_ref"] = "${{ inputs.mtree_ref }}"
           cell["data_ref"] = "${{ inputs.data_ref }}"
+          if code == 0:
+              cell["status"] = "ok"
+          elif code in (124, 137):
+              cell["status"] = "timeout"
+          else:
+              cell["status"] = "error"
+          cell["exit_code"] = code
           Path(os.environ["GITHUB_WORKSPACE"], "ci-out", "shard.json").write_text(json.dumps(cell, indent=2) + "\n")
           PY
+          exit "$code"
       - uses: actions/upload-artifact@v4
+        if: success() || failure()
         with:
           name: shard-${{ matrix.id }}
           path: ci-out
           if-no-files-found: error
 
   merge:
-    needs: shard
+    needs: [prepare, shard]
+    if: always() && (needs.shard.result == 'success' || needs.shard.result == 'failure')
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -96,7 +120,11 @@ jobs:
           pattern: shard-*
           path: shards
           merge-multiple: false
-      - run: python3 scripts/merge_ci_shards.py shards merged
+      - uses: actions/download-artifact@v4
+        with:
+          name: matrix-ids
+          path: matrix-ids
+      - run: python3 scripts/merge_ci_shards.py shards merged matrix-ids/shard-ids.txt
       - uses: actions/upload-artifact@v4
         with:
           name: eval-merged

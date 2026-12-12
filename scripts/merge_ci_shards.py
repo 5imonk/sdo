@@ -170,13 +170,20 @@ def _shard_dirs(root: Path) -> list[Path]:
     return found or [root]
 
 
+def _expected_ids(path: Path | None) -> list[str]:
+    if path is None:
+        return []
+    return [line.strip() for line in path.read_text(encoding="utf-8").splitlines() if line.strip()]
+
+
 def main() -> None:
-    if len(sys.argv) != 3:
-        raise SystemExit("usage: merge_ci_shards.py <shards-dir> <out-dir>")
+    if len(sys.argv) not in (3, 4):
+        raise SystemExit("usage: merge_ci_shards.py <shards-dir> <out-dir> [shard-ids.txt]")
     src = Path(sys.argv[1])
     dest = Path(sys.argv[2])
+    expected = _expected_ids(Path(sys.argv[3]) if len(sys.argv) == 4 else None)
     dest.mkdir(parents=True, exist_ok=True)
-    shards = _shard_dirs(src)
+    shards = [shard for shard in _shard_dirs(src) if (shard / "shard.json").is_file()]
     groups: dict[Path, list[Path]] = defaultdict(list)
     for shard in shards:
         for detail in shard.rglob("search_detail.csv"):
@@ -195,12 +202,26 @@ def main() -> None:
         "shards": len(shards),
         "search_seed_note": "Trial order follows one --search-seed; shard index selects every k-th draw.",
     }
+    present: dict[str, str] = {}
     for shard in shards:
         side = shard / "shard.json"
-        if side.is_file():
-            meta = json.loads(side.read_text(encoding="utf-8"))
-            meta["shards_merged"] = len(shards)
-            break
+        cell = json.loads(side.read_text(encoding="utf-8"))
+        if "sdo_ref" not in meta and "id" in cell:
+            meta = dict(cell)
+        shard_id = str(cell.get("id") or shard.name.removeprefix("shard-"))
+        present[shard_id] = str(cell.get("status") or "ok")
+    meta.pop("status", None)
+    meta.pop("exit_code", None)
+    missing = [shard_id for shard_id in expected if shard_id not in present]
+    incomplete = [
+        {"id": shard_id, "status": status}
+        for shard_id, status in sorted(present.items())
+        if status != "ok"
+    ]
+    meta["shards_merged"] = len(shards)
+    meta["shards_expected"] = len(expected) if expected else len(shards)
+    meta["shards_missing"] = missing
+    meta["shards_incomplete"] = incomplete
     (dest / "parallel.json").write_text(json.dumps(meta, indent=2) + "\n", encoding="utf-8")
 
 
