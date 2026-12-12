@@ -693,12 +693,17 @@ fn stop_policy(args: &Args) -> Result<stop::StopPolicy> {
         Some(SearchMode::De) => args.de_population,
         _ => 0,
     };
+    let ceiling = match args.search {
+        Some(SearchMode::Tpe | SearchMode::De) => args.metric.ceiling(),
+        _ => f64::INFINITY,
+    };
     Ok(stop::StopPolicy {
         patience: args.stop_patience,
         min_delta: args.stop_min_delta,
         plateau_window: args.stop_plateau_window,
         plateau_rel: args.stop_plateau_rel.unwrap_or(0.0),
         burn_in,
+        ceiling,
     })
 }
 

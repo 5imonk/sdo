@@ -183,7 +183,7 @@ pub struct SearchMeta {
     pub glob: Option<String>,
     /// Completed trials in this optimizer run. For TPE and DE this can be below `n_trials`.
     pub trials_done: usize,
-    /// `budget`, `patience`, or `plateau`. Empty for grid and random.
+    /// `budget`, `patience`, `plateau`, or `ceiling`. Empty for grid and random.
     pub stop_reason: String,
     pub stop_patience: Option<usize>,
     pub stop_min_delta: Option<f64>,

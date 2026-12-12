@@ -1,6 +1,9 @@
 //! Early stop for TPE and DE. `--n-trials` stays the maximum number of completed trials.
 
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+/// Scores at or above `ceiling - CEILING_EPS` count as the KPI maximum.
+const CEILING_EPS: f64 = 1e-9;
+
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct StopPolicy {
     /// Completed trials without a new best (by at least `min_delta`) after burn-in.
     pub patience: Option<usize>,
@@ -10,8 +13,23 @@ pub struct StopPolicy {
     pub plateau_window: Option<usize>,
     /// Stop when the relative gain of the best over that window is strictly below this.
     pub plateau_rel: f64,
-    /// Completed trials before either rule may fire. The counters start at this point.
+    /// Completed trials before patience or plateau may fire. The ceiling ignores this.
     pub burn_in: usize,
+    /// KPI maximum. `INFINITY` disables the rule. A hit stops immediately, including during burn-in.
+    pub ceiling: f64,
+}
+
+impl Default for StopPolicy {
+    fn default() -> Self {
+        Self {
+            patience: None,
+            min_delta: 0.0,
+            plateau_window: None,
+            plateau_rel: 0.0,
+            burn_in: 0,
+            ceiling: f64::INFINITY,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -19,6 +37,7 @@ pub enum StopReason {
     Budget,
     Patience,
     Plateau,
+    Ceiling,
 }
 
 impl StopReason {
@@ -27,6 +46,7 @@ impl StopReason {
             Self::Budget => "budget",
             Self::Patience => "patience",
             Self::Plateau => "plateau",
+            Self::Ceiling => "ceiling",
         }
     }
 }
@@ -36,16 +56,27 @@ impl StopPolicy {
         self.patience.is_some() || self.plateau_window.is_some()
     }
 
+    fn at_ceiling(self, score: f64) -> bool {
+        self.ceiling.is_finite() && score >= self.ceiling - CEILING_EPS
+    }
+
     /// `Some` when a rule fires before the trial budget is exhausted.
     /// Scores are completed-trial KPIs in draw order, higher is better.
+    /// The ceiling fires on the trial that reaches it, including during burn-in.
     pub fn early(self, scores: &[f64]) -> Option<StopReason> {
-        if !self.active() || scores.is_empty() {
+        if scores.is_empty() || (!self.active() && !self.ceiling.is_finite()) {
             return None;
         }
         let mut best = f64::NEG_INFINITY;
         let mut best_at = Vec::with_capacity(scores.len());
         let mut last_improve = 0usize;
         for (i, &score) in scores.iter().enumerate() {
+            if self.at_ceiling(score) {
+                return Some(StopReason::Ceiling);
+            }
+            if !self.active() {
+                continue;
+            }
             if score > best + self.min_delta {
                 best = score;
                 last_improve = i;
@@ -93,7 +124,20 @@ mod tests {
             plateau_window: window,
             plateau_rel: rel,
             burn_in,
+            ceiling: f64::INFINITY,
         }
+    }
+
+    #[test]
+    fn ceiling_stops_on_the_trial_that_reaches_the_kpi_maximum() {
+        let mut rule = policy(Some(5), None, 0.0, 4);
+        rule.ceiling = 1.0;
+        assert_eq!(rule.early(&[0.4]), None);
+        assert_eq!(rule.early(&[1.0]), Some(StopReason::Ceiling));
+        assert_eq!(rule.early(&[0.2, 1.0 - 5e-10]), Some(StopReason::Ceiling));
+        assert_eq!(rule.early(&[0.2, 0.999]), None);
+        rule.patience = None;
+        assert_eq!(rule.early(&[0.5, 1.0]), Some(StopReason::Ceiling));
     }
 
     #[test]

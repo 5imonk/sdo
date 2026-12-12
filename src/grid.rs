@@ -134,6 +134,18 @@ impl RankMetric {
             Self::Ts => "ts",
         }
     }
+
+    /// Highest value this KPI can take. Repeat aggregators never exceed it.
+    pub fn ceiling(self) -> f64 {
+        match self {
+            Self::Ari
+            | Self::Nmi
+            | Self::Purity
+            | Self::OutlierRocAuc
+            | Self::OutlierAp
+            | Self::Ts => 1.0,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]

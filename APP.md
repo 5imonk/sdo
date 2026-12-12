@@ -17,7 +17,7 @@ Eingabe: `@data` mit Komma-Floats, letzte Spalte = Klasse. Nach dem Laden wird j
 Dieselbe CLI, unterschieden über Flags:
 
 1. **Einzelauswertung** (ohne `--search` und ohne `--experiment`). Ein `--file` oder ein `--glob` über eine Familie. Feste Hyperparameter. Schreibt Summary, SVG-Plots und optional den Scatter-Player.
-2. **Hyperparameter-Suche** (`--search grid|random|tpe|de`). Listen und Bereiche sind nur hier erlaubt. Keine SVGs, keine Prediction-CSV, kein Scatter. Ranking über `--metric` (Default `ari`); bei einem Glob der Mittelwert über die Dateien. TPE und DE können vor `--n-trials` per Patience oder Plateau stoppen.
+2. **Hyperparameter-Suche** (`--search grid|random|tpe|de`). Listen und Bereiche sind nur hier erlaubt. Keine SVGs, keine Prediction-CSV, kein Scatter. Ranking über `--metric` (Default `ari`); bei einem Glob der Mittelwert über die Dateien. TPE und DE stoppen vor `--n-trials`, sobald die KPI ihre Obergrenze erreicht (derzeit 1 für jede Ranking-Metrik), und optional per Patience oder Plateau.
 3. **Experiment** (`--experiment`). Vergleicht Arme (SDO und/oder Baselines) auf einem Datensatz: Suchbudget, Seeds, Aggregatoren (u. a. penalized-median, CVaR). `--n-experiments` wiederholt Val-Suche und Test mit versetztem Such- und Modell-Seed (`run-<r>/`, sobald es mehr als einen Lauf gibt). Artefakte liegen in einem eigenen Experiment-Ordner (`budget.csv`, Seed-Tabellen), nicht im Search-Slot eines Einzellaufs.
 
 Shell-Schleifen: `scripts/run_synthetic.sh` (jede Familie unter `synthetic/`) und `scripts/run_example_real.sh` (`example/` und `real/`). Extra-Flags werden durchgereicht.

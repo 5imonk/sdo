@@ -119,7 +119,7 @@ pub struct ExperimentBudget {
     pub n_repeats: usize,
     /// Completed validation trials. At most `n_trials`.
     pub trials_done: usize,
-    /// `budget`, `patience`, `plateau`, or empty when the search is not TPE or DE.
+    /// `budget`, `patience`, `plateau`, `ceiling`, or empty when the search is not TPE or DE.
     pub stop_reason: String,
     pub stop_patience: Option<usize>,
     pub stop_min_delta: Option<f64>,
