@@ -2,6 +2,12 @@
 
 Kurzkontext für Arbeit an diesem Workspace. Was die App kann und welche Laufarten, Views und Artefakte es gibt: [APP.md](APP.md) — dort zuerst lesen, bevor eine Aufgabe nur aus dem Diff erraten wird. Nutzer-Einstieg (Flags, Defaults, Beispiele): [README.md](README.md). Bibliothek und Thesis: Geschwister-Checkout `../sdo`.
 
+## Repo und Branch
+
+Dieser Baum ist **kein** eigenes Repository `sdo-eval`. Der Ordnername ist nur der lokale Checkout. Remote ist [`5imonk/sdo`](https://github.com/5imonk/sdo) (`origin`), Branch **`eval/standalone`** (`origin/eval/standalone`). Issues, PRs, CI und Dateien auf GitHub gehören dorthin — nicht in ein separates Eval-Repo suchen.
+
+`../sdo` ist ein zweiter Checkout **desselben** Repos, in der Regel auf `main` (Bibliothek, Thesis). Path-Dependencies zeigen auf diesen Checkout, nicht auf einen anderen Git-Host.
+
 ## Workspace
 
 - Ein Binary: `sdostream-clust-eval` (`src/`). Kein Library-Crate.
