@@ -1,5 +1,7 @@
 /target/
 /out/
+/shards/
+/merged/
 /.dashboard.json
 **/*.svg
 __pycache__/
