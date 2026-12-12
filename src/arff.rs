@@ -171,13 +171,15 @@ pub fn parse_initial_arff(text: &str) -> Result<InitialArff> {
             .map(str::trim)
             .filter(|part| !part.is_empty())
             .map(|part| {
-                part.parse::<f64>().with_context(|| {
-                    format!("line {}: not a number: {part}", line_no + 1)
-                })
+                part.parse::<f64>()
+                    .with_context(|| format!("line {}: not a number: {part}", line_no + 1))
             })
             .collect::<Result<_>>()?;
         if cols.len() < 2 {
-            bail!("line {}: expected at least one feature and a class", line_no + 1);
+            bail!(
+                "line {}: expected at least one feature and a class",
+                line_no + 1
+            );
         }
         let time_idx = time_column(&names, cols.len());
         let class_idx = cols.len() - 1;
@@ -199,7 +201,11 @@ pub fn parse_initial_arff(text: &str) -> Result<InitialArff> {
         match n_features {
             None => n_features = Some(row.len()),
             Some(n) if n != row.len() => {
-                bail!("line {}: expected {n} features, got {}", line_no + 1, row.len())
+                bail!(
+                    "line {}: expected {n} features, got {}",
+                    line_no + 1,
+                    row.len()
+                )
             }
             Some(_) => {}
         }

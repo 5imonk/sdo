@@ -110,10 +110,7 @@ pub fn write_scatter_html(
     let mut obs_cluster_hist_norm = Vec::new();
     if let Some(frames) = observer_frames {
         if frames.len() != n {
-            bail!(
-                "observer frames {} != n_rows {n}",
-                frames.len()
-            );
+            bail!("observer frames {} != n_rows {n}", frames.len());
         }
         obs_k = frames.first().map(|f| f.len()).unwrap_or(0);
         let cap = n * obs_k;

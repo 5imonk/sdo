@@ -134,7 +134,10 @@ impl ParamSlots {
             target_sampling_rate: float_slot("target_sampling_rate", &space.target_sampling_rate)?,
             neutral_ratio: float_slot("neutral_ratio", &space.neutral_ratio)?,
             max_weight: float_slot("max_weight", &space.max_weight)?,
-            observe_neutral_ratio: float_slot("observe_neutral_ratio", &space.observe_neutral_ratio)?,
+            observe_neutral_ratio: float_slot(
+                "observe_neutral_ratio",
+                &space.observe_neutral_ratio,
+            )?,
             observe_max_weight: float_slot("observe_max_weight", &space.observe_max_weight)?,
             outlier_ref_ratio: float_slot("outlier_ref_ratio", &space.outlier_ref_ratio)?,
             chi_buffer: float_slot("chi_buffer", &space.chi_buffer)?,
@@ -172,10 +175,18 @@ impl ParamSlots {
         put_float(&mut fixed, &self.chi, hp.chi);
         put_float(&mut fixed, &self.zeta, hp.zeta);
         put_float(&mut fixed, &self.rho, hp.rho);
-        put_float(&mut fixed, &self.target_sampling_rate, hp.target_sampling_rate);
+        put_float(
+            &mut fixed,
+            &self.target_sampling_rate,
+            hp.target_sampling_rate,
+        );
         put_float(&mut fixed, &self.neutral_ratio, hp.neutral_ratio);
         put_float(&mut fixed, &self.max_weight, hp.max_weight);
-        put_float(&mut fixed, &self.observe_neutral_ratio, hp.observe_neutral_ratio);
+        put_float(
+            &mut fixed,
+            &self.observe_neutral_ratio,
+            hp.observe_neutral_ratio,
+        );
         put_float(&mut fixed, &self.observe_max_weight, hp.observe_max_weight);
         put_float(&mut fixed, &self.outlier_ref_ratio, hp.outlier_ref_ratio);
         put_float(&mut fixed, &self.chi_buffer, hp.chi_buffer);
@@ -334,7 +345,11 @@ where
     }
 
     let slots = ParamSlots::from_space(space)?;
-    let startup_for_model = if options.init_sobol { 0 } else { options.startup };
+    let startup_for_model = if options.init_sobol {
+        0
+    } else {
+        options.startup
+    };
     let sampler = MultivariateTpeSampler::builder()
         .seed(search_seed)
         .group(true)
@@ -492,10 +507,7 @@ mod tests {
     #[test]
     fn capped_for_k_filters_list_and_range() {
         let list = UsizeSpec::List(vec![3, 5, 20]);
-        assert_eq!(
-            list.capped_for_k(10),
-            Some(UsizeSpec::List(vec![3, 5]))
-        );
+        assert_eq!(list.capped_for_k(10), Some(UsizeSpec::List(vec![3, 5])));
         assert_eq!(list.capped_for_k(2), None);
 
         let range = UsizeSpec::Range { lo: 3, hi: 10 };
@@ -582,7 +594,11 @@ mod tests {
             |_no, _n, hp| Ok(Some(hp.zeta)),
         )
         .unwrap();
-        let suggested: Vec<_> = outcomes.completed.into_iter().map(|(_, hp, _)| hp).collect();
+        let suggested: Vec<_> = outcomes
+            .completed
+            .into_iter()
+            .map(|(_, hp, _)| hp)
+            .collect();
         assert_eq!(suggested, sobol);
     }
 
@@ -603,10 +619,17 @@ mod tests {
             |_no, _n, _hp| Ok(Some(0.0)),
         )
         .unwrap();
-        let mut zeta: Vec<_> = outcomes.completed.iter().map(|(_, hp, _)| hp.zeta).collect();
+        let mut zeta: Vec<_> = outcomes
+            .completed
+            .iter()
+            .map(|(_, hp, _)| hp.zeta)
+            .collect();
         zeta.sort_by(|a, b| a.partial_cmp(b).unwrap());
         let span = zeta.last().unwrap() - zeta.first().unwrap();
-        assert!(span > 0.2, "zeta span {span} should stay wide when every trial is uniform");
+        assert!(
+            span > 0.2,
+            "zeta span {span} should stay wide when every trial is uniform"
+        );
     }
 
     #[test]

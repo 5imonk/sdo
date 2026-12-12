@@ -81,7 +81,12 @@ impl StopPolicy {
 mod tests {
     use super::*;
 
-    fn policy(patience: Option<usize>, window: Option<usize>, rel: f64, burn_in: usize) -> StopPolicy {
+    fn policy(
+        patience: Option<usize>,
+        window: Option<usize>,
+        rel: f64,
+        burn_in: usize,
+    ) -> StopPolicy {
         StopPolicy {
             patience,
             min_delta: 0.0,
@@ -101,7 +106,10 @@ mod tests {
     #[test]
     fn patience_stops_after_n_trials_without_a_new_best() {
         let scores = [0.4, 0.5, 0.5, 0.49, 0.48];
-        assert_eq!(policy(Some(3), None, 0.0, 0).early(&scores), Some(StopReason::Patience));
+        assert_eq!(
+            policy(Some(3), None, 0.0, 0).early(&scores),
+            Some(StopReason::Patience)
+        );
         assert_eq!(policy(Some(3), None, 0.0, 0).early(&scores[..4]), None);
     }
 
@@ -109,7 +117,10 @@ mod tests {
     fn min_delta_ignores_a_smaller_gain() {
         let mut rule = policy(Some(2), None, 0.0, 0);
         rule.min_delta = 0.1;
-        assert_eq!(rule.early(&[0.50, 0.55, 0.56, 0.57]), Some(StopReason::Patience));
+        assert_eq!(
+            rule.early(&[0.50, 0.55, 0.56, 0.57]),
+            Some(StopReason::Patience)
+        );
         rule.min_delta = 0.0;
         assert_eq!(rule.early(&[0.50, 0.55, 0.70, 0.70]), None);
     }
@@ -128,7 +139,10 @@ mod tests {
     #[test]
     fn burn_in_holds_the_stop() {
         let flat = [0.5, 0.5, 0.5, 0.5, 0.5];
-        assert_eq!(policy(Some(2), None, 0.0, 0).early(&flat), Some(StopReason::Patience));
+        assert_eq!(
+            policy(Some(2), None, 0.0, 0).early(&flat),
+            Some(StopReason::Patience)
+        );
         assert_eq!(policy(Some(2), None, 0.0, 5).early(&flat), None);
         assert_eq!(
             policy(Some(2), None, 0.0, 4).early(&[0.5, 0.5, 0.5, 0.5, 0.5, 0.5]),

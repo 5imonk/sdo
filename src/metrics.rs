@@ -81,7 +81,14 @@ fn comb2(n: usize) -> f64 {
     }
 }
 
-fn contingency(y_true: &[i64], y_pred: &[i64]) -> (HashMap<(i64, i64), usize>, HashMap<i64, usize>, HashMap<i64, usize>) {
+fn contingency(
+    y_true: &[i64],
+    y_pred: &[i64],
+) -> (
+    HashMap<(i64, i64), usize>,
+    HashMap<i64, usize>,
+    HashMap<i64, usize>,
+) {
     let mut table = HashMap::<(i64, i64), usize>::new();
     let mut row = HashMap::<i64, usize>::new();
     let mut col = HashMap::<i64, usize>::new();
@@ -162,11 +169,7 @@ pub fn purity(y_true: &[i64], y_pred: &[i64]) -> f64 {
     }
     let mut by_cluster: HashMap<i64, HashMap<i64, usize>> = HashMap::new();
     for (&t, &p) in y_true.iter().zip(y_pred) {
-        *by_cluster
-            .entry(p)
-            .or_default()
-            .entry(t)
-            .or_insert(0) += 1;
+        *by_cluster.entry(p).or_default().entry(t).or_insert(0) += 1;
     }
     let majority: usize = by_cluster
         .values()
@@ -232,7 +235,11 @@ pub fn outlier_detection(y_true: &[i64], relative: &[f64]) -> OutlierDetection {
 }
 
 /// Same window as [`scores_after`].
-pub fn outlier_detection_after(y_true: &[i64], relative: &[f64], offset: usize) -> OutlierDetection {
+pub fn outlier_detection_after(
+    y_true: &[i64],
+    relative: &[f64],
+    offset: usize,
+) -> OutlierDetection {
     let start = offset.min(y_true.len()).min(relative.len());
     outlier_detection(&y_true[start..], &relative[start..])
 }
@@ -284,9 +291,7 @@ pub fn temporal_silhouette(
         return f64::NAN;
     }
     let mut order: Vec<usize> = keep.clone();
-    order.sort_by(|&a, &b| {
-        cmp_f64(times[a], times[b]).then(a.cmp(&b))
-    });
+    order.sort_by(|&a, &b| cmp_f64(times[a], times[b]).then(a.cmp(&b)));
 
     let mut pos_of = vec![0usize; n];
     for (pos, &idx) in order.iter().enumerate() {
@@ -310,14 +315,7 @@ pub fn temporal_silhouette(
     for members in &clusters {
         let card = members.len() as f64;
         let ts_a = cluster_ts(
-            features,
-            n_features,
-            times,
-            labels,
-            members,
-            &order,
-            &pos_of,
-            params,
+            features, n_features, times, labels, members, &order, &pos_of, params,
         );
         weighted += sgn(ts_a) * ts_a * ts_a * card;
         total += card;
@@ -365,7 +363,11 @@ fn cluster_ts(
             ) {
                 Some(beta) => {
                     let denom = alpha.max(beta);
-                    if denom > 0.0 { (beta - alpha) / denom } else { 0.0 }
+                    if denom > 0.0 {
+                        (beta - alpha) / denom
+                    } else {
+                        0.0
+                    }
                 }
                 None => 0.0,
             };
@@ -409,7 +411,10 @@ fn inter_arrival_penalty(times: &[f64], members: &[usize]) -> f64 {
     if members.len() < 2 {
         return 0.0;
     }
-    let gaps: Vec<f64> = members.windows(2).map(|w| times[w[1]] - times[w[0]]).collect();
+    let gaps: Vec<f64> = members
+        .windows(2)
+        .map(|w| times[w[1]] - times[w[0]])
+        .collect();
     outlier_fraction(&gaps, true) / members.len() as f64
 }
 
@@ -443,7 +448,11 @@ fn outlier_fraction(xs: &[f64], integer_scale: bool) -> f64 {
     let abs_dev: Vec<f64> = xs.iter().map(|v| (v - med).abs()).collect();
     let mad = median(&abs_dev) * 1.482602218505602;
     let scale = if integer_scale {
-        if mad < 1.0 { 1.0 } else { mad }
+        if mad < 1.0 {
+            1.0
+        } else {
+            mad
+        }
     } else if mad == 0.0 {
         1.0
     } else {
@@ -520,7 +529,10 @@ fn nearest_other_mean(
 }
 
 fn dist(features: &[f64], n_features: usize, idx: usize, centroid: &[f64]) -> f64 {
-    dist_slices(&features[idx * n_features..(idx + 1) * n_features], centroid)
+    dist_slices(
+        &features[idx * n_features..(idx + 1) * n_features],
+        centroid,
+    )
 }
 
 fn dist_points(features: &[f64], n_features: usize, a: usize, b: usize) -> f64 {

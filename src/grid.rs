@@ -148,7 +148,11 @@ pub enum FloatSpec {
     Fixed(f64),
     List(Vec<f64>),
     /// `log`: uniform in `ln` (`exp` of a uniform draw). Both ends must be `> 0`.
-    Range { lo: f64, hi: f64, log: bool },
+    Range {
+        lo: f64,
+        hi: f64,
+        log: bool,
+    },
 }
 
 impl UsizeSpec {
@@ -163,7 +167,9 @@ impl UsizeSpec {
     pub fn as_fixed(&self) -> Result<usize> {
         match self {
             Self::Fixed(v) => Ok(*v),
-            Self::List(_) => bail!("expected a single value, got a comma-separated list (use --search)"),
+            Self::List(_) => {
+                bail!("expected a single value, got a comma-separated list (use --search)")
+            }
             Self::Range { .. } => {
                 bail!("expected a single value, got a range (use --search random or --search tpe)")
             }
@@ -243,9 +249,7 @@ impl FloatSpec {
         match self {
             Self::Range { lo, hi, log } => {
                 if *lo <= 0.0 || *hi <= 0.0 {
-                    bail!(
-                        "{name}: log-scale range requires lo > 0 and hi > 0 (got {lo}:{hi})"
-                    );
+                    bail!("{name}: log-scale range requires lo > 0 and hi > 0 (got {lo}:{hi})");
                 }
                 *log = true;
                 Ok(())
@@ -257,7 +261,9 @@ impl FloatSpec {
     pub fn as_fixed(&self) -> Result<f64> {
         match self {
             Self::Fixed(v) => Ok(*v),
-            Self::List(_) => bail!("expected a single value, got a comma-separated list (use --search)"),
+            Self::List(_) => {
+                bail!("expected a single value, got a comma-separated list (use --search)")
+            }
             Self::Range { .. } => {
                 bail!("expected a single value, got a range (use --search random or --search tpe)")
             }
@@ -383,10 +389,7 @@ fn parse_usize_token(s: &str) -> Result<usize, String> {
 }
 
 fn parse_float_token(s: &str) -> Result<f64, String> {
-    let v: f64 = s
-        .trim()
-        .parse()
-        .map_err(|_| format!("invalid float {s}"))?;
+    let v: f64 = s.trim().parse().map_err(|_| format!("invalid float {s}"))?;
     if !v.is_finite() {
         return Err(format!("non-finite float {s}"));
     }
@@ -770,41 +773,43 @@ pub fn expand_grid(space: &SearchSpace) -> Result<Vec<HParams>> {
                                 for &neutral_ratio in &neutrals {
                                     for &max_weight in &max_weights {
                                         for &observe_neutral_ratio in &observe_neutrals {
-                                        for &observe_max_weight in &observe_max_weights {
-                                        for &outlier_ref_ratio in &outlier_refs {
-                                                for &chi_buffer in &chi_buffers {
-                                        for &e in es {
-                                        let hp = HParams {
-                                            k,
-                                            x,
-                                            t,
-                                            chi,
-                                            zeta,
-                                            rho,
-                                            target_sampling_rate,
-                                            neutral_ratio,
-                                            max_weight,
-                                            observe_neutral_ratio,
-                                            observe_max_weight,
-                                            outlier_ref_ratio,
-                                            chi_buffer,
-                                            e,
+                                            for &observe_max_weight in &observe_max_weights {
+                                                for &outlier_ref_ratio in &outlier_refs {
+                                                    for &chi_buffer in &chi_buffers {
+                                                        for &e in es {
+                                                            let hp = HParams {
+                                                                k,
+                                                                x,
+                                                                t,
+                                                                chi,
+                                                                zeta,
+                                                                rho,
+                                                                target_sampling_rate,
+                                                                neutral_ratio,
+                                                                max_weight,
+                                                                observe_neutral_ratio,
+                                                                observe_max_weight,
+                                                                outlier_ref_ratio,
+                                                                chi_buffer,
+                                                                e,
+                                                            }
+                                                            .quantize_for_search();
+                                                            if hp.is_valid() {
+                                                                out.push(hp);
+                                                            } else {
+                                                                skipped += 1;
+                                                                eprintln!(
+                                                                    "skip invalid combo ({:?}): {}",
+                                                                    hp.reject_reason()
+                                                                        .unwrap_or("invalid"),
+                                                                    hp
+                                                                );
+                                                            }
+                                                        }
+                                                    }
+                                                }
+                                            }
                                         }
-                                        .quantize_for_search();
-                                        if hp.is_valid() {
-                                            out.push(hp);
-                                        } else {
-                                            skipped += 1;
-                                            eprintln!(
-                                                "skip invalid combo ({:?}): {}",
-                                                hp.reject_reason().unwrap_or("invalid"),
-                                                hp
-                                            );
-                                        }
-                                        }
-                                        }
-                                    }
-                                    }
                                     }
                                 }
                             }
@@ -813,7 +818,6 @@ pub fn expand_grid(space: &SearchSpace) -> Result<Vec<HParams>> {
                 }
             }
         }
-        }
     }
     if out.is_empty() {
         bail!("grid produced no valid hyperparameter combinations (skipped {skipped})");
@@ -821,7 +825,11 @@ pub fn expand_grid(space: &SearchSpace) -> Result<Vec<HParams>> {
     Ok(out)
 }
 
-pub fn sample_random(space: &SearchSpace, n_trials: usize, rng: &mut ChaCha8Rng) -> Result<Vec<HParams>> {
+pub fn sample_random(
+    space: &SearchSpace,
+    n_trials: usize,
+    rng: &mut ChaCha8Rng,
+) -> Result<Vec<HParams>> {
     if n_trials == 0 {
         bail!("--n-trials must be > 0");
     }

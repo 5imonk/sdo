@@ -216,8 +216,11 @@ pub fn prepare_trial_folder(trial_folder: &Path, overwrite: bool) -> Result<()> 
 }
 
 pub fn write_active_trial(report_root: &Path, id: &TrialId) -> Result<()> {
-    fs::write(report_root.join(".active-trial"), format!("{}\n", id.as_str()))
-        .with_context(|| format!("write active trial under {}", report_root.display()))?;
+    fs::write(
+        report_root.join(".active-trial"),
+        format!("{}\n", id.as_str()),
+    )
+    .with_context(|| format!("write active trial under {}", report_root.display()))?;
     Ok(())
 }
 
@@ -243,8 +246,7 @@ pub fn clear_numeric_active_trial(report_root: &Path) -> Result<()> {
     if active.chars().all(|c| c.is_ascii_digit()) {
         let path = report_root.join(".active-trial");
         if path.exists() {
-            fs::remove_file(&path)
-                .with_context(|| format!("remove {}", path.display()))?;
+            fs::remove_file(&path).with_context(|| format!("remove {}", path.display()))?;
         }
     }
     Ok(())
@@ -300,8 +302,7 @@ fn archive_paths(report_root: &Path, out_dir: &Path, slot: Slot, paths: &[PathBu
         .join(&rel)
         .join(slot.as_str())
         .join(archive_stamp());
-    fs::create_dir_all(&dest_root)
-        .with_context(|| format!("mkdir {}", dest_root.display()))?;
+    fs::create_dir_all(&dest_root).with_context(|| format!("mkdir {}", dest_root.display()))?;
     for path in paths {
         let name = path
             .file_name()
@@ -310,24 +311,18 @@ fn archive_paths(report_root: &Path, out_dir: &Path, slot: Slot, paths: &[PathBu
         if path.is_dir() {
             move_dir(path, &dest)?;
         } else {
-            fs::rename(path, &dest).with_context(|| {
-                format!("archive {} → {}", path.display(), dest.display())
-            })?;
+            fs::rename(path, &dest)
+                .with_context(|| format!("archive {} → {}", path.display(), dest.display()))?;
         }
     }
-    eprintln!(
-        "archived {} slot → {}",
-        slot.as_str(),
-        dest_root.display()
-    );
+    eprintln!("archived {} slot → {}", slot.as_str(), dest_root.display());
     Ok(())
 }
 
 fn remove_paths(paths: &[PathBuf]) -> Result<()> {
     for path in paths {
         if path.is_dir() {
-            fs::remove_dir_all(path)
-                .with_context(|| format!("remove {}", path.display()))?;
+            fs::remove_dir_all(path).with_context(|| format!("remove {}", path.display()))?;
         } else if path.exists() {
             fs::remove_file(path).with_context(|| format!("remove {}", path.display()))?;
         }

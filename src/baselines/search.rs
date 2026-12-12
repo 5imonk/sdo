@@ -82,10 +82,18 @@ pub struct CliBaseline {
 
 #[derive(Debug, Clone)]
 enum Dim {
-    Float { name: &'static str, spec: FloatSpec },
-    Usize { name: &'static str, spec: UsizeSpec },
+    Float {
+        name: &'static str,
+        spec: FloatSpec,
+    },
+    Usize {
+        name: &'static str,
+        spec: UsizeSpec,
+    },
     /// Uniform position later mapped with this file's n or κ.
-    Quantile { name: &'static str },
+    Quantile {
+        name: &'static str,
+    },
 }
 
 impl Dim {
@@ -206,7 +214,11 @@ pub fn build_space(algorithm: Algorithm, cli: &CliBaseline) -> Result<BaselineSp
                     log: false,
                 },
             ),
-            usize_dim("cleanup_interval", &cli.cleanup_interval, UsizeSpec::Fixed(XI)),
+            usize_dim(
+                "cleanup_interval",
+                &cli.cleanup_interval,
+                UsizeSpec::Fixed(XI),
+            ),
             float_dim(
                 "intersection_factor",
                 &cli.intersection_factor,
@@ -260,14 +272,18 @@ pub fn build_space(algorithm: Algorithm, cli: &CliBaseline) -> Result<BaselineSp
         ],
         Algorithm::Clustream => {
             let time_window = match &cli.time_window {
-                None => Dim::Quantile { name: "time_window_q" },
+                None => Dim::Quantile {
+                    name: "time_window_q",
+                },
                 Some(spec) => Dim::Usize {
                     name: "time_window",
                     spec: spec.clone(),
                 },
             };
             let max_micro = match &cli.max_micro_clusters {
-                None => Dim::Quantile { name: "max_micro_q" },
+                None => Dim::Quantile {
+                    name: "max_micro_q",
+                },
                 Some(spec) => Dim::Usize {
                     name: "max_micro_clusters",
                     spec: spec.clone(),
@@ -564,7 +580,10 @@ fn acceptable(params: &BaselineParams) -> bool {
     let (Some(beta), Some(mu)) = (params.get("beta"), params.get("mu")) else {
         return false;
     };
-    beta > 0.0 && beta <= 1.0 && mu * beta > 1.0 && params.get("decaying_factor").unwrap_or(0.0) != 0.0
+    beta > 0.0
+        && beta <= 1.0
+        && mu * beta > 1.0
+        && params.get("decaying_factor").unwrap_or(0.0) != 0.0
 }
 
 pub fn expand_grid(space: &BaselineSpace) -> Result<Vec<BaselineParams>> {
@@ -682,7 +701,9 @@ impl Slots {
         let mut slots = Vec::with_capacity(space.dims.len());
         for dim in &space.dims {
             slots.push(match dim {
-                Dim::Quantile { name } => Slot::Float(FloatParam::new(0.0, 1.0).name((*name).to_string())),
+                Dim::Quantile { name } => {
+                    Slot::Float(FloatParam::new(0.0, 1.0).name((*name).to_string()))
+                }
                 Dim::Float { name, spec } => float_slot(name, spec)?,
                 Dim::Usize { name, spec } => usize_slot(name, spec)?,
             });
@@ -783,12 +804,18 @@ fn usize_slot(name: &str, spec: &UsizeSpec) -> Result<Slot> {
             if lo > hi {
                 bail!("{name}: empty range {lo}:{hi}");
             }
-            Ok(Slot::Int(IntParam::new(*lo as i64, *hi as i64).name(name.to_string())))
+            Ok(Slot::Int(
+                IntParam::new(*lo as i64, *hi as i64).name(name.to_string()),
+            ))
         }
     }
 }
 
-pub fn sample_sobol(space: &BaselineSpace, n: usize, search_seed: u64) -> Result<Vec<BaselineParams>> {
+pub fn sample_sobol(
+    space: &BaselineSpace,
+    n: usize,
+    search_seed: u64,
+) -> Result<Vec<BaselineParams>> {
     if n == 0 {
         bail!("sobol sample size must be > 0");
     }
@@ -842,7 +869,11 @@ where
         bail!("--n-trials must be > 0");
     }
     let slots = Slots::from_space(space)?;
-    let startup_for_model = if options.init_sobol { 0 } else { options.startup };
+    let startup_for_model = if options.init_sobol {
+        0
+    } else {
+        options.startup
+    };
     let sampler = MultivariateTpeSampler::builder()
         .seed(search_seed)
         .group(true)

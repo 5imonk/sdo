@@ -58,7 +58,8 @@ pub fn load_spec(path: &Path) -> Result<Vec<ArmSpec>> {
         if crate::baselines::search::Algorithm::parse(&arm.algorithm).is_err() {
             bail!(
                 "arm {}: algorithm `{}` is not implemented (sdo, dbstream, denstream, clustream)",
-                arm.name, arm.algorithm
+                arm.name,
+                arm.algorithm
             );
         }
     }
@@ -170,7 +171,9 @@ pub fn write_seeds(dir: &Path, name: &str, rows: &[SeedRow]) -> Result<()> {
     fs::create_dir_all(dir)?;
     let validation = name == "validation.csv";
     let mut csv = if validation {
-        String::from("file,seed,ari,nmi,purity,ts,outlier_roc_auc,outlier_ap,elapsed_s,trials_to_best\n")
+        String::from(
+            "file,seed,ari,nmi,purity,ts,outlier_roc_auc,outlier_ap,elapsed_s,trials_to_best\n",
+        )
     } else {
         String::from("file,seed,ari,nmi,purity,ts,outlier_roc_auc,outlier_ap,elapsed_s\n")
     };
@@ -203,8 +206,16 @@ pub fn write_seeds(dir: &Path, name: &str, rows: &[SeedRow]) -> Result<()> {
 pub fn take_validation(dir: &Path) -> Result<(usize, usize, Vec<SeedRow>)> {
     let search = fs::read_to_string(dir.join("search.csv")).context("search.csv")?;
     let mut lines = search.lines();
-    let header: Vec<&str> = lines.next().context("search.csv header")?.split(',').collect();
-    let first: Vec<&str> = lines.next().context("search.csv has no trials")?.split(',').collect();
+    let header: Vec<&str> = lines
+        .next()
+        .context("search.csv header")?
+        .split(',')
+        .collect();
+    let first: Vec<&str> = lines
+        .next()
+        .context("search.csv has no trials")?
+        .split(',')
+        .collect();
     let col = |name: &str| -> Result<usize> {
         header
             .iter()
@@ -262,7 +273,10 @@ pub fn take_validation(dir: &Path) -> Result<(usize, usize, Vec<SeedRow>)> {
     let ap_i = dcol("outlier_ap")?;
     let elapsed_i = dheader.iter().position(|h| *h == "elapsed_s");
     let cell = |cells: &[&str], idx: usize| -> f64 {
-        cells.get(idx).and_then(|v| v.parse().ok()).unwrap_or(f64::NAN)
+        cells
+            .get(idx)
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(f64::NAN)
     };
     let mut seeds = Vec::new();
     for line in dlines {
@@ -272,9 +286,9 @@ pub fn take_validation(dir: &Path) -> Result<(usize, usize, Vec<SeedRow>)> {
         let cells: Vec<&str> = line.split(',').collect();
         let row_trial: usize = cells.get(trial_i).context("detail trial")?.parse()?;
         let row_file = cells.get(file_i).context("detail file")?.to_string();
-        let keep = winning.iter().any(|(file, trial)| {
-            *trial == row_trial && (file.is_empty() || file == &row_file)
-        });
+        let keep = winning
+            .iter()
+            .any(|(file, trial)| *trial == row_trial && (file.is_empty() || file == &row_file));
         if !keep {
             continue;
         }
@@ -330,4 +344,3 @@ fn fmt(v: f64) -> String {
         "n/a".into()
     }
 }
-
