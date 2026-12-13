@@ -46,22 +46,22 @@ function optionList(el, select, pairs) {
   }
 }
 
-/** Datensatz, Algorithmus, Modus, Bericht und der Archiv-Schalter. */
-export function reportFilterBar(el, reports, { reportLabel = "Bericht", stored = {}, allowNone = false } = {}) {
+/** Dataset, algorithm, mode, report, and the archive toggle. */
+export function reportFilterBar(el, reports, { reportLabel = "Report", stored = {}, allowNone = false } = {}) {
   const datasetSelect = el("select");
   const algorithmSelect = el("select");
   const modeSelect = el("select");
   const reportSelect = el("select");
-  const archiveBox = eyeToggle("Archiv anzeigen", sessionStorage.getItem(ARCHIVE_KEY) === "1");
+  const archiveBox = eyeToggle("Show archive", sessionStorage.getItem(ARCHIVE_KEY) === "1");
 
   const datasets = [...new Set(reports.map((report) => classifyReport(report.id).dataset))].sort();
   const algorithms = [
     ...new Set(reports.map((report) => classifyReport(report.id).algorithm).filter(Boolean)),
   ].sort();
-  optionList(el, datasetSelect, [["all", "alle"], ...datasets.map((dataset) => [dataset, dataset || "(ohne Datensatz)"])]);
-  optionList(el, algorithmSelect, [["all", "alle"], ...algorithms.map((algorithm) => [algorithm, algorithm])]);
+  optionList(el, datasetSelect, [["all", "all"], ...datasets.map((dataset) => [dataset, dataset || "(no dataset)"])]);
+  optionList(el, algorithmSelect, [["all", "all"], ...algorithms.map((algorithm) => [algorithm, algorithm])]);
   optionList(el, modeSelect, [
-    ["all", "alle"],
+    ["all", "all"],
     ["random", "random"],
     ["optimizer", "optimizer"],
   ]);
@@ -78,9 +78,9 @@ export function reportFilterBar(el, reports, { reportLabel = "Bericht", stored =
     reportSelect,
   ]);
   const bar = el("div", { className: "filter-group" }, [
-    control(el, "Datensatz", datasetSelect),
-    control(el, "Algorithmus", algorithmSelect),
-    control(el, "Modus", modeSelect),
+    control(el, "Dataset", datasetSelect),
+    control(el, "Algorithm", algorithmSelect),
+    control(el, "Mode", modeSelect),
     reportField,
   ]);
 
@@ -98,14 +98,14 @@ export function reportFilterBar(el, reports, { reportLabel = "Bericht", stored =
       (report) => (archiveBox.checked || !report.archived) && matchesReport(report.id, filter)
     );
     reportSelect.replaceChildren();
-    if (allowNone) reportSelect.appendChild(el("option", { value: "", text: "keine" }));
+    if (allowNone) reportSelect.appendChild(el("option", { value: "", text: "none" }));
     for (const report of visible) {
-      const origin = report.source === "remote" ? `CI ${report.run_id}` : "lokal";
-      const label = report.archived ? `${origin} · ${report.id} (Archiv)` : `${origin} · ${report.id}`;
+      const origin = report.source === "remote" ? `CI ${report.run_id}` : "local";
+      const label = report.archived ? `${origin} · ${report.id} (archive)` : `${origin} · ${report.id}`;
       reportSelect.appendChild(el("option", { value: report.id, text: label }));
     }
     if (!visible.length && !allowNone) {
-      reportSelect.appendChild(el("option", { value: "", text: "kein Bericht" }));
+      reportSelect.appendChild(el("option", { value: "", text: "no report" }));
       return "";
     }
     const preferNone = allowNone && (preferredId === "" || preferredId == null);

@@ -334,6 +334,58 @@ fn fmt_score(v: f64) -> String {
     }
 }
 
+pub fn plot_score_hist(path: &Path, scores: &[f64]) -> Result<()> {
+    let finite: Vec<f64> = scores.iter().copied().filter(|v| v.is_finite()).collect();
+    let mut counts = [0usize; 20];
+    if let (Some(lo), Some(hi)) = (
+        finite.iter().copied().reduce(f64::min),
+        finite.iter().copied().reduce(f64::max),
+    ) {
+        let span = (hi - lo).max(f64::EPSILON);
+        for value in finite {
+            let mut bin = ((value - lo) / span * 20.0).floor() as usize;
+            if bin > 19 {
+                bin = 19;
+            }
+            counts[bin] += 1;
+        }
+    }
+    let labels: Vec<String> = (0..20).map(|i| i.to_string()).collect();
+    let values: Vec<usize> = counts.to_vec();
+    let max_y = values.iter().copied().max().unwrap_or(1).max(1);
+    let root = SVGBackend::new(path, (720, 360)).into_drawing_area();
+    root.fill(&WHITE)?;
+    let mut chart = ChartBuilder::on(&root)
+        .caption("Outlier score", ("sans-serif", 18))
+        .margin(12)
+        .x_label_area_size(40)
+        .y_label_area_size(50)
+        .build_cartesian_2d(0usize..21, 0usize..(max_y + max_y / 10 + 1))?;
+    chart
+        .configure_mesh()
+        .x_labels(10)
+        .x_label_formatter(&|i| labels.get(*i).cloned().unwrap_or_default())
+        .y_desc("count")
+        .draw()?;
+    chart.draw_series(
+        values
+            .iter()
+            .enumerate()
+            .map(|(i, &v)| Rectangle::new([(i, 0), (i + 1, v)], BLUE.filled())),
+    )?;
+    root.present()?;
+    Ok(())
+}
+
+pub fn write_score_predictions(path: &Path, y_true: &[i64], scores: &[f64]) -> Result<()> {
+    let mut out = String::from("index,y_true,score\n");
+    for (i, (&t, &s)) in y_true.iter().zip(scores).enumerate() {
+        out.push_str(&format!("{i},{t},{s}\n"));
+    }
+    fs::write(path, out).with_context(|| format!("write {}", path.display()))?;
+    Ok(())
+}
+
 pub fn write_predictions(
     path: &Path,
     y_true: &[i64],
@@ -369,15 +421,23 @@ pub fn write_summaries(
     weight_labels_by_fit: bool,
     outlier_ref_prob: f64,
     reverse_warmup: bool,
+    task: &str,
+    algorithm: &str,
 ) -> Result<()> {
     let mut csv = String::from(
-        "file,n_rows,n_features,n_eval,n_noise_true,n_unassigned,n_true_clusters,n_pred_clusters,ari,nmi,purity,ts,outlier_roc_auc,outlier_ap,ari_min,ari_max,nmi_min,nmi_max,purity_min,purity_max,ts_min,ts_max,window_ari,window_nmi,window_purity,k,x,t,chi,zeta,rho,target_sampling_rate,neutral_ratio,max_weight,observe_neutral_ratio,observe_max_weight,outlier_ref_ratio,chi_buffer,batch_mode,chunk_size,e,weighted_sampling,weighted_observe,sample_repair,ratio_agg,outlier_score,absolute_outlier_agg,relative_outlier_agg,outlier_ref_prob,label_outliers,weight_labels_by_fit,reverse_warmup,elapsed_s\n",
+        "file,n_rows,n_features,n_eval,n_noise_true,n_unassigned,n_true_clusters,n_pred_clusters,ari,nmi,purity,ts,outlier_roc_auc,outlier_ap,ari_min,ari_max,nmi_min,nmi_max,purity_min,purity_max,ts_min,ts_max,window_ari,window_nmi,window_purity,k,x,t,chi,zeta,rho,target_sampling_rate,neutral_ratio,max_weight,observe_neutral_ratio,observe_max_weight,outlier_ref_ratio,chi_buffer,batch_mode,chunk_size,e,weighted_sampling,weighted_observe,sample_repair,ratio_agg,outlier_score,absolute_outlier_agg,relative_outlier_agg,outlier_ref_prob,label_outliers,weight_labels_by_fit,reverse_warmup,elapsed_s,task,algorithm\n",
     );
     let viz_seed_label = match kpi.viz_seed {
         Some(seed) => seed.to_string(),
         None => "none".to_string(),
     };
-    let mut md = String::from("# SDOstream-clust evaluation\n\n");
+    let outlier = algorithm == "sdostream";
+    let title = if outlier {
+        "SDOstream evaluation"
+    } else {
+        "SDOstream-clust evaluation"
+    };
+    let mut md = format!("# {title}\n\n");
     md.push_str(&format!(
         "Window size: `{window}` · score-offset: `{score_offset}` · n-repeats: `{}` · viz-seed: `{viz_seed_label}` · batch-mode: `{}` · chunk-size: `{chunk_size}` · e: `{}` · weighted_sampling: `{weighted_sampling}` · weighted_observe: `{weighted_observe}` · sample_repair: `{sample_repair}` · ratio_agg: `{ratio_agg}` · observe_ratio_agg: `{observe_ratio_agg}` · outlier_score: `{outlier_score}` · absolute_outlier_agg: `{absolute_outlier_agg}` · relative_outlier_agg: `{relative_outlier_agg}` · outlier_ref_prob: `{outlier_ref_prob}` · label_outliers: `{label_outliers}` · weight_labels_by_fit: `{weight_labels_by_fit}` · reverse_warmup: `{reverse_warmup}`\n\n",
         kpi.n_repeats,
@@ -390,7 +450,7 @@ pub fn write_summaries(
 
     let mut html = String::from(
         r#"<!DOCTYPE html>
-<html lang="en"><head><meta charset="utf-8"><title>SDOstream-clust eval</title>
+<html lang="en"><head><meta charset="utf-8"><title>TITLE</title>
 <style>
 body { font-family: sans-serif; margin: 1.5rem; color: #222; }
 table { border-collapse: collapse; margin: 1rem 0; }
@@ -399,9 +459,10 @@ th { background: #f4f4f4; }
 .plots img { max-width: 720px; width: 100%; }
 h2 { margin-top: 2rem; }
 </style></head><body>
-<h1>SDOstream-clust evaluation</h1>
+<h1>TITLE</h1>
 "#,
     );
+    html = html.replace("TITLE", title);
     html.push_str(&format!(
         "<p>Window size: <code>{window}</code> · score-offset: <code>{score_offset}</code> · n-repeats: <code>{}</code> · viz-seed: <code>{}</code> · batch-mode: <code>{}</code> · chunk-size: <code>{chunk_size}</code> · e: <code>{}</code> · weighted_sampling: <code>{weighted_sampling}</code> · weighted_observe: <code>{weighted_observe}</code> · sample_repair: <code>{}</code> · ratio_agg: <code>{}</code> · observe_ratio_agg: <code>{}</code> · outlier_score: <code>{}</code> · absolute_outlier_agg: <code>{}</code> · relative_outlier_agg: <code>{}</code> · outlier_ref_prob: <code>{outlier_ref_prob}</code> · label_outliers: <code>{label_outliers}</code> · weight_labels_by_fit: <code>{weight_labels_by_fit}</code> · reverse_warmup: <code>{reverse_warmup}</code></p>",
         kpi.n_repeats,
@@ -422,7 +483,7 @@ h2 { margin-top: 2rem; }
         let r = &row.result;
         let ev = &r.eval;
         csv.push_str(&format!(
-            "{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{:.4}\n",
+            "{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{:.4},{},{}\n",
             ev.rel_path,
             ev.n_rows,
             ev.n_features,
@@ -448,10 +509,14 @@ h2 { margin-top: 2rem; }
             fmt_opt(ev.window, |s| s.ari),
             fmt_opt(ev.window, |s| s.nmi),
             fmt_opt(ev.window, |s| s.purity),
-            hparam_csv(hp),
+            hparam_csv(hp, outlier),
             batch_mode,
             chunk_size,
-            hp.e,
+            if outlier {
+                String::new()
+            } else {
+                hp.e.to_string()
+            },
             weighted_sampling,
             weighted_observe,
             sample_repair,
@@ -461,10 +526,16 @@ h2 { margin-top: 2rem; }
             absolute_outlier_agg,
             relative_outlier_agg,
             outlier_ref_prob,
-            label_outliers,
-            weight_labels_by_fit,
+            if outlier { String::new() } else { label_outliers.to_string() },
+            if outlier {
+                String::new()
+            } else {
+                weight_labels_by_fit.to_string()
+            },
             reverse_warmup,
             ev.elapsed_s,
+            task,
+            algorithm,
         ));
         md.push_str(&format!(
             "| {} | {} | {} | {} | {} | {} | {} | {} | {} |\n",
@@ -578,14 +649,19 @@ fn fmt_span_html(span: ScoreSpan) -> String {
     }
 }
 
-fn hparam_csv(h: &HParams) -> String {
+fn hparam_csv(h: &HParams, outlier: bool) -> String {
+    let chi = if outlier { String::new() } else { h.chi.to_string() };
+    let zeta = if outlier { String::new() } else { h.zeta.to_string() };
+    let chi_buffer = if outlier {
+        String::new()
+    } else {
+        h.chi_buffer.to_string()
+    };
     format!(
-        "{},{},{},{},{},{},{},{},{},{},{},{},{}",
+        "{},{},{},{chi},{zeta},{},{},{},{},{},{},{},{chi_buffer}",
         h.k,
         h.x,
         h.t,
-        h.chi,
-        h.zeta,
         h.rho,
         h.target_sampling_rate,
         h.neutral_ratio,
@@ -593,7 +669,6 @@ fn hparam_csv(h: &HParams) -> String {
         h.observe_neutral_ratio,
         h.observe_max_weight,
         h.outlier_ref_ratio,
-        h.chi_buffer
     )
 }
 
@@ -823,7 +898,7 @@ small { color: #666; }
         csv.push_str(&format!(
             "{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{}\n",
             t.trial,
-            hparam_csv(&t.hparams),
+            hparam_csv(&t.hparams, false),
             t.hparams.e,
             t.n_files,
             fmt_score(t.mean_ari),
@@ -972,7 +1047,7 @@ small { color: #666; }
             "{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{}\n",
             d.trial,
             d.seed,
-            hparam_csv(&d.hparams),
+            hparam_csv(&d.hparams, false),
             d.hparams.e,
             e.rel_path,
             e.n_rows,
@@ -1416,7 +1491,7 @@ pub fn record_einzel_search(
     let summary = format!(
         "{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{}\n",
         trial,
-        hparam_csv(hp),
+        hparam_csv(hp, false),
         hp.e,
         file_order.len(),
         fmt_score(mean_ari),
@@ -1460,7 +1535,7 @@ pub fn record_einzel_search(
                 "{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{}\n",
                 trial,
                 seed,
-                hparam_csv(hp),
+                hparam_csv(hp, false),
                 hp.e,
                 ev.rel_path,
                 ev.n_rows,
@@ -1524,7 +1599,7 @@ fn extension_note(out_dir: &Path) -> String {
     if text.trim().is_empty() {
         return String::new();
     }
-    format!("Verlängerungen:\n\n{text}\n")
+    format!("Extensions:\n\n{text}\n")
 }
 
 fn push_prior_detail(detail: &mut String, prior_detail: &[String]) {
@@ -1736,10 +1811,10 @@ fn refresh_einzel_section(out_dir: &Path, rows: &[String]) -> Result<()> {
         .filter(|line| trial_field(line).starts_with('e'))
         .collect();
     let mut md_rows = String::from(
-        "\n<!-- einzel -->\n\n## Einzelläufe\n\nKPI-Läufe mit Wiederholungen. Visualisierungsläufe stehen hier nicht, ihre Laufzeit ist kein KPI.\n\n| trial | k | x | t | median ARI | median NMI | median purity | elapsed |\n|---:|---:|---:|---:|---:|---:|---:|---:|\n",
+        "\n<!-- einzel -->\n\n## Single runs\n\nKPI runs with repeats. Visualization runs are not listed; their runtime is not a KPI.\n\n| trial | k | x | t | median ARI | median NMI | median purity | elapsed |\n|---:|---:|---:|---:|---:|---:|---:|---:|\n",
     );
     let mut html_rows = String::from(
-        "\n<!-- einzel -->\n<h2>Einzelläufe</h2><p>KPI-Läufe mit Wiederholungen. Visualisierungsläufe stehen hier nicht.</p><table><thead><tr><th>trial</th><th>k</th><th>x</th><th>t</th><th>median ARI</th><th>median NMI</th><th>median purity</th><th>elapsed</th></tr></thead><tbody>",
+        "\n<!-- einzel -->\n<h2>Single runs</h2><p>KPI runs with repeats. Visualization runs are not listed.</p><table><thead><tr><th>trial</th><th>k</th><th>x</th><th>t</th><th>median ARI</th><th>median NMI</th><th>median purity</th><th>elapsed</th></tr></thead><tbody>",
     );
     for line in &einzel {
         let col: Vec<&str> = line.split(',').collect();
@@ -1763,7 +1838,7 @@ fn refresh_einzel_section(out_dir: &Path, rows: &[String]) -> Result<()> {
 
     let md_path = out_dir.join("search.md");
     let md_base = fs::read_to_string(&md_path).unwrap_or_else(|_| {
-        "# SDOstream-clust\n\nEinzelläufe ohne Hyperparameter-Suche.\n".to_string()
+        "# SDOstream-clust\n\nSingle runs without a hyperparameter search.\n".to_string()
     });
     let md_base = strip_einzel_tail(&md_base);
     fs::write(&md_path, format!("{md_base}{md_rows}"))

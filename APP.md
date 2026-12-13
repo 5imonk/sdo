@@ -1,56 +1,58 @@
-# APP.md — Was diese App kann
+# APP.md — What this app can do
 
-Überblick für neue Aufgaben. Flag-Tabellen, Defaults und Beispiele: [README.md](README.md). Arbeitsregeln: [AGENTS.md](AGENTS.md). Fachliche Semantik (SDOstreamclust, Metriken, Parameter): Thesis in `../sdo/thesis/thesis.tex`. Die Bibliothek selbst liegt in `../sdo`, nicht hier.
+Overview for new tasks. Flag tables, defaults, and examples: [README.md](README.md). Working rules: [AGENTS.md](AGENTS.md). Technical semantics (SDOstreamclust, metrics, parameters): the thesis in `../sdo/thesis/thesis.tex`. The library itself lives in `../sdo`, not here.
 
-Dieses Dokument beschreibt den **Ist-Zustand**. Wenn sich Fähigkeiten, Laufarten, Views oder Report-Artefakte ändern, **dieselbe Session** hier nachziehen (siehe AGENTS.md, „Dokumentation aktuell halten“).
+This document describes the **current state**. When capabilities, run kinds, views, or report artifacts change, update it **in the same session** (see AGENTS.md, "Keep the docs current").
 
-## Zweck
+## Purpose
 
-Ein Binary, `sdostream-clust-eval`, wertet Stream-Clustering auf numerischen ARFF-Dateien aus und schreibt Berichte unter `out/` (gitignored). Der Pfad spiegelt den Datensatz.
+One binary, `sdostream-clust-eval`, evaluates stream clustering and pure outlier detection on numeric ARFF files and writes reports under `out/` (gitignored). The path mirrors the dataset.
 
-Standardalgorithmus ist **SDOstream-clust** (Path-Dependency `../sdo`). Dieselbe CLI kann stattdessen die Baselines **DBSTREAM**, **DenStream** und **CluStream** bewerten (`--baseline`). Die App trainiert die Modelle nicht als Bibliothek und ändert die Library-API nicht.
+The default algorithm is **SDOstream-clust** (path dependency `../sdo`). `--task outlier` starts **SDOstream** without clustering and ranks `outlier-roc-auc` by default. The same CLI can instead score the baselines **DBSTREAM**, **DenStream**, and **CluStream** for clustering (`--baseline`). The app does not train the models as a library and does not change the library API.
 
-Eingabe: `@data` mit Komma-Floats, letzte Spalte = Klasse. Nach dem Laden wird jede Feature-Spalte min-max auf `[0, 1]` skaliert. Es gibt kein Zeit-Attribut; der Index ist `1 … n`. Klasse `−1` gilt als Rauschen und fällt aus ARI, NMI und Purity.
+Input: `@data` with comma-separated floats, last column = class. After load, each feature column is min-max scaled to `[0, 1]`. There is no time attribute; the index is `1 … n`. Class `−1` counts as noise and drops out of ARI, NMI, and purity.
 
-## Drei Laufarten
+## Three run kinds
 
-Dieselbe CLI, unterschieden über Flags:
+The same CLI, distinguished by flags:
 
-1. **Einzelauswertung** (ohne `--search` und ohne `--experiment`). Ein `--file` oder ein `--glob` über eine Familie. Feste Hyperparameter. Schreibt Summary, SVG-Plots und optional den Scatter-Player.
-2. **Hyperparameter-Suche** (`--search grid|random|tpe|de`). Listen und Bereiche sind nur hier erlaubt. Keine SVGs, keine Prediction-CSV, kein Scatter. Ranking über `--metric` (Default `ari`); bei einem Glob der Mittelwert über die Dateien. TPE und DE stoppen vor `--n-trials`, sobald die KPI ihre Obergrenze erreicht (derzeit 1 für jede Ranking-Metrik), und optional per Patience oder Plateau.
-3. **Experiment** (`--experiment`). Vergleicht Arme (SDO und/oder Baselines) auf einem Datensatz: Suchbudget, Seeds, Aggregatoren (u. a. penalized-median, CVaR). `--n-experiments` wiederholt Val-Suche und Test mit versetztem Such- und Modell-Seed (`run-<r>/`, sobald es mehr als einen Lauf gibt). Artefakte liegen in einem eigenen Experiment-Ordner (`budget.csv`, Seed-Tabellen), nicht im Search-Slot eines Einzellaufs.
+1. **Single evaluation** (no `--search` and no `--experiment`). One `--file` or one `--glob` over a family. Fixed hyperparameters. Writes a summary, SVG plots, and optionally the scatter player.
+2. **Hyperparameter search** (`--search grid|random|tpe|de`). Lists and ranges are allowed only here. No SVGs, no prediction CSV, no scatter. Ranking uses `--metric` (default `ari`); for a glob, the mean over the files. TPE and DE stop before `--n-trials` once the KPI reaches its upper bound (currently 1 for every ranking metric), and optionally by patience or plateau.
+3. **Experiment** (`--experiment`). Compares arms (SDO and/or baselines) on one dataset: search budget, seeds, aggregators (including penalized-median, CVaR). `--n-experiments` repeats the validation search and the test with shifted search and model seeds (`run-<r>/` once there is more than one run). Artifacts live in their own experiment folder (`budget.csv`, seed tables), not in the search slot of a single run.
 
-Shell-Schleifen: `scripts/run_synthetic.sh` (jede Familie unter `synthetic/`) und `scripts/run_example_real.sh` (`example/` und `real/`). Extra-Flags werden durchgereicht.
+Shell loops: `scripts/run_synthetic.sh` (every family under `synthetic/`) and `scripts/run_example_real.sh` (`example/` and `real/`). Extra flags are forwarded.
 
-## Was ein Lauf misst und schreibt
+## What a run measures and writes
 
-Externe Scores auf Punkten mit wahrer Klasse ≠ `−1`: **ARI**, **NMI**, **Purity**, plus **Temporal Silhouette** (abschaltbar). Dieselben Scores optional auf den letzten `--window` Zeilen. `--score-offset` wirft die ersten Punkte nur aus ARI/NMI/Purity, das Modell sieht sie trotzdem.
+External scores on points whose true class is not `−1`: **ARI**, **NMI**, **purity**, plus **temporal silhouette** (can be turned off). The same scores optionally on the last `--window` rows. `--score-offset` drops the first points only from ARI/NMI/purity; the model still sees them.
 
-| Artefakt | Wann |
+| Artifact | When |
 |----------|------|
-| `summary.csv`, `summary.md`, `index.html` | Einzelauswertung |
-| `{stem}_hist.svg`, `_clusters.svg`, `_scores.svg` | Einzelauswertung |
-| `{stem}_predictions.csv` | nur `--write-predictions` |
-| `{stem}_scatter.html` | Einzeldatei, sofern nicht `--no-viz` / Suche |
-| `search.csv`, `search_detail.csv`, `search.md`, `search.html` | Suche; bleibt liegen, wenn später evaluiert wird |
-| `trials/trial-<n>/` bzw. `trials/trial-eN/` | materialisierte Läufe; `.active-trial` zeigt den aktiven Slot |
+| `summary.csv`, `summary.md`, `index.html` | Single evaluation |
+| `{stem}_hist.svg`, `_clusters.svg`, `_scores.svg` | Single evaluation |
+| `{stem}_predictions.csv` | only `--write-predictions` |
+| `{stem}_scatter.html` | a single file, unless `--no-viz` / search |
+| `search.csv`, `search_detail.csv`, `search.md`, `search.html` | search; stays when a later eval runs |
+| `trials/trial-<n>/` or `trials/trial-eN/` | materialized runs; `.active-trial` points at the active slot |
 
-Scatter (nur SDO-Observer-Pipeline): zwei Canvas (Ground Truth vs. Vorhersage), Play/Pause, Fenster, Observer (aktiv/idle, `hard_label`, `cluster_of`, Cutoff-Ellipse, Komplementarität). Höhere Dimensionen über `--viz-x` / `--viz-y`.
+Scatter (SDO observer pipeline only): two canvases (ground truth vs prediction), play/pause, window, observers (active/idle, `hard_label`, `cluster_of`, cutoff ellipse, complementarity). Higher dimensions via `--viz-x` / `--viz-y`.
 
-## Oberfläche
+## Dashboard
 
-Statisches Dashboard, Deutsch, kein npm. Server: `python3 scripts/viz_server.py` → `http://127.0.0.1:8766/viz/`. Ein Lauf zur Zeit. Formularzustand in `out/.form-state.json`.
+Static dashboard, English, no npm. Server: `python3 scripts/viz_server.py` → `http://127.0.0.1:8766/viz/`. One run at a time. Controls: [DESIGN.md](DESIGN.md). Form state in `out/.form-state.json`, per start mode and per Local/Remote. Clustering | Outliers sits on the right of the Evaluation panel heading. The other modes are chips in the title row.
 
-| View | Aufgabe |
-|------|---------|
-| `#trial` | Einzelauswertung: Flags setzen, lokal starten oder als GitHub-Entwurf speichern (`gh`-Befehle zum Kopieren) |
-| `#random` | Parameteranalyse (`--search random`) |
-| `#optimizer` | Hyperparametersuche mit TPE oder DE |
-| `#experiment` | Experiment starten: Validierung, Test und Arme |
-| `#results` | Einzelläufe und Search-Trials; Stern setzt den aktiven Trial; Spalten sortierbar. Suche archivieren, wiederherstellen oder löschen |
-| `#experiments` | KPI-Tabelle, Laufzeit und Verteilung der Trials bis zum Gewinner. Ordner und Datensatz filtern die Tabellen und Grafiken. Wiederholungen eines Laufs bleiben in der Datei. Datensätze eines Starts bleiben ein Experiment. Experiment archivieren, wiederherstellen oder löschen |
-| `#searchspace` | `search.csv`: Importance, Laufzeit, Vergleich nach Datensatz oder Algorithmus |
-| `#viz` | Scatter-Player eines fertigen Trials |
-| `#settings` | Pfade für Daten und Berichte |
+| View | Task |
+|------|------|
+| `#trial` | Single evaluation: set flags, start locally, or save a GitHub draft (`gh` commands to copy) |
+| `#random` | Parameter analysis (`--search random`) |
+| `#optimizer` | Hyperparameter search with TPE or DE |
+| `#experiment` | Start an experiment: validation, test, and arms |
+| `#results` | Single runs and search trials; the star sets the active trial; columns are sortable. Archive, restore, or delete a search |
+| `#experiments` | KPI table, runtime, and the distribution of trials until the winner. Folder and dataset filter the tables and charts. Repeats of one run stay in the file. Datasets from one start stay one experiment. Archive, restore, or delete an experiment |
+| `#searchspace` | `search.csv`: importance, runtime, comparison by dataset or algorithm |
+| `#viz` | Scatter player of a finished trial |
+| `#settings` | Paths for data and reports, with a folder listing |
 
-Ein neues Flag, eine neue Metrik oder ein neues Scatter-Feld muss CLI, Lauf, Report **und** den View treffen, der den Wert anzeigt. Die Kopplungen stehen in [AGENTS.md](AGENTS.md).
+The navigation has four links: Evaluation, Reports, Visualization, Settings. The hashes above stay as modes of those four surfaces.
+
+A new flag, a new metric, or a new scatter field must hit the CLI, the run, the report, **and** the view that displays the value. The couplings are in [AGENTS.md](AGENTS.md).

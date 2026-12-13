@@ -1,59 +1,61 @@
-# AGENTS.md — Hinweise für KI-Agenten und Beiträger
+# AGENTS.md — Notes for agents and contributors
 
-Kurzkontext für Arbeit an diesem Workspace. Was die App kann und welche Laufarten, Views und Artefakte es gibt: [APP.md](APP.md) — dort zuerst lesen, bevor eine Aufgabe nur aus dem Diff erraten wird. Nutzer-Einstieg (Flags, Defaults, Beispiele): [README.md](README.md). Bibliothek und Thesis: Geschwister-Checkout `../sdo`.
+Short context for work in this workspace. What the app can do, and which run kinds, views, and artifacts exist: [APP.md](APP.md) — read that before guessing a task from the diff alone. User entry (flags, defaults, examples): [README.md](README.md). Library and thesis: sibling checkout `../sdo`.
 
-## Repo und Branch
+## Repo and branch
 
-Dieser Baum ist **kein** eigenes Repository `sdo-eval`. Der Ordnername ist nur der lokale Checkout. Remote ist [`5imonk/sdo`](https://github.com/5imonk/sdo) (`origin`), Branch **`eval/standalone`** (`origin/eval/standalone`). Issues, PRs, CI und Dateien auf GitHub gehören dorthin — nicht in ein separates Eval-Repo suchen.
+This tree is **not** its own repository `sdo-eval`. The folder name is only the local checkout. The remote is [`5imonk/sdo`](https://github.com/5imonk/sdo) (`origin`), branch **`eval/standalone`** (`origin/eval/standalone`). Issues, PRs, CI, and files on GitHub belong there — do not look for a separate eval repo.
 
-`../sdo` ist ein zweiter Checkout **desselben** Repos, in der Regel auf `main` (Bibliothek, Thesis). Path-Dependencies zeigen auf diesen Checkout, nicht auf einen anderen Git-Host.
+`../sdo` is a second checkout of the **same** repo, usually on `main` (library, thesis). Path dependencies point at that checkout, not at another git host.
 
 ## Workspace
 
-- Ein Binary: `sdostream-clust-eval` (`src/`). Kein Library-Crate.
-- Path-Dependencies auf `../sdo/crates/sdostream-clust` und `../sdo/crates/sdostream`. Nicht stillschweigend auf Git umstellen. `mtree` hängt am sdo-Workspace (`../mtree`), nicht an diesem Baum.
-- Daten außerhalb des Trees (Default `--data-dir ../data`). Reports unter `out/` (gitignored), Pfad spiegelt den Datensatz.
-- Sprache im Dialog mit dem Maintainer: **Deutsch**. README und CLI-Hilfe: Englisch — bestehende Konvention beibehalten. Die Oberfläche (`viz/`) ist Deutsch.
-- Keine Secrets committen; keine Force-Pushes auf `main`; Commits nur auf ausdrückliche Anweisung.
+- One binary: `sdostream-clust-eval` (`src/`). No library crate.
+- Path dependencies on `../sdo/crates/sdostream-clust` and `../sdo/crates/sdostream`. Do not silently switch them to git. `mtree` hangs off the sdo workspace (`../mtree`), not this tree.
+- Data lives outside the tree (default `--data-dir ../data`). Reports live under `out/` (gitignored); the path mirrors the dataset.
+- The dashboard (`viz/`), CLI help, README, and these instruction files are **English**. The thesis in `../sdo` stays German.
+- Do not commit secrets. Do not force-push `main`. Commit only when explicitly asked.
 
 ## Thesis
 
-Die fachliche Quelle ist die LaTeX-Thesis im **sdo**-Repo: [`../sdo/thesis/thesis.tex`](../sdo/thesis/thesis.tex) (Literatur: `thesis.bib`). Semantik, Formeln und Begründungen (SDOstreamclust, Metriken, Parameter, Evaluation) dort nachschlagen, bevor Annahmen über die Implementierung getroffen werden. Code in `../sdo` und diese Eval-CLI können von der Thesis abweichen; bei Widerspruch den Ist-Zustand im Code prüfen und die Abweichung nicht stillschweigend „korrigieren“.
+The technical source is the LaTeX thesis in the **sdo** repo: [`../sdo/thesis/thesis.tex`](../sdo/thesis/thesis.tex) (bibliography: `thesis.bib`). Look up semantics, formulas, and reasons (SDOstreamclust, metrics, parameters, evaluation) there before assuming how the implementation works. Code in `../sdo` and this eval CLI can diverge from the thesis; when they disagree, check the code as it is and do not silently "correct" the divergence.
 
-## Oberflächen mitziehen
+## Keep every surface in sync
 
-Eine Anweisung nennt oft nur eine Stelle (CLI-Flag, ein View, ein Plot). Dieselbe Semantik sitzt fast immer an mehreren Oberflächen. Vor dem Abschluss **jede** betroffene Stelle im Ist-Code suchen und mitändern, auch wenn der Auftrag nur eine nennt.
+An instruction often names only one place (a CLI flag, one view, one plot). The same meaning almost always sits on several surfaces. Before finishing, **search every affected place in the current code and change it too**, even if the request named only one.
 
-| Oberfläche | Wo |
-|------------|----|
-| CLI | `src/main.rs` (clap), Defaults, Help |
-| Lauf-Logik | `src/experiment.rs`, `grid.rs`, `tpe_search.rs`, `baselines/` |
-| Reports | `src/report.rs` — `summary.csv` / `summary.md` / `index.html`, Search-CSVs |
-| Scatter | `src/scatter.rs` und der Player in `viz/js/views/viz.js` |
-| Dashboard | `viz/index.html`, `viz/js/views/{run,results,viz,searchspace,experiments}.js`, `viz/js/params.js` |
-| Server | `scripts/viz_server.py` (ein Lauf, `out/`, Form-State) |
-| Shell-Läufe | `scripts/run_synthetic.sh`, `scripts/run_example_real.sh` |
+Align a new surface with [DESIGN.md](DESIGN.md). A new control or a later redesign is recorded there first; the code follows the table.
 
-Typische Kopplungen, die nicht nur die genannte Datei treffen:
+| Surface | Where |
+|---------|--------|
+| CLI | `src/main.rs` (clap), defaults, help |
+| Run logic | `src/experiment.rs`, `grid.rs`, `tpe_search.rs`, `baselines/` |
+| Reports | `src/report.rs` — `summary.csv` / `summary.md` / `index.html`, search CSVs |
+| Scatter | `src/scatter.rs` and the player in `viz/js/views/viz.js` |
+| Dashboard | `viz/index.html`, `viz/js/views/{run,results,viz,searchspace,experiments}.js`, `viz/js/params.js`, [DESIGN.md](DESIGN.md) |
+| Server | `scripts/viz_server.py` (one run, `out/`, form state) |
+| Shell runs | `scripts/run_synthetic.sh`, `scripts/run_example_real.sh` |
 
-- Neues oder geändertes Hyperparameter-Flag: clap, Config-Durchreichung an `SdoStreamClust`, Search-Space (`grid` / random / TPE), Formular `#trial` / `#random` / `#optimizer` (`params.js`, `run.js`), Form-State, Spalten in `summary.csv` / `search.csv` / Markdown / `index.html`, Experiment-Ansicht, Shell-Skripte wenn sie den Flag durchreichen.
-- Metrik oder Ranking (`--metric`, Fenster, `--score-offset`, Rauschen `−1`): `src/metrics.rs`, Search-Ranking, KPI-Tabelle in `#results` und `#experiments`, Report-Header.
-- Scatter-Feld (Observer, Cutoff, Labels, Warmup): JSON aus `scatter.rs` **und** Canvas/Sidebar/Tabelle in `#viz`.
-- Trial-Slots (`trials/trial-*`, `.active-trial`, Search vs. Einzellauf): `src/slots.rs`, `#results`, `#trial`, Server.
+Typical couplings that hit more than the named file:
 
-Nach dem Diff kurz gegenprüfen: Flag-Name, Default und Einheit sind in CLI, GUI und Report dieselbe Sache. Ein View, der den Wert nur anzeigt, zählt mit.
+- A new or changed hyperparameter flag: clap, config passed to `SdoStreamClust`, search space (`grid` / random / TPE), form `#trial` / `#random` / `#optimizer` (`params.js`, `run.js`), form state, columns in `summary.csv` / `search.csv` / Markdown / `index.html`, experiment view, shell scripts when they forward the flag.
+- A metric or ranking (`--metric`, window, `--score-offset`, noise `−1`): `src/metrics.rs`, search ranking, KPI table in `#results` and `#experiments`, report header.
+- A scatter field (observer, cutoff, labels, warmup): JSON from `scatter.rs` **and** canvas/sidebar/table in `#viz`.
+- Trial slots (`trials/trial-*`, `.active-trial`, search vs single run): `src/slots.rs`, `#results`, `#trial`, server.
 
-## Dokumentation aktuell halten
+After the diff, check that the flag name, default, and unit are the same thing in the CLI, the GUI, and the report. A view that only displays the value counts.
 
-Bei Änderungen, die der Nutzer sieht (Flags, Defaults, Report-Dateien, Dashboard-Verhalten, Datenlayout), **dieselbe Session** [README.md](README.md) am Ist-Zustand nachziehen (Tabellen, Beispiele, Oberflächen-Abschnitt). Doc-only ist ok, wenn der Code schon voraus ist.
+## Keep the docs current
 
-[APP.md](APP.md) ist der Fähigkeiten-Überblick für neue Aufgaben (Laufarten, Metriken, Artefakte, Dashboard-Views). Sie **mitziehen**, sobald sich ändert, was die App kann oder welche Oberflächen und Report-Dateien es gibt — nicht erst, wenn ein Flag-Default wandert. Reine Flag-Defaults und Beispiele bleiben in der README.
+When a change is visible to the user (flags, defaults, report files, dashboard behavior, data layout), update [README.md](README.md) to the current state **in the same session** (tables, examples, dashboard section). Doc-only is fine when the code is already ahead.
 
-Kleine lokale Fixes (Tippfehler, private Hilfe ohne Wirkung auf CLI, Reports oder `viz/`) brauchen keine Doc-Runde. Keine neuen Markdown-Dateien außer explizit gewünscht.
+[APP.md](APP.md) is the capability overview for new tasks (run kinds, metrics, artifacts, dashboard views). Update it as soon as what the app can do, or which surfaces and report files exist, changes — not only when a flag default moves. Plain flag defaults and examples stay in the README.
 
-## Bibliothek
+Small local fixes (typos, private help with no effect on the CLI, reports, or `viz/`) do not need a doc pass. No new Markdown files unless explicitly requested.
 
-Semantik von Sampling, Observe, Predict, Cutoff, Graph und Labels lebt in `../sdo` ([`../sdo/AGENTS.md`](../sdo/AGENTS.md), `crates/sdostream/docs/`, `crates/sdostream-clust/docs/`). Hier nur verdrahten und auswerten. API-Änderungen an sdo nicht aus diesem Repo „mitflicken“, ohne dass der Nutzer das will. Die Library-Ref muss `learn_with_observer_scatter` / `observer_scatter_snapshot` enthalten.
+## Library
+
+Sampling, observe, predict, cutoff, graph, and label semantics live in `../sdo` ([`../sdo/AGENTS.md`](../sdo/AGENTS.md), `crates/sdostream/docs/`, `crates/sdostream-clust/docs/`). This repo only wires them up and evaluates them. Do not patch the sdo API from this repo unless the user wants that. The library ref must contain `learn_with_observer_scatter` / `observer_scatter_snapshot`.
 
 ## Tests
 
@@ -61,8 +63,8 @@ Semantik von Sampling, Observe, Predict, Cutoff, Graph und Labels lebt in `../sd
 cargo test
 ```
 
-Release für Läufe auf echten ARFFs (`cargo run --release`); Debug ist auf ~10k Zeilen spürbar langsam. Die Oberfläche ist statisches JS ohne Test-Runner: betroffene Views im Browser gegen `python3 scripts/viz_server.py` prüfen (`http://127.0.0.1:8766/viz/`), nicht nur den CLI-Pfad.
+Use release for runs on real ARFFs (`cargo run --release`); debug is noticeably slow around 10k rows. The dashboard is static JS without a test runner: check affected views in the browser against `python3 scripts/viz_server.py` (`http://127.0.0.1:8766/viz/`), not only the CLI path.
 
 ## Scope
 
-Keine unaufgeforderten Refactors. `out/` und Datensätze nicht committen. Feature-Branches für größere Themen anlegen, wenn der Nutzer das will.
+No unsolicited refactors. Do not commit `out/` or datasets. Open a feature branch for larger topics when the user wants that.

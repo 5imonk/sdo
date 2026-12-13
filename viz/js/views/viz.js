@@ -1,4 +1,5 @@
 import { el } from "../charts.js";
+import { VIZ_MODES, viewTitle } from "../modes.js";
 import { paramLine } from "../params.js";
 import { reportFilterBar } from "../report-path.js";
 
@@ -18,8 +19,10 @@ export async function mount(root) {
   root.classList.add("viz-page");
   root.appendChild(
     el("div", { className: "view-header" }, [
-      el("h2", { text: "Observer" }),
-      el("div", { className: "meta", text: "Scatter des Visualisierungslaufs, ohne Laufzeit" }),
+      el("div", { className: "title-stack" }, [
+        viewTitle("Visualization", VIZ_MODES, "viz"),
+        el("div", { className: "meta", text: "Scatter of the visualization run, excluding runtime" }),
+      ]),
     ])
   );
 
@@ -37,13 +40,13 @@ export async function mount(root) {
     root.appendChild(
       el("div", {
         className: "msg warn",
-        text: "Noch kein Scatter. Unter Berichte einen Trial visualisieren.",
+        text: "No scatter yet. Visualize a trial under Reports.",
       })
     );
     return;
   }
 
-  const picker = reportFilterBar(el, playable.map((item) => item.report), { reportLabel: "Bericht" });
+  const picker = reportFilterBar(el, playable.map((item) => item.report), { reportLabel: "Report" });
   const reportSelect = picker.reportSelect;
   const trialSelect = el("select", { className: "kpi-select" });
   root.appendChild(el("div", { className: "controls" }, [picker.bar]));
@@ -72,7 +75,7 @@ export async function mount(root) {
       ["ts", "TS"],
     ], 5),
     el("div", { className: "stat-group", style: "--share: 4" }, [
-      el("div", { className: "group-label", text: "Lauf" }),
+      el("div", { className: "group-label", text: "Run" }),
       el("div", { className: "group-stats" }, [
         el("div", { className: "stat" }, [el("div", { className: "label", text: "Trial" }), trialSelect]),
       ]),

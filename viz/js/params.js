@@ -70,6 +70,7 @@ export const DEFAULTS = {
   arm_flags: {},
   algorithm: "sdo",
   algorithms: ["sdo"],
+  task: "cluster",
 };
 
 function field(key, label, integer, flag, core) {
@@ -112,6 +113,7 @@ export const SEARCH_FIELDS = [
 
 export const ALGORITHMS = [
   ["sdo", "SDO"],
+  ["sdostream", "SDOstream"],
   ["dbstream", "DBSTREAM"],
   ["denstream", "DenStream"],
   ["clustream", "CluStream"],
@@ -207,6 +209,7 @@ const BASELINE_PRESET = {
 };
 
 export function selectedAlgorithms(params) {
+  if (params.task === "outlier") return ["sdostream"];
   const known = new Set(ALGORITHMS.map(([token]) => token));
   if (params.experiment) {
     const picked = (Array.isArray(params.algorithms) ? params.algorithms : ["sdo"]).filter((token) => known.has(token));
@@ -233,7 +236,7 @@ export const PARAM_DISPLAY = [
   ["observe_neutral_ratio", "neutral_o"],
   ["observe_max_weight", "max_w_o"],
   ["e", "e"],
-  ["chi_buffer", "buffer"],
+  ["chi_buffer", "chi-buffer"],
   ["outlier_score", "score"],
   ["outlier_ref_ratio", "ref_r"],
   ["outlier_ref_prob", "ref_p"],
@@ -297,84 +300,84 @@ export const TRIAL_FIELDS = [
 
 /** Short description shown when the technical name is hovered. */
 export const HELP = {
-  k: "Anzahl der Observer. floor(rho·k) davon bleiben idle, der Rest ist aktiv.",
-  x: "Aktive Nachbarn für den Dichte-Cutoff: Distanz zum x-ten aktiven Nachbarn. Muss zwischen 1 und der Zahl aktiver Observer liegen.",
-  rho: "Anteil idle Observer, in [0, 1). Aktiv sind k − floor(rho·k).",
-  "neutral-ratio": "Dichteverhältnis r der Sampling-Kurve, bei dem w(p) = 1 ist. Nur bei weighted-sampling.",
-  "max-weight": "Obergrenze von w(p). Dünne Regionen nähern sich diesem Wert. Nur bei weighted-sampling.",
-  "observe-neutral-ratio": "Dichteverhältnis r der Observe-Kurve, bei dem w(o) = 1 ist. Nur bei weighted-observe.",
-  "observe-max-weight": "Obergrenze von w(o). Dünne Regionen nähern sich diesem Wert. Nur bei weighted-observe.",
-  t: "Gedächtnislänge. Beobachtungen verblassen mit exp(−1/t).",
-  "target-sampling-rate": "Erwartete neue Samples je Zeiteinheit. Bei Zeit gleich Zeilenindex ungefähr der Anteil, der in die Stichprobe kommt.",
-  "outlier-ref-ratio": "Vielfaches des Active-x-Cutoffs, an dem der relative Score outlier-ref-prob erreicht. Muss > 0 sein. Auch bei absolute, wenn label-outliers an ist.",
-  chi: "Rang der Clusterkante. Ein Anteil in (0, 1] wird max(3, floor(chi·k)), eine ganze Zahl ≥ 3 ist der Rang selbst.",
-  zeta: "Mischung der Kante: zeta · eigener Cutoff plus (1 − zeta) · Median der Nachbar-Cutoffs. Bei 1 entfällt der chi-buffer.",
-  e: "Mindestgröße einer Zusammenhangskomponente, damit sie ein Cluster wird.",
-  "chi-buffer": "Extra-Ränge über chi, nur als Kandidaten für Kanten. (0, 1) ist ein Anteil von chi, eine ganze Zahl ≥ 0 eine Anzahl. Bei zeta = 1 wirkungslos. Die Suche nutzt nur den Anteil.",
-  seed: "Modell-Seed des ersten Laufs. Weitere Wiederholungen nehmen seed+1, seed+2, …",
-  "n-repeats": "Wie oft dieselben Parameter laufen. Die Kennzahl des Trials ist der Median.",
-  window: "Letzte so viele bewertete Punkte für die zusätzlichen ARI, NMI und Purity und für den Schwanz im Scatter. 0 schaltet das Fenster aus.",
-  "score-offset": "So viele Punkte am Anfang zählen nicht in ARI, NMI, Purity und TS. Das Modell sieht sie.",
-  "compute-ts": "Berechnet den Temporal Silhouette nach jedem Lauf. Aus spart oft viel Zeit; TS bleibt dann leer. Mit Metrik ts muss das an sein.",
-  "test-compute-ts": "Temporal Silhouette im Testschritt. Aus lässt die TS-Spalte leer.",
-  "ts-window": "Fenster des gleitenden zeitlichen Schwerpunkts für den Temporal Silhouette. Default 100.",
-  "ts-neighbors": "Zeitlich nächste Punkte anderer Cluster für den Temporal Silhouette. Default 1000. Größere Werte werden schnell teuer.",
-  "ts-sigma": "Gewicht der Ankunftsstrafe im Temporal Silhouette. Default 1.",
-  "chunk-size": "Punkte je Schritt bei batch-mode parallel. Die erste Abfrage eines Chunks sieht den Modellstand am Chunk-Anfang.",
-  "n-trials": "Anzahl abgeschlossener Suchläufe.",
-  "search-seed": "Zufall der Ziehung bei random, TPE und DE. Nicht der Modell-Seed.",
-  "weighted-sampling": "Zieht Samples mit Gewicht w(p): dünne Regionen eher, dichte seltener.",
-  "weighted-observe": "Zählt einen Treffer mit w(o) statt mit 1. Die Stichprobe bleibt ungewichtet.",
-  "sample-repair": "Aktualisierung von w(p) nach einem Ersatz im Batch: full jedes Mal, candidate nur beim Sieger, frozen nie. Nur bei weighted-sampling.",
-  "ratio-agg": "Fasst die Nachbarverhältnisse d/cutoff zum Sampling-Dichteverhältnis r zusammen. Nur bei weighted-sampling.",
-  "observe-ratio-agg": "Fasst die Nachbarverhältnisse d/cutoff zum Observe-Dichteverhältnis r zusammen. Nur bei weighted-observe.",
-  "absolute-outlier-agg": "Fasst die Nachbardistanzen zum absoluten Score. Median braucht die Hälfte der Nachbarn, die übrigen Aggregatoren alle x.",
-  "relative-outlier-agg": "Fasst d/cutoff für den relativen Score. Auch bei absolute, wenn label-outliers an ist.",
-  "outlier-ref-prob": "Relativer Score am Bezugspunkt outlier-ref-ratio. Liegt in (0, 1) und bleibt in der Suche fest.",
-  "outlier-score": "both schreibt Distanz und relativen Score, absolute nur die Distanz, relative nur den skalierten Score.",
-  "label-outliers": "Setzt das Label auf Ausreißer, wenn der relative Score über 0,5 liegt. Dafür wird er auch im Modus absolute berechnet.",
-  "weight-labels-by-fit": "Gewichtet die Label-Stimme eines Observers mit 1 minus seinem relativen Score. Im Modus absolute bleibt das aus.",
-  "reverse-warmup": "Lernt den Strom einmal rückwärts, dann vorwärts auf dem warmen Modell. Die Kennzahlen kommen vom Vorwärtslauf.",
-  "batch-mode": "incremental verarbeitet einen Punkt, parallel einen Chunk der Größe chunk-size.",
-  metric: "ARI, NMI, Purity, TS, ROC oder AP, nach der die Suche sortiert. Bei Wiederholungen der Median über die Dateien eines Seeds.",
-  search: "Ziehung: random, tpe oder de. Ob gesucht wird, steht unter Lauf.",
-  "run-kind": "Einzellauf nutzt die festen Werte. Suche öffnet die Bereiche der markierten Parameter. Ein Experiment sucht auf dem vorderen Stromstück und bewertet das beste Set auf dem Rest.",
-  algorithm: "Verfahren dieses Laufs. Im Experiment können mehrere gleichzeitig Arme sein.",
-  "clustering-threshold": "DBSTREAM-Radius. Suche vorbelegt mit 0.1 bis 3.",
-  "fading-factor": "DBSTREAM-Verblassen. Suche vorbelegt mit 0.01 bis 0.5.",
-  "cleanup-interval": "DBSTREAM räumt alle so viele Punkte auf. Fest 10.",
-  "intersection-factor": "DBSTREAM-Kante im Dichtegraphen. Suche 0.1 bis 0.9.",
-  "minimum-weight": "DBSTREAM-Mindestgewicht eines starken Leaders. Suche 0.1 bis 0.9.",
-  "decaying-factor": "DenStream-Zerfall. Suche 0.1 bis 0.9.",
-  beta: "DenStream-Verhältnis Ausreißer zu Kern. beta · mu muss größer als 1 sein. Suche 0.1 bis 0.9.",
-  epsilon: "DenStream-Radius. Suche 0.01 bis 0.3.",
-  mu: "DenStream-Gewicht einer dichten Nachbarschaft. Fest 20.",
-  "stream-speed": "DenStream-Punkte je Zeitschritt. Fest 10.",
-  "n-samples-init": "DenStream-Punkte vor dem ersten Dichtepass. Fest 40.",
-  "micro-cluster-r-factor": "CluStream-Radiusfaktor. Suche 1.5 bis 4.",
-  halflife: "CluStream-Halbwertszeit der Makrocluster. Suche 0.1 bis 0.9.",
-  sigma: "CluStream-Streuung der Startzentren. Suche 0.1 bis 5.",
-  "clu-mu": "CluStream-Mittel der Startzentren. Suche 0 bis 1.",
-  "time-gap": "CluStream-Schritte zwischen Makro-Neuberechnungen. Fest 10.",
-  "time-window": "CluStream-Horizont. Leer ist je Datei ein Quantil von 10 bis 0.1·n. Eine Zahl oder ein Intervall ist absolut.",
-  "max-micro-clusters": "CluStream-Microcluster. Leer ist je Datei ein Quantil von 5κ bis 20κ. Eine Zahl oder ein Intervall ist absolut.",
-  "n-macro-clusters": "CluStream-Makrocluster. Leer folgt κ, der Zahl der Ground-Truth-Cluster ohne Rauschen.",
-  "val-fraction": "Anteil der vorderen Zeilen für die Hyperparameter-Suche. Der Rest ist der Test.",
-  "test-continue": "Das Testmodell lernt erst die Validation und läuft dann weiter. Sonst startet der Test frisch, nur mit den gefundenen Hyperparametern.",
-  "repeat-agg": "Wie die Wiederholungen zur KPI werden.",
-  "repeat-agg-param": "Stärke des gewählten Operators. Leer lässt seinen Default.",
-  "test-score-offset": "Punkte am Anfang des Teststücks, die nicht in die Test-KPI eingehen. Leer übernimmt den Validierungs-Offset.",
-  sample: "uniform zieht unabhängig, sobol legt die Punkte gleichmäßiger in den Suchraum.",
-  "tpe-startup": "Abgeschlossene Trials, bevor TPE modellbasiert vorschlägt.",
-  "tpe-gamma": "Anteil der besten Trials, den TPE als gut behandelt. Größer sucht breiter.",
-  "tpe-init": "Startphase gleichverteilt oder mit derselben Sobol-Folge wie sample sobol.",
-  "tpe-random": "Wahrscheinlichkeit eines gleichverteilten Vorschlags, nachdem die Startphase vorbei ist.",
-  "de-population": "Größe der DE-Population. So viele Trials füllen sie, danach ersetzt ein besserer Punkt einen schlechteren.",
-  "stop-patience": "Abbruch, wenn der beste KPI seit so vielen abgeschlossenen Trials nicht mehr um stop-min-delta steigt. n-trials bleibt das Maximum. Leer lässt die Regel aus.",
-  "stop-min-delta": "Mindestzuwachs der KPI, der die Patience zurücksetzt. 0 zählt jede Verbesserung.",
-  "stop-plateau-window": "Fenster abgeschlossener Trials für das relative Plateau. Zusammen mit stop-plateau-rel. Leer lässt die Regel aus.",
-  "stop-plateau-rel": "Abbruch, wenn der relative Zuwachs des bisherigen Besten über das Fenster darunter liegt. 0.01 ist ein Prozent.",
-  viz: "viz schreibt den Scatter, no-viz lässt ihn weg. Eine Suche schreibt keinen Scatter.",
+  k: "Number of observers. floor(rho·k) stay idle; the rest are active.",
+  x: "Active neighbors for the density cutoff: distance to the x-th active neighbor. Must lie between 1 and the number of active observers.",
+  rho: "Share of idle observers, in [0, 1). Active count is k − floor(rho·k).",
+  "neutral-ratio": "Density ratio r of the sampling curve where w(p) = 1. Only with weighted-sampling.",
+  "max-weight": "Upper bound of w(p). Sparse regions approach this value. Only with weighted-sampling.",
+  "observe-neutral-ratio": "Density ratio r of the observe curve where w(o) = 1. Only with weighted-observe.",
+  "observe-max-weight": "Upper bound of w(o). Sparse regions approach this value. Only with weighted-observe.",
+  t: "Memory length. Observations fade with exp(−1/t).",
+  "target-sampling-rate": "Expected new samples per time unit. When time is the row index, roughly the share that enters the sample.",
+  "outlier-ref-ratio": "Multiple of the active-x cutoff where the relative score reaches outlier-ref-prob. Must be > 0. Also used for absolute when label-outliers is on.",
+  chi: "Rank of the cluster edge. A fraction in (0, 1] becomes max(3, floor(chi·k)); an integer ≥ 3 is the rank itself.",
+  zeta: "Edge mix: zeta · own cutoff plus (1 − zeta) · median of neighbor cutoffs. At 1 the chi-buffer is unused.",
+  e: "Minimum size of a connected component before it becomes a cluster.",
+  "chi-buffer": "Extra ranks above chi, only as edge candidates. (0, 1) is a fraction of chi; an integer ≥ 0 is a count. Unused at zeta = 1. Search uses only the fraction.",
+  seed: "Model seed of the first run. Further repeats use seed+1, seed+2, …",
+  "n-repeats": "How often the same parameters run. The trial figure is the median.",
+  window: "Last this many scored points for the extra ARI, NMI, and purity and for the tail in the scatter. 0 turns the window off.",
+  "score-offset": "This many points at the start are left out of ARI, NMI, purity, and TS. The model still sees them.",
+  "compute-ts": "Computes the temporal silhouette after each run. Off often saves a lot of time; TS stays empty. Required when the metric is ts.",
+  "test-compute-ts": "Temporal silhouette in the test step. Off leaves the TS column empty.",
+  "ts-window": "Window of the moving temporal center for the temporal silhouette. Default 100.",
+  "ts-neighbors": "Temporally nearest points of other clusters for the temporal silhouette. Default 1000. Larger values get expensive quickly.",
+  "ts-sigma": "Weight of the arrival penalty in the temporal silhouette. Default 1.",
+  "chunk-size": "Points per step when batch-mode is parallel. The first query of a chunk sees the model at the start of the chunk.",
+  "n-trials": "Number of finished search runs.",
+  "search-seed": "Randomness of the draw for random, TPE, and DE. Not the model seed.",
+  "weighted-sampling": "Draws samples with weight w(p): sparse regions more often, dense regions less often.",
+  "weighted-observe": "Counts a hit as w(o) instead of 1. The sample stays unweighted.",
+  "sample-repair": "How w(p) updates after a replacement in the batch: full every time, candidate only for the winner, frozen never. Only with weighted-sampling.",
+  "ratio-agg": "Combines neighbor ratios d/cutoff into the sampling density ratio r. Only with weighted-sampling.",
+  "observe-ratio-agg": "Combines neighbor ratios d/cutoff into the observe density ratio r. Only with weighted-observe.",
+  "absolute-outlier-agg": "Combines neighbor distances into the absolute score. Median needs half the neighbors; the other aggregators need all x.",
+  "relative-outlier-agg": "Combines d/cutoff for the relative score. Also used for absolute when label-outliers is on.",
+  "outlier-ref-prob": "Relative score at the reference outlier-ref-ratio. Lies in (0, 1) and stays fixed during search.",
+  "outlier-score": "both writes distance and relative score, absolute only the distance, relative only the scaled score.",
+  "label-outliers": "Sets the label to outlier when the relative score is above 0.5. The relative score is then computed in absolute mode too.",
+  "weight-labels-by-fit": "Weights an observer's label vote by 1 minus its relative score. Stays off in absolute mode.",
+  "reverse-warmup": "Learns the stream once backwards, then forwards on the warm model. Figures come from the forward pass.",
+  "batch-mode": "incremental processes one point; parallel processes a chunk of size chunk-size.",
+  metric: "ARI, NMI, purity, TS, ROC, or AP that the search ranks by. With repeats, the median over a seed's files.",
+  search: "Draw: random, tpe, or de. Whether a search runs is chosen by the mode.",
+  "run-kind": "A single run uses the fixed values. Search opens ranges of the marked parameters. An experiment searches on the front of the stream and scores the best set on the rest.",
+  algorithm: "Method of this run. An experiment can use several as arms at once.",
+  "clustering-threshold": "DBSTREAM radius. Search preset 0.1 to 3.",
+  "fading-factor": "DBSTREAM fade. Search preset 0.01 to 0.5.",
+  "cleanup-interval": "DBSTREAM cleans up every this many points. Fixed at 10.",
+  "intersection-factor": "DBSTREAM edge in the density graph. Search 0.1 to 0.9.",
+  "minimum-weight": "DBSTREAM minimum weight of a strong leader. Search 0.1 to 0.9.",
+  "decaying-factor": "DenStream decay. Search 0.1 to 0.9.",
+  beta: "DenStream ratio of outliers to cores. beta · mu must be greater than 1. Search 0.1 to 0.9.",
+  epsilon: "DenStream radius. Search 0.01 to 0.3.",
+  mu: "DenStream weight of a dense neighborhood. Fixed at 20.",
+  "stream-speed": "DenStream points per time step. Fixed at 10.",
+  "n-samples-init": "DenStream points before the first density pass. Fixed at 40.",
+  "micro-cluster-r-factor": "CluStream radius factor. Search 1.5 to 4.",
+  halflife: "CluStream half-life of the macro clusters. Search 0.1 to 0.9.",
+  sigma: "CluStream spread of the initial centers. Search 0.1 to 5.",
+  "clu-mu": "CluStream mean of the initial centers. Search 0 to 1.",
+  "time-gap": "CluStream steps between macro recomputations. Fixed at 10.",
+  "time-window": "CluStream horizon. Empty is a per-file quantile from 10 to 0.1·n. A number or an interval is absolute.",
+  "max-micro-clusters": "CluStream micro clusters. Empty is a per-file quantile from 5κ to 20κ. A number or an interval is absolute.",
+  "n-macro-clusters": "CluStream macro clusters. Empty follows κ, the number of ground-truth clusters without noise.",
+  "val-fraction": "Share of leading rows for the hyperparameter search. The rest is the test.",
+  "test-continue": "The test model learns the validation first and then continues. Otherwise the test starts fresh, with only the chosen hyperparameters.",
+  "repeat-agg": "How repeats become the KPI.",
+  "repeat-agg-param": "Strength of the chosen operator. Empty keeps its default.",
+  "test-score-offset": "Points at the start of the test slice that do not enter the test KPI. Empty keeps the validation offset.",
+  sample: "uniform draws independently; sobol places points more evenly in the search space.",
+  "tpe-startup": "Finished trials before TPE proposes from its model.",
+  "tpe-gamma": "Share of the best trials that TPE treats as good. Larger searches more widely.",
+  "tpe-init": "Startup is uniform, or uses the same Sobol sequence as sample sobol.",
+  "tpe-random": "Probability of a uniform proposal after the startup phase.",
+  "de-population": "DE population size. That many trials fill it; afterwards a better point replaces a worse one.",
+  "stop-patience": "Stop when the best KPI has not risen by stop-min-delta for this many finished trials. n-trials stays the maximum. Empty turns the rule off.",
+  "stop-min-delta": "Minimum KPI gain that resets patience. 0 counts every improvement.",
+  "stop-plateau-window": "Window of finished trials for the relative plateau. Used with stop-plateau-rel. Empty turns the rule off.",
+  "stop-plateau-rel": "Stop when the relative gain of the best so far over the window is below this. 0.01 is one percent.",
+  viz: "viz writes the scatter; no-viz leaves it out. A search never writes a scatter.",
 };
 
 export function specsFrom(values) {
@@ -410,10 +413,10 @@ export const REPEAT_AGG_DEFAULTS = {
 };
 
 export const REPEAT_AGG_HELP = {
-  "penalized-median": "Median minus λ mal der Lücke zum schlechtesten Seed. λ = 0 ist der Median, Default 0.",
-  "mean-std": "Mittelwert minus λ mal der Stichproben-Standardabweichung. λ = 0 ist der Mittelwert, Default 0.5.",
-  cvar: "Mittel der schlechtesten ceil(α · n) Seeds. Default α = 0.25.",
-  "lower-bound": "Mittelwert minus t · s / sqrt(n). t = 0 ist der Mittelwert, Default 1.",
+  "penalized-median": "Median minus λ times the gap to the worst seed. λ = 0 is the median; default 0.",
+  "mean-std": "Mean minus λ times the sample standard deviation. λ = 0 is the mean; default 0.5.",
+  cvar: "Mean of the worst ceil(α · n) seeds. Default α = 0.25.",
+  "lower-bound": "Mean minus t · s / sqrt(n). t = 0 is the mean; default 1.",
 };
 
 export function cloneParams(values) {
@@ -426,15 +429,15 @@ export function cloneParams(values) {
 
 /** Discrete switches that can fan out into experiment arms. `short` names the arm. */
 export const ARM_FIELDS = [
-  { key: "weighted_sampling", short: "sampling", levels: [["true", "an"], ["false", "aus"]], bool: true },
-  { key: "weighted_observe", short: "observe", levels: [["true", "an"], ["false", "aus"]], bool: true },
+  { key: "weighted_sampling", short: "sampling", levels: [["true", "on"], ["false", "off"]], bool: true },
+  { key: "weighted_observe", short: "observe", levels: [["true", "on"], ["false", "off"]], bool: true },
   { key: "sample_repair", short: "repair", levels: [["full", "full"], ["candidate", "candidate"], ["frozen", "frozen"]] },
   { key: "ratio_agg", short: "ratio", levels: [["geometric-mean", "geometric-mean"], ["mean", "mean"], ["median", "median"], ["min", "min"], ["max", "max"]] },
   { key: "observe_ratio_agg", short: "ratio_o", levels: [["geometric-mean", "geometric-mean"], ["mean", "mean"], ["median", "median"], ["min", "min"], ["max", "max"]] },
   { key: "absolute_outlier_agg", short: "abs", levels: [["geometric-mean", "geometric-mean"], ["mean", "mean"], ["median", "median"], ["min", "min"], ["max", "max"]] },
   { key: "relative_outlier_agg", short: "rel", levels: [["geometric-mean", "geometric-mean"], ["mean", "mean"], ["median", "median"], ["min", "min"], ["max", "max"]] },
-  { key: "label_outliers", short: "labels", levels: [["true", "an"], ["false", "aus"]], bool: true },
-  { key: "weight_labels_by_fit", short: "fit", levels: [["true", "an"], ["false", "aus"]], bool: true },
+  { key: "label_outliers", short: "labels", levels: [["true", "on"], ["false", "off"]], bool: true },
+  { key: "weight_labels_by_fit", short: "fit", levels: [["true", "on"], ["false", "off"]], bool: true },
 ];
 
 function armValue(field, token) {
@@ -540,6 +543,7 @@ function specToken(field, spec, searchOn, params) {
 export function flagArgs(params) {
   const searchOn = params.search === "random" || params.search === "tpe" || params.search === "de";
   const args = [];
+  if (params.task === "outlier") args.push("--task", "outlier");
   if (params.experiment) {
     args.push("--experiment", "--val-fraction", params.val_fraction || "0.5");
     args.push("--n-experiments", String(params.n_experiments || "1"));
@@ -553,7 +557,9 @@ export function flagArgs(params) {
     if (custom) args.push("--experiment-spec", "out/.experiment-spec.json");
   }
   const algorithms = selectedAlgorithms(params);
-  if (!params.experiment && algorithms[0] !== "sdo") args.push("--baseline", algorithms[0]);
+  if (!params.experiment && algorithms[0] !== "sdo" && algorithms[0] !== "sdostream") {
+    args.push("--baseline", algorithms[0]);
+  }
   if (searchOn) {
     args.push(
       "--search",
@@ -596,8 +602,12 @@ export function flagArgs(params) {
     }
   }
   const logNames = [];
-  if (algorithms.includes("sdo")) {
-    for (const field of SEARCH_FIELDS) {
+  if (algorithms.includes("sdo") || algorithms.includes("sdostream")) {
+    const fields =
+      params.task === "outlier"
+        ? SEARCH_FIELDS.filter((field) => !CLUSTER_FIELDS.some((item) => item.key === field.key))
+        : SEARCH_FIELDS;
+    for (const field of fields) {
       const spec = params.specs[field.key];
       args.push(`--${field.flag}`, specToken(field, spec, searchOn, params));
       if (

@@ -1,4 +1,5 @@
 import { el } from "../charts.js";
+import { EVAL_MODES, viewTitle } from "../modes.js";
 import { askSeedChoice, askSlotAction, askVizChoice, showGithubCommands, showJobLimit } from "../dialog.js";
 import { mountLogDock, unmountLogDock } from "../logdock.js";
 import {
@@ -70,6 +71,24 @@ export async function mount(root, pageMode = "trial") {
   state.params.overwrite = false;
   state.params.archive = false;
   state.params.trial_out = null;
+  const taskMemory = { cluster: null, outlier: null };
+  function rememberTaskParams() {
+    const task = state.params.task === "outlier" ? "outlier" : "cluster";
+    taskMemory[task] = JSON.parse(JSON.stringify(state.params));
+  }
+  store.pages = store.pages || {};
+  const opened = store.pages[pageMode];
+  if (opened && typeof opened === "object") {
+    store.ui = store.ui || {};
+    store.ui.place = opened.place === "github" ? "github" : "local";
+    const cell = opened[store.ui.place];
+    if (cell?.params) {
+      store.form = sanitizeParams(cell.params) || cell.params;
+      if (Array.isArray(cell.selected)) store.selected = cell.selected;
+      taskMemory.cluster = cell.tasks?.cluster || null;
+      taskMemory.outlier = cell.tasks?.outlier || null;
+    }
+  }
 
   function snapshotStore(commitSlots) {
     const form = JSON.parse(JSON.stringify(state.params));
@@ -82,11 +101,27 @@ export async function mount(root, pageMode = "trial") {
       if (!store.datasets[id]) store.datasets[id] = {};
       store.datasets[id][slot] = form;
     }
+    const place = store.ui.place === "github" ? "github" : "local";
+    store.pages = store.pages || {};
+    const bucket = store.pages[pageMode] || {};
+    bucket.place = place;
+    bucket[place] = {
+      params: form,
+      selected: store.selected,
+      scenario: scenarioName.value.trim(),
+      shards: Object.fromEntries(shardInputs.map((item) => [item.key, item.input.value])),
+      tasks: {
+        cluster: taskMemory.cluster,
+        outlier: taskMemory.outlier,
+      },
+    };
+    store.pages[pageMode] = bucket;
     return {
       form: store.form,
       selected: store.selected,
       datasets: store.datasets,
       ui: store.ui || {},
+      pages: store.pages,
     };
   }
 
@@ -104,6 +139,7 @@ export async function mount(root, pageMode = "trial") {
           selected: store.selected,
           datasets: store.datasets,
           ui: store.ui || {},
+          pages: store.pages || {},
         }),
       }).catch(() => { });
     };
@@ -114,12 +150,32 @@ export async function mount(root, pageMode = "trial") {
 
   store.ui = store.ui || {};
   if (store.ui.place !== "github") store.ui.place = "local";
-  const placeLocal = el("button", { type: "button", className: "chip place-chip", text: "Lokal" });
+  const placeLocal = el("button", { type: "button", className: "chip place-chip", text: "Local" });
   const placeRemote = el("button", { type: "button", className: "chip place-chip", text: "Remote" });
   function setPlace(value) {
-    store.ui.place = value === "github" ? "github" : "local";
-    placeLocal.classList.toggle("on", store.ui.place !== "github");
-    placeRemote.classList.toggle("on", store.ui.place === "github");
+    const next = value === "github" ? "github" : "local";
+    if (store.ui.place === next) return;
+    snapshotStore(false);
+    store.ui.place = next;
+    const cell = store.pages?.[pageMode]?.[next];
+    if (cell?.params) {
+      restoring = true;
+      applyStored(cell.params);
+      setSelection((cell.selected || []).filter((id) => known.has(id)));
+      scenarioName.value = cell.scenario || "";
+      for (const item of shardInputs) {
+        if (cell.shards?.[item.key] != null) item.input.value = String(cell.shards[item.key]);
+      }
+      if (cell.tasks) {
+        taskMemory.cluster = cell.tasks.cluster || taskMemory.cluster;
+        taskMemory.outlier = cell.tasks.outlier || taskMemory.outlier;
+      }
+      restoring = false;
+    }
+    placeLocal.classList.toggle("on", next !== "github");
+    placeRemote.classList.toggle("on", next === "github");
+    paintTask();
+    syncAlgorithms();
     syncPlace();
     refreshPreview();
     persist(false);
@@ -128,11 +184,54 @@ export async function mount(root, pageMode = "trial") {
   placeRemote.addEventListener("click", () => setPlace("github"));
   placeLocal.classList.toggle("on", store.ui.place !== "github");
   placeRemote.classList.toggle("on", store.ui.place === "github");
+  const taskCluster = el("button", { type: "button", className: "chip place-chip", text: "Clustering" });
+  const taskOutlier = el("button", { type: "button", className: "chip place-chip", text: "Outliers" });
+  function paintTask() {
+    const outlier = state.params.task === "outlier";
+    taskCluster.classList.toggle("on", !outlier);
+    taskOutlier.classList.toggle("on", outlier);
+  }
+  function setTask(value) {
+    const next = value === "outlier" ? "outlier" : "cluster";
+    if (state.params.task === next) return;
+    rememberTaskParams();
+    state.params.task = next;
+    if (next === "outlier") {
+      state.params.algorithm = "sdostream";
+      state.params.algorithms = ["sdostream"];
+      if (["ari", "nmi", "purity", "ts"].includes(state.params.metric)) {
+        state.params.metric = "outlier-roc-auc";
+      }
+      state.params.compute_ts = false;
+    } else if (state.params.algorithm === "sdostream") {
+      state.params.algorithm = "sdo";
+      state.params.algorithms = ["sdo"];
+      state.params.metric = pageMode === "experiment" ? "ts" : "ari";
+      state.params.compute_ts = true;
+    }
+    const saved = taskMemory[next];
+    if (saved) {
+      restoring = true;
+      applyStored(saved);
+      state.params.task = next;
+      restoring = false;
+    }
+    metric.value = state.params.metric;
+    if (valMetric) valMetric.value = state.params.metric;
+    paintTask();
+    syncAlgorithms();
+    syncSearch();
+    refreshPreview();
+    persist(true);
+  }
+  taskCluster.addEventListener("click", () => setTask("cluster"));
+  taskOutlier.addEventListener("click", () => setTask("outlier"));
+  paintTask();
   const scenarioName = el("input", {
     type: "text",
     value: store.ui.scenario || "",
   });
-  const shardLabels = { trial: "Trials", file: "Dateien", repeat: "Wiederholungen", arm: "Arme", experiment: "Läufe" };
+  const shardLabels = { trial: "Trials", file: "Files", repeat: "Repeats", arm: "Arms", experiment: "Runs" };
   const shardInputs = ["file", "trial", "repeat", "arm", "experiment"].map((key) => {
     const input = el("input", {
       type: "number",
@@ -148,11 +247,11 @@ export async function mount(root, pageMode = "trial") {
     return { key, input, wrap };
   });
   const scenarioPick = el("select");
-  scenarioPick.appendChild(el("option", { value: "", text: "Entwurf laden" }));
-  const cliBtn = el("button", { type: "button", text: "Befehle" });
+  scenarioPick.appendChild(el("option", { value: "", text: "Load draft" }));
+  const cliBtn = el("button", { type: "button", text: "Commands" });
   const remoteBar = el("div", { className: "controls" }, [
-    el("div", { className: "control", id: "scenario-name" }, [el("label", { text: "Szenario" }), scenarioName]),
-    el("div", { className: "control", id: "scenario-pick" }, [el("label", { text: "Entwurf" }), scenarioPick]),
+    el("div", { className: "control", id: "scenario-name" }, [el("label", { text: "Scenario" }), scenarioName]),
+    el("div", { className: "control", id: "scenario-pick" }, [el("label", { text: "Draft" }), scenarioPick]),
     el("div", { className: "control", id: "scenario-cli" }, [el("label", { text: "CLI" }), cliBtn]),
     ...shardInputs.map((item) => item.wrap),
   ]);
@@ -171,25 +270,22 @@ export async function mount(root, pageMode = "trial") {
   });
   const searchCount = el("span", { className: "meta" });
   searchCount.hidden = true;
-  const pageTitle = {
-    random: "Parameteranalyse",
-    optimizer: "Hyperparameter",
-    experiment: "Experiment",
-  }[pageMode] || "Trial";
   root.appendChild(
     el("div", { className: "view-header" }, [
-      el("div", { className: "title-row" }, [
-        el("h2", { text: pageTitle }),
+      viewTitle("Evaluation", EVAL_MODES, pageMode),
+      el("div", { className: "header-actions" }, [
         el("span", { className: "place-chips" }, [placeLocal, placeRemote]),
+        startBtn,
+        stopBtn,
+        searchCount,
       ]),
-      el("div", { className: "header-actions" }, [startBtn, stopBtn, searchCount]),
     ])
   );
   root.appendChild(remoteBar);
 
   const datasetPanel = el("div", { className: "panel" }, [
     el("div", { className: "panel-head" }, [
-      el("h3", { text: "Datensätze" }),
+      el("h3", { text: "Datasets" }),
       el("div", { className: "meta", text: catalog.data_dir }),
     ]),
   ]);
@@ -247,7 +343,7 @@ export async function mount(root, pageMode = "trial") {
     columns.appendChild(
       el("div", { className: "dataset-col" }, [
         el("h4", { text: name }),
-        el("label", { className: "col-all" }, [all, "Alle"]),
+        el("label", { className: "col-all" }, [all, "All"]),
         list,
       ])
     );
@@ -340,8 +436,8 @@ export async function mount(root, pageMode = "trial") {
   const computeTs = radioValue(
     "compute-ts",
     [
-      ["on", "an"],
-      ["off", "aus"],
+      ["on", "on"],
+      ["off", "off"],
     ],
     state.params.compute_ts !== false ? "on" : "off",
     (value) => {
@@ -382,7 +478,7 @@ export async function mount(root, pageMode = "trial") {
   bindHelp(sampleMode.wrap, "sample");
   bindHelp(tpeInit.wrap, "tpe-init");
   const searchMore = el("details", { className: "subpanel" }, [
-    el("summary", { text: "Mehr" }),
+    el("summary", { text: "More" }),
     seedWrap,
     sampleWrap,
   ]);
@@ -410,7 +506,7 @@ export async function mount(root, pageMode = "trial") {
     value: state.params.stop_plateau_rel || "",
   });
   const stopPanel = el("details", { className: "subpanel" }, [
-    el("summary", { text: "Abbruch" }),
+    el("summary", { text: "Stop" }),
     el("div", { className: "control", "data-field": "stop-patience" }, [
       paramLabel("stop-patience", "stop-patience", { for: "f-stop-patience" }),
       stopPatience,
@@ -428,7 +524,7 @@ export async function mount(root, pageMode = "trial") {
       stopRel,
     ]),
   ]);
-  searchBar.append(heading("Suche", searchMode.wrap), trialsWrap, tpePanel, dePanel, stopPanel, searchMore);
+  searchBar.append(heading("Search", searchMode.wrap), trialsWrap, tpePanel, dePanel, stopPanel, searchMore);
 
   const specWidgets = {};
 
@@ -439,18 +535,18 @@ export async function mount(root, pageMode = "trial") {
     const star = el("button", {
       type: "button",
       className: "star",
-      title: "In die Suche aufnehmen",
-      "aria-label": "In die Suche aufnehmen",
+      title: "Include in the search",
+      "aria-label": "Include in the search",
     });
     star.innerHTML =
       '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2.6l2.7 5.5 6.1.9-4.4 4.3 1 6.1L12 16.5 6.6 19.4l1-6.1L3.2 9l6.1-.9z"/></svg>';
     const value = el("input", {
       type: "text",
       value: spec.value,
-      placeholder: field.omit ? (field.key === "n_macro_clusters" ? "κ" : "je Datei") : "",
+      placeholder: field.omit ? (field.key === "n_macro_clusters" ? "κ" : "per file") : "",
     });
-    const lo = el("input", { type: "text", value: spec.lo, placeholder: "von" });
-    const hi = el("input", { type: "text", value: spec.hi, placeholder: "bis" });
+    const lo = el("input", { type: "text", value: spec.lo, placeholder: "from" });
+    const hi = el("input", { type: "text", value: spec.hi, placeholder: "to" });
     const list = el("input", {
       type: "text",
       className: "spec-list-input",
@@ -574,7 +670,7 @@ export async function mount(root, pageMode = "trial") {
   const batchMode = radioValue(
     "batch",
     [
-      ["incremental", "inkrementell"],
+      ["incremental", "incremental"],
       ["parallel", "parallel"],
     ],
     state.params.batch_mode,
@@ -587,8 +683,8 @@ export async function mount(root, pageMode = "trial") {
   const samplingMode = radioValue(
     "sampling",
     [
-      ["weighted", "an"],
-      ["off", "aus"],
+      ["weighted", "on"],
+      ["off", "off"],
     ],
     state.params.weighted_sampling === false ? "off" : "weighted",
     (value) => {
@@ -614,8 +710,8 @@ export async function mount(root, pageMode = "trial") {
   const observeMode = radioValue(
     "observe",
     [
-      ["on", "an"],
-      ["off", "aus"],
+      ["on", "on"],
+      ["off", "off"],
     ],
     state.params.weighted_observe ? "on" : "off",
     (value) => {
@@ -634,8 +730,8 @@ export async function mount(root, pageMode = "trial") {
   const warmup = radioValue(
     "warmup",
     [
-      ["on", "an"],
-      ["off", "aus"],
+      ["on", "on"],
+      ["off", "off"],
     ],
     state.params.reverse_warmup ? "on" : "off",
     (value) => {
@@ -720,8 +816,8 @@ export async function mount(root, pageMode = "trial") {
   const labelOutliers = radioValue(
     "label-outliers",
     [
-      ["on", "an"],
-      ["off", "aus"],
+      ["on", "on"],
+      ["off", "off"],
     ],
     state.params.label_outliers ? "on" : "off",
     (value) => {
@@ -733,8 +829,8 @@ export async function mount(root, pageMode = "trial") {
   const fitWeight = radioValue(
     "fit-weight",
     [
-      ["on", "an"],
-      ["off", "aus"],
+      ["on", "on"],
+      ["off", "off"],
     ],
     state.params.weight_labels_by_fit ? "on" : "off",
     (value) => {
@@ -744,7 +840,7 @@ export async function mount(root, pageMode = "trial") {
     }
   );
   sdoPanel.appendChild(el("details", { className: "subpanel" }, [
-    el("summary", { text: "Komplementarität" }),
+    el("summary", { text: "Complementarity" }),
     el("div", { className: "spec-list", id: "sample-curve" }, byKey(SDO_FIELDS, ["neutral_ratio", "max_weight"])),
     el("div", { className: "control", "data-field": "ratio-agg" }, [paramLabel("ratio-agg", "ratio-agg"), ratioAgg.wrap]),
     el("div", { className: "spec-list", id: "observe-curve" }, byKey(SDO_FIELDS, ["observe_neutral_ratio", "observe_max_weight"])),
@@ -757,14 +853,14 @@ export async function mount(root, pageMode = "trial") {
   const chunkWrap = el("div", { className: "control", "data-field": "chunk_size" }, [paramLabel("chunk-size", "chunk-size", { for: "f-chunk" }), chunk]);
   const repairWrap = el("div", { className: "control" }, [paramLabel("sample-repair", "sample-repair"), repairMode.wrap]);
   const streamSub = el("details", { className: "subpanel" }, [
-    el("summary", { text: "Batch-Details" }),
+    el("summary", { text: "Batch details" }),
     chunkWrap,
   ]);
   const streamPanel = el("details", { className: "panel stack", open: "" }, [
     heading("Stream", bindHelp(batchMode.wrap, "batch-mode")),
     el("div", { className: "spec-list" }, STREAM_FIELDS.map(makeSpecRow)),
     el("details", { className: "subpanel" }, [
-      el("summary", { text: "Gewichtung" }),
+      el("summary", { text: "Weights" }),
       el("div", { className: "control" }, [paramLabel("weighted-sampling", "weighted-sampling"), samplingMode.wrap]),
       el("div", { className: "control" }, [paramLabel("weighted-observe", "weighted-observe"), observeMode.wrap]),
       repairWrap,
@@ -778,10 +874,10 @@ export async function mount(root, pageMode = "trial") {
     persist(true);
   });
   const absBlock = el("details", { className: "subpanel" }, [
-    el("summary", { text: "Absolut" }),
+    el("summary", { text: "Absolute" }),
     el("div", { className: "control", "data-field": "absolute_outlier_agg" }, [paramLabel("absolute-outlier-agg", "absolute-outlier-agg"), absoluteAgg.wrap]),
   ]);
-  const relSummary = el("summary", { text: "Relativ" });
+  const relSummary = el("summary", { text: "Relative" });
   const relBlock = el("details", { className: "subpanel" }, [
     relSummary,
     el("div", { className: "spec-list" }, OUTLIER_FIELDS.map(makeSpecRow)),
@@ -798,7 +894,7 @@ export async function mount(root, pageMode = "trial") {
     el("summary", { text: "Clustering" }),
     el("div", { className: "spec-list" }, byKey(CLUSTER_FIELDS, ["chi", "zeta"])),
     el("details", { className: "subpanel" }, [
-      el("summary", { text: "Mehr" }),
+      el("summary", { text: "More" }),
       el("div", { className: "spec-list" }, byKey(CLUSTER_FIELDS, ["e", "chi_buffer"])),
       el("div", { className: "control" }, [paramLabel("label-outliers", "label-outliers"), labelOutliers.wrap]),
       fitWrap,
@@ -819,8 +915,8 @@ export async function mount(root, pageMode = "trial") {
   const valComputeTs = radioValue(
     "val-compute-ts",
     [
-      ["on", "an"],
-      ["off", "aus"],
+      ["on", "on"],
+      ["off", "off"],
     ],
     state.params.compute_ts !== false ? "on" : "off",
     (value) => {
@@ -834,8 +930,8 @@ export async function mount(root, pageMode = "trial") {
   const testComputeTs = radioValue(
     "test-compute-ts",
     [
-      ["on", "an"],
-      ["off", "aus"],
+      ["on", "on"],
+      ["off", "off"],
     ],
     state.params.test_compute_ts !== false ? "on" : "off",
     (value) => {
@@ -880,8 +976,8 @@ export async function mount(root, pageMode = "trial") {
   const testContinue = radioValue(
     "test-continue",
     [
-      ["on", "an"],
-      ["off", "aus"],
+      ["on", "on"],
+      ["off", "off"],
     ],
     state.params.test_continue ? "on" : "off",
     (value) => {
@@ -906,11 +1002,11 @@ export async function mount(root, pageMode = "trial") {
     refreshPreview();
     persist(true);
   });
-  const experimentToggle = el("label", { className: "radio" }, [experimentOn, "an"]);
+  const experimentToggle = el("label", { className: "radio" }, [experimentOn, "on"]);
   experimentToggle.addEventListener("click", (event) => event.stopPropagation());
   const experimentPanel = el("details", { className: "panel stack", open: "" }, [
     el("summary", { text: "Experiment" }),
-    el("div", { className: "control" }, [paramLabel("Läufe", "n-experiments", { for: "f-n-experiments" }), nExperiments]),
+    el("div", { className: "control" }, [paramLabel("Runs", "n-experiments", { for: "f-n-experiments" }), nExperiments]),
     el("div", { className: "control" }, [paramLabel("Validierungsanteil", "val-fraction", { for: "f-val-fraction" }), valFraction]),
     el("div", { className: "control" }, [paramLabel("Fortsetzen", "test-continue"), testContinue.wrap]),
     el("details", { className: "subpanel", open: "" }, [
@@ -975,7 +1071,8 @@ export async function mount(root, pageMode = "trial") {
     algorithmChecks.appendChild(el("label", { className: "radio" }, [box, label]));
   }
   trialPanel.append(
-    heading("Auswertung", algorithmMode.wrap),
+    heading("Evaluation", el("span", { className: "place-chips" }, [taskCluster, taskOutlier])),
+    algorithmMode.wrap,
     algorithmChecks,
     trialControls.n_repeats,
     trialControls.score_offset,
@@ -985,7 +1082,7 @@ export async function mount(root, pageMode = "trial") {
     repeatParamWrap,
     repeatHint,
     el("details", { className: "subpanel" }, [
-      el("summary", { text: "Mehr" }),
+      el("summary", { text: "More" }),
       trialControls.seed,
       trialControls.window,
       el("div", { className: "control" }, [paramLabel("reverse-warmup", "reverse-warmup"), warmup.wrap]),
@@ -1045,12 +1142,19 @@ export async function mount(root, pageMode = "trial") {
     if (!algorithmUiReady) return;
     const experiment = state.params.experiment === true;
     algorithmMode.wrap.hidden = experiment;
-    algorithmChecks.hidden = !experiment;
+    algorithmChecks.hidden = !experiment || state.params.task === "outlier";
     const active = new Set(selectedAlgorithms(state.params));
-    sdoPanel.hidden = !active.has("sdo");
-    streamPanel.hidden = !active.has("sdo");
-    outlierPanel.hidden = !active.has("sdo");
+    const stream = active.has("sdo") || active.has("sdostream");
+    sdoPanel.hidden = !stream;
+    streamPanel.hidden = !stream;
+    outlierPanel.hidden = !stream;
     clusterPanel.hidden = !active.has("sdo");
+    if (tsPanel) tsPanel.hidden = state.params.task === "outlier";
+    for (const token of ["ari", "nmi", "purity", "ts"]) {
+      metric.setOptionDisabled(token, state.params.task === "outlier");
+      if (valMetric) valMetric.setOptionDisabled(token, state.params.task === "outlier");
+    }
+    if (algorithmMode) algorithmMode.wrap.hidden = experiment || state.params.task === "outlier";
     dbPanel.hidden = !active.has("dbstream");
     denPanel.hidden = !active.has("denstream");
     cluPanel.hidden = !active.has("clustream");
@@ -1068,6 +1172,15 @@ export async function mount(root, pageMode = "trial") {
       box.checked = (state.params.algorithms || ["sdo"]).includes(token);
     }
     algorithmMode.value = state.params.algorithm || "sdo";
+    algorithmMode.setOptionDisabled("sdostream", state.params.task !== "outlier");
+    for (const label of algorithmMode.wrap.querySelectorAll("label")) {
+      const input = label.querySelector("input");
+      if (input?.value === "sdostream") label.hidden = state.params.task !== "outlier";
+    }
+    for (const label of algorithmChecks.querySelectorAll("label")) {
+      const input = label.querySelector("input");
+      if (input) label.hidden = input.value === "sdostream" ? state.params.task !== "outlier" : false;
+    }
   }
   algorithmUiReady = true;
   syncAlgorithms();
@@ -1172,7 +1285,7 @@ export async function mount(root, pageMode = "trial") {
     streamSub.hidden = chunkWrap.hidden;
     absBlock.hidden = !(score === "absolute" || score === "both");
     relBlock.hidden = !relative;
-    relSummary.textContent = score === "absolute" && labels ? "Relativ (Label-Outliers)" : "Relativ";
+    relSummary.textContent = score === "absolute" && labels ? "Relative (label outliers)" : "Relative";
     fitWrap.hidden = score === "absolute";
   }
 
@@ -1273,7 +1386,7 @@ export async function mount(root, pageMode = "trial") {
     }
     placeEvalRows(experiment);
     syncAlgorithms();
-    if (experiment && !prevExperiment) {
+    if (experiment && !prevExperiment && state.params.task !== "outlier") {
       state.params.metric = "ts";
       ensureComputeTs(true);
       if (!String(state.params.test_score_offset || "").trim()) {
@@ -1350,7 +1463,7 @@ export async function mount(root, pageMode = "trial") {
   }
 
   const preview = el("pre", { className: "terminal" });
-  root.appendChild(el("div", { className: "panel" }, [el("h3", { text: "Kommando" }), preview]));
+  root.appendChild(el("div", { className: "panel" }, [el("h3", { text: "Command" }), preview]));
   const logDock = mountLogDock(root);
 
   function updateSearchCount() {
@@ -1373,8 +1486,8 @@ export async function mount(root, pageMode = "trial") {
     searchCount.hidden = !searching;
     searchCount.textContent = searching
       ? nSearch === 1
-        ? "Suche über 1 Parameter"
-        : `Suche über ${nSearch} Parameter`
+        ? "Search over 1 parameter"
+        : `Search over ${nSearch} parameters`
       : "";
   }
 
@@ -1456,12 +1569,12 @@ export async function mount(root, pageMode = "trial") {
   async function submitScenario() {
     const targets = [...state.selected];
     if (targets.length === 0) {
-      logDock.setStatus("Mindestens einen Datensatz wählen.", "warn");
+      logDock.setStatus("Select at least one dataset.", "warn");
       return;
     }
     const name = scenarioName.value.trim();
     if (!/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(name)) {
-      logDock.setStatus("Szenario-Name fehlt oder enthält unerlaubte Zeichen.", "warn");
+      logDock.setStatus("Scenario name is missing or has invalid characters.", "warn");
       return;
     }
     if (!(await confirmSeeds())) return;
@@ -1476,7 +1589,7 @@ export async function mount(root, pageMode = "trial") {
       Math.max(1, targets.length);
     if (jobs > 256) {
       state.statusHold = true;
-      logDock.setStatus(`Shard-Produkt ist ${jobs}; GitHub erlaubt höchstens 256 Jobs.`, "warn");
+      logDock.setStatus(`Shard product is ${jobs}; GitHub allows at most 256 jobs.`, "warn");
       await showJobLimit({
         jobs,
         trials: shards.trial_shards,
@@ -1590,7 +1703,7 @@ export async function mount(root, pageMode = "trial") {
     state.statusHold = true;
     logDock.setStatus(
       missing.length
-        ? `Entwurf ${doc.name} geladen. Unbekannte Datensätze: ${missing.join(", ")}.`
+        ? `Loaded draft ${doc.name}. Unknown datasets: ${missing.join(", ")}.`
         : `Entwurf ${doc.name} geladen.`,
       missing.length ? "warn" : "info"
     );
@@ -1602,7 +1715,7 @@ export async function mount(root, pageMode = "trial") {
     const body = await res.json();
     if (body.branch) gitBranch = body.branch;
     const current = scenarioPick.value;
-    scenarioPick.replaceChildren(el("option", { value: "", text: "Entwurf laden" }));
+    scenarioPick.replaceChildren(el("option", { value: "", text: "Load draft" }));
     for (const name of body.scenarios || []) {
       scenarioPick.appendChild(el("option", { value: name, text: name }));
     }
@@ -1614,12 +1727,12 @@ export async function mount(root, pageMode = "trial") {
     const doc = await res.json().catch(() => ({}));
     if (!res.ok) {
       state.statusHold = true;
-      logDock.setStatus(doc.error || `Entwurf fehlt (HTTP ${res.status}).`, "warn");
+      logDock.setStatus(doc.error || `Draft missing (HTTP ${res.status}).`, "warn");
       return;
     }
     if (!doc.form || typeof doc.form.params !== "object" || doc.form.params == null) {
       state.statusHold = true;
-      logDock.setStatus(`Entwurf ${name} hat keinen Formularstand und lässt sich nicht laden.`, "warn");
+      logDock.setStatus(`Draft ${name} has no form state and cannot be loaded.`, "warn");
       return;
     }
     const page = doc.form.page;
@@ -1637,7 +1750,7 @@ export async function mount(root, pageMode = "trial") {
     updateSearchCount();
     const targets = selectedTargets();
     if (targets.length === 0) {
-      preview.textContent = "Keine Datensätze gewählt.";
+      preview.textContent = "No datasets selected.";
       return;
     }
     const cmds = commandsFor(targets, state.params, catalog.data_dir);
@@ -1708,6 +1821,11 @@ export async function mount(root, pageMode = "trial") {
     fitWeight.value = next.weight_labels_by_fit ? "on" : "off";
     if (!ALGORITHMS.some(([token]) => token === next.algorithm)) next.algorithm = "sdo";
     if (!Array.isArray(next.algorithms) || !next.algorithms.length) next.algorithms = ["sdo"];
+    if (next.task === "outlier" && ["ari", "nmi", "purity", "ts"].includes(next.metric)) {
+      next.metric = "outlier-roc-auc";
+      metric.value = next.metric;
+      valMetric.value = next.metric;
+    }
     syncSearch();
     syncAlgorithms();
     syncTsPanel();
@@ -1746,7 +1864,7 @@ export async function mount(root, pageMode = "trial") {
     const scatter = state.params.search === "off" && !state.params.no_viz;
     repeatHint.hidden = !scatter;
     repeatHint.textContent = scatter
-      ? "Zusätzlich ein Visualisierungslauf mit zufälligem Seed."
+      ? "Also a visualization run with a random seed."
       : "";
   }
 
@@ -1814,18 +1932,18 @@ export async function mount(root, pageMode = "trial") {
     const body = await res.json();
     setBusy(body.running);
     if (!body.running && !body.commands.length) {
-      if (!state.statusHold) logDock.setStatus("Kein Lauf aktiv.", "info");
+      if (!state.statusHold) logDock.setStatus("No run active.", "info");
     } else if (body.running) {
       state.statusHold = false;
-      logDock.setStatus(`Läuft: Ziel ${body.target_index + 1} von ${body.n_targets}.`, "info");
+      logDock.setStatus(`Running: target ${body.target_index + 1} of ${body.n_targets}.`, "info");
     } else if (body.stopped) {
       state.statusHold = false;
-      logDock.setStatus("Lauf abgebrochen.", "warn");
+      logDock.setStatus("Run cancelled.", "warn");
     } else if (body.exit_code === 0) {
       state.statusHold = false;
-      logDock.setStatus("Lauf fertig (Exit 0). Siehe Berichte.", "info");
+      logDock.setStatus("Run finished (exit 0). See Reports.", "info");
     } else {
-      logDock.setStatus(`Lauf beendet (Exit ${body.exit_code}).`, "warn");
+      logDock.setStatus(`Run ended (exit ${body.exit_code}).`, "warn");
     }
     logDock.noteRunning(body.running);
     logDock.setLog(body.log || "");
@@ -1842,7 +1960,7 @@ export async function mount(root, pageMode = "trial") {
     const name = scenarioName.value.trim();
     if (!/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(name)) {
       state.statusHold = true;
-      logDock.setStatus("Szenario-Name fehlt oder enthält unerlaubte Zeichen.", "warn");
+      logDock.setStatus("Scenario name is missing or has invalid characters.", "warn");
       return;
     }
     await showGithubCommands(scenarioCli(name));
@@ -1853,7 +1971,7 @@ export async function mount(root, pageMode = "trial") {
     loadScenario(name)
       .catch((err) => {
         state.statusHold = true;
-        logDock.setStatus(err instanceof Error ? err.message : "Entwurf laden fehlgeschlagen.", "warn");
+        logDock.setStatus(err instanceof Error ? err.message : "Failed to load draft.", "warn");
       })
       .finally(() => {
         scenarioPick.value = "";
@@ -1871,7 +1989,7 @@ export async function mount(root, pageMode = "trial") {
     const targets = [...state.selected];
     if (targets.length === 0) {
       state.statusHold = true;
-      logDock.setStatus("Mindestens einen Datensatz wählen.", "warn");
+      logDock.setStatus("Select at least one dataset.", "warn");
       return;
     }
     if (state.params.search === "off") {
@@ -1901,7 +2019,7 @@ export async function mount(root, pageMode = "trial") {
         const reports = (await reportsRes.json()).reports || [];
         const byId = new Map(reports.map((report) => [report.id, report]));
         const searching = payload.search !== "off" && !payload.experiment;
-        // Einzellläufe landen unter trials/trial-eN — kein Eval-Slot-Dialog.
+        // Single runs land under trials/trial-eN — no eval-slot dialog.
         if (searching) {
           const algo = payload.algorithm || "sdo";
           const occupied = targets.some((id) => {
@@ -1912,7 +2030,7 @@ export async function mount(root, pageMode = "trial") {
             return report.search_occupied;
           });
           if (occupied) {
-            const action = await askSlotAction("die Suche");
+            const action = await askSlotAction("the search");
             if (!action) return;
             if (action === "archive") payload.archive = true;
             else payload.overwrite = true;
@@ -1962,6 +2080,14 @@ export async function mount(root, pageMode = "trial") {
     applyStored(store.form);
     restoring = false;
     scatterTouched = true;
+    const cell = store.pages?.[pageMode]?.[store.ui.place === "github" ? "github" : "local"];
+    if (cell) {
+      scenarioName.value = cell.scenario || "";
+      for (const item of shardInputs) {
+        if (cell.shards?.[item.key] != null) item.input.value = String(cell.shards[item.key]);
+      }
+    }
+    paintTask();
   } else if (!pendingHere) {
     syncSearch();
     refreshPreview();
@@ -2097,7 +2223,7 @@ function heading(title, choice) {
 }
 
 function seedField(input, onRoll) {
-  const btn = el("button", { type: "button", className: "dice", title: "Zufälligen Seed", text: "⚄" });
+  const btn = el("button", { type: "button", className: "dice", title: "Random seed", text: "⚄" });
   btn.addEventListener("click", () => {
     input.value = drawSeed();
     input.dispatchEvent(new Event("input", { bubbles: true }));
@@ -2164,7 +2290,7 @@ const BOOL_KEYS = [
 ];
 
 async function loadFormStore() {
-  const empty = { form: null, selected: [], datasets: {}, ui: {} };
+  const empty = { form: null, selected: [], datasets: {}, ui: {}, pages: {} };
   try {
     const res = await fetch("/api/form");
     if (res.ok) {
@@ -2174,7 +2300,8 @@ async function loadFormStore() {
         parsed.form ||
         parsed.selected.length ||
         Object.keys(parsed.datasets).length ||
-        Object.keys(parsed.ui).length
+        Object.keys(parsed.ui).length ||
+        Object.keys(parsed.pages || {}).length
       ) {
         return parsed;
       }
@@ -2207,14 +2334,36 @@ function readLegacyBrowserStore() {
   }
 }
 
+function parsePageCell(raw) {
+  if (!raw || typeof raw !== "object") return null;
+  const params = sanitizeParams(raw.params);
+  if (!params) return null;
+  const shards = {};
+  if (raw.shards && typeof raw.shards === "object") {
+    for (const key of ["file", "trial", "repeat", "arm", "experiment"]) {
+      if (raw.shards[key] != null) shards[key] = String(raw.shards[key]);
+    }
+  }
+  return {
+    params,
+    selected: Array.isArray(raw.selected) ? raw.selected.filter((id) => typeof id === "string") : [],
+    scenario: typeof raw.scenario === "string" ? raw.scenario : "",
+    shards,
+    tasks: {
+      cluster: sanitizeParams(raw.tasks?.cluster),
+      outlier: sanitizeParams(raw.tasks?.outlier),
+    },
+  };
+}
+
 function parseFormStore(raw) {
-  if (!raw || typeof raw !== "object") return { form: null, selected: [], datasets: {}, ui: {} };
+  if (!raw || typeof raw !== "object") return { form: null, selected: [], datasets: {}, ui: {}, pages: {} };
   const datasets = {};
   if (raw.datasets && typeof raw.datasets === "object") {
     for (const [id, slots] of Object.entries(raw.datasets)) {
       if (!slots || typeof slots !== "object") continue;
       datasets[id] = {};
-      for (const slot of ["run", "search"]) {
+      for (const slot of ["run", "search", "experiment"]) {
         const cleaned = sanitizeParams(slots[slot]);
         if (cleaned) datasets[id][slot] = cleaned;
       }
@@ -2225,12 +2374,34 @@ function parseFormStore(raw) {
     const report = raw.ui.results_report.trim();
     if (report && !report.split("/").includes("..")) ui.results_report = report;
   }
-  return {
-    form: sanitizeParams(raw.form),
-    selected: Array.isArray(raw.selected) ? raw.selected.filter((id) => typeof id === "string") : [],
-    datasets,
-    ui,
-  };
+  const form = sanitizeParams(raw.form);
+  const selected = Array.isArray(raw.selected) ? raw.selected.filter((id) => typeof id === "string") : [];
+  const pages = {};
+  if (raw.pages && typeof raw.pages === "object") {
+    for (const page of ["trial", "random", "optimizer", "experiment"]) {
+      const bucket = raw.pages[page];
+      if (!bucket || typeof bucket !== "object") continue;
+      const local = parsePageCell(bucket.local);
+      const github = parsePageCell(bucket.github);
+      if (!local && !github) continue;
+      pages[page] = { place: bucket.place === "github" ? "github" : "local" };
+      if (local) pages[page].local = local;
+      if (github) pages[page].github = github;
+    }
+  } else if (form) {
+    const page = form.experiment
+      ? "experiment"
+      : form.search === "random"
+        ? "random"
+        : form.search === "tpe" || form.search === "de"
+          ? "optimizer"
+          : "trial";
+    pages[page] = {
+      place: "local",
+      local: { params: form, selected, scenario: "", shards: {}, tasks: { cluster: null, outlier: null } },
+    };
+  }
+  return { form, selected, datasets, ui, pages };
 }
 
 function sanitizeParams(raw) {
@@ -2294,6 +2465,7 @@ function sanitizeParams(raw) {
   ) {
     base.metric = raw.metric;
   }
+  if (raw.task === "outlier" || raw.task === "cluster") base.task = raw.task;
   if (ALGORITHMS.some(([token]) => token === raw.algorithm)) base.algorithm = raw.algorithm;
   if (Array.isArray(raw.algorithms)) {
     const picked = raw.algorithms.filter((token) => ALGORITHMS.some(([value]) => value === token));

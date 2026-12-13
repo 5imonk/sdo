@@ -1,0 +1,53 @@
+import { el } from "./charts.js";
+
+export const EVAL_MODES = [
+  ["trial", "Trial"],
+  ["random", "Analysis"],
+  ["optimizer", "Search"],
+  ["experiment", "Experiment"],
+];
+
+export const REPORT_MODES = [
+  ["results", "Runs"],
+  ["experiments", "Experiments"],
+  ["searchspace", "Search space"],
+];
+
+export const VIZ_MODES = [["viz", "Observer"]];
+
+export const SETTINGS_MODES = [["settings", "Paths"]];
+
+const SECTION = {
+  trial: "trial",
+  run: "trial",
+  "": "trial",
+  random: "trial",
+  optimizer: "trial",
+  experiment: "trial",
+  results: "results",
+  experiments: "results",
+  searchspace: "results",
+  viz: "viz",
+  settings: "settings",
+};
+
+export function sectionHash(hash) {
+  return SECTION[hash] || "trial";
+}
+
+export function viewTitle(title, modes, active) {
+  const chips = modes.map(([hash, label]) => {
+    const btn = el("button", { type: "button", className: "chip place-chip", text: label });
+    btn.classList.toggle("on", hash === active);
+    btn.addEventListener("click", () => {
+      const current = (location.hash || "#trial").replace(/^#/, "");
+      if (current === hash) return;
+      location.hash = `#${hash}`;
+    });
+    return btn;
+  });
+  return el("div", { className: "title-row" }, [
+    el("h2", { text: title }),
+    el("span", { className: "place-chips" }, chips),
+  ]);
+}

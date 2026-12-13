@@ -4,10 +4,10 @@ let dock = null;
 
 export function mountLogDock(parent) {
   if (dock) dock.remove();
-  const status = el("div", { className: "log-status", text: "Kein Lauf aktiv." });
+  const status = el("div", { className: "log-status", text: "No run active." });
   const protocol = el("pre", { className: "terminal", text: "" });
   const details = el("details", { className: "log-details" }, [
-    el("summary", { text: "Protokoll" }),
+    el("summary", { text: "Log" }),
     protocol,
   ]);
   dock = el("section", { className: "panel log-dock" }, [status, details]);

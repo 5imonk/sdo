@@ -1,4 +1,5 @@
 import { barChart, boxChart, destroyChart, el } from "../charts.js";
+import { REPORT_MODES, viewTitle } from "../modes.js";
 import { CLUSTREAM_FIELDS, DBSTREAM_FIELDS, DENSTREAM_FIELDS, paramLine } from "../params.js";
 import { classifyReport, reportFilterBar } from "../report-path.js";
 import { rememberViz } from "./viz.js";
@@ -68,8 +69,10 @@ export async function mount(root) {
 
   root.appendChild(
     el("div", { className: "view-header" }, [
-      el("h2", { text: "Läufe" }),
-      el("div", { className: "meta", text: "Volläufe unter trials/; Suche unter search.csv" }),
+      el("div", { className: "title-stack" }, [
+        viewTitle("Reports", REPORT_MODES, "results"),
+        el("div", { className: "meta", text: "Full runs under trials/; search under search.csv" }),
+      ]),
     ])
   );
 
@@ -82,13 +85,13 @@ export async function mount(root) {
     root.appendChild(
       el("div", {
         className: "msg warn",
-        text: "Keine Berichte unter out/. Zuerst einen Lauf starten.",
+        text: "No reports under out/. Start a run first.",
       })
     );
     return;
   }
 
-  const picker = reportFilterBar(el, reports, { reportLabel: "Bericht" });
+  const picker = reportFilterBar(el, reports, { reportLabel: "Report" });
   const select = picker.reportSelect;
   const fileNote = el("div", { className: "file-note" });
   const disposeRow = searchIcons(() => select.value, () => reports);
@@ -119,7 +122,7 @@ export async function mount(root) {
   }
   const laufStats = el("div", { className: "group-stats" });
   for (const [key, label] of [
-    ["elapsed", "Zeit"],
+    ["elapsed", "Time"],
     ["trial", "Trial"],
   ]) {
     const value = el("div", { className: "value", text: "–" });
@@ -134,7 +137,7 @@ export async function mount(root) {
       ["ts", "TS"],
     ], 5),
     el("div", { className: "stat-group", style: "--share: 4" }, [
-      el("div", { className: "group-label", text: "Lauf" }),
+      el("div", { className: "group-label", text: "Run" }),
       el("div", { className: "lauf-body" }, [laufStats, linkHost]),
     ]),
     statGroup("Outlier", [
@@ -147,9 +150,9 @@ export async function mount(root) {
   const canvas = el("canvas");
   const outlierCanvas = el("canvas");
   const activeTitle = el("h3", { text: "Cluster" });
-  const activeBarBtn = el("button", { type: "button", className: "chart-toggle", text: "Balken" });
+  const activeBarBtn = el("button", { type: "button", className: "chart-toggle", text: "Bars" });
   const activeBoxBtn = el("button", { type: "button", className: "chart-toggle", text: "Boxplot" });
-  const outlierBarBtn = el("button", { type: "button", className: "chart-toggle", text: "Balken" });
+  const outlierBarBtn = el("button", { type: "button", className: "chart-toggle", text: "Bars" });
   const outlierBoxBtn = el("button", { type: "button", className: "chart-toggle", text: "Boxplot" });
   const chartRow = el("div", { className: "chart-row" }, [
     el("div", { className: "chart-wrap cluster" }, [
@@ -173,7 +176,7 @@ export async function mount(root) {
   root.appendChild(einzelHost);
 
   const searchCanvas = el("canvas");
-  const searchBarBtn = el("button", { type: "button", className: "chart-toggle", text: "Balken" });
+  const searchBarBtn = el("button", { type: "button", className: "chart-toggle", text: "Bars" });
   const searchBoxBtn = el("button", { type: "button", className: "chart-toggle", text: "Boxplot" });
   const searchMetricBtns = METRICS.map(([key, label]) => {
     const btn = el("button", { type: "button", className: "chart-toggle", text: label });
@@ -181,7 +184,7 @@ export async function mount(root) {
     return btn;
   });
   let searchFile = "";
-  const searchTitle = el("h3", { text: "Suche" });
+  const searchTitle = el("h3", { text: "Search" });
   const searchWrap = el("div", { className: "chart-wrap" }, [
     el("div", { className: "chart-head" }, [
       searchTitle,
@@ -196,16 +199,16 @@ export async function mount(root) {
   const searchTable = el("div", { className: "table-wrap" });
   root.appendChild(searchTable);
   const appendCount = el("input", { type: "text", value: "200" });
-  const appendBtn = el("button", { type: "button", text: "Trials anhängen" });
+  const appendBtn = el("button", { type: "button", text: "Append trials" });
   const appendWrap = el("div", { className: "controls" }, [
-    el("div", { className: "control" }, [el("label", { text: "weitere Trials" }), appendCount]),
+    el("div", { className: "control" }, [el("label", { text: "More trials" }), appendCount]),
     appendBtn,
   ]);
   appendWrap.hidden = true;
   root.appendChild(appendWrap);
 
-  root.appendChild(el("h3", { text: "Kommando" }));
-  const preview = el("pre", { className: "terminal", text: "Noch kein Lauf aus dieser Ansicht." });
+  root.appendChild(el("h3", { text: "Command" }));
+  const preview = el("pre", { className: "terminal", text: "No run from this view yet." });
   root.appendChild(preview);
   logDock = mountLogDock(root);
 
@@ -261,7 +264,7 @@ export async function mount(root) {
     if (!searchPlot) return;
     const view = searchSlice(searchPlot, searchMetrics);
     const limited = searchMetrics.length > 1 && searchPlot.labels.length > 40;
-    searchTitle.textContent = limited ? "Suche — 40 beste" : "Suche";
+    searchTitle.textContent = limited ? "Search — best 40" : "Search";
     const ctx = searchCanvas.getContext("2d");
     if (searchView === "box") {
       searchChart = boxChart(ctx, { labels: view.labels, datasets: view.boxes, yTitle: "Score" });
@@ -336,7 +339,7 @@ export async function mount(root) {
       searchWrap.hidden = true;
       searchTable.hidden = true;
       appendWrap.hidden = true;
-      preview.textContent = "Kein Bericht für diese Filter.";
+      preview.textContent = "No report for these filters.";
       return;
     }
     indexTrials(report);
@@ -431,9 +434,9 @@ export async function mount(root) {
       if (files.length > 1) {
         if (!files.includes(searchFile)) searchFile = files[0];
         rows = rows.filter((row) => row.file === searchFile);
-        searchTitle.textContent = `Suche · ${searchFile}`;
+        searchTitle.textContent = `Search · ${searchFile}`;
       } else {
-        searchTitle.textContent = "Suche";
+        searchTitle.textContent = "Search";
       }
       const labels = rows.map((row) => String(row.trial));
       const scoreOf = (row, medianKey, meanKey) => {
@@ -599,7 +602,7 @@ export async function mount(root) {
     const btn = el("button", {
       type: "button",
       className: `star-btn${active ? " active" : ""}`,
-      title: active ? "Aktiver Lauf" : "Als aktiven Lauf setzen",
+      title: active ? "Active run" : "Set as the active run",
     });
     btn.textContent = active ? "★" : "☆";
     if (report.archived) {
@@ -624,12 +627,12 @@ export async function mount(root) {
     const btn = el("button", {
       type: "button",
       className: "icon-btn danger-icon",
-      title: "Trial-Ordner löschen",
+      title: "Delete trial folder",
       text: "✕",
     });
     btn.addEventListener("click", async () => {
       if (vizBusy) return;
-      if (!window.confirm(`Trial ${row.trial} wirklich löschen?`)) return;
+      if (!window.confirm(`Delete trial ${row.trial}?`)) return;
       vizBusy = true;
       try {
         const resDel = await fetch("/api/trial/delete", {
@@ -639,12 +642,12 @@ export async function mount(root) {
         });
         const body = await resDel.json().catch(() => ({}));
         if (!resDel.ok) {
-          say(body.error || "Löschen fehlgeschlagen.", "warn");
+          say(body.error || "Delete failed.", "warn");
           return;
         }
         reports = await reloadReports(reports);
         fillReports(select.value);
-        await say(`Trial ${row.trial} gelöscht.`);
+        await say(`Deleted trial ${row.trial}.`);
         await show(select.value);
       } finally {
         vizBusy = false;
@@ -654,7 +657,7 @@ export async function mount(root) {
   }
 
   function runCell(report, row) {
-    if (report.archived) return el("span", { className: "missing", text: "Archiv" });
+    if (report.archived) return el("span", { className: "missing", text: "Archive" });
     const host = el("div", { className: "row-actions" });
     const viz = trialRecord(row.trial);
     const btn = el("button", {
@@ -758,7 +761,7 @@ export async function mount(root) {
       ["TS", "num", "ts"],
       ["ROC", "num", "roc"],
       ["AP", "num", "ap"],
-      ["Zeit", "num", "elapsed"],
+      ["Time", "num", "elapsed"],
       ["Viz", "run", ""],
     ];
     for (const [label, cls, key] of cols) {
@@ -859,8 +862,8 @@ export async function mount(root) {
         }),
       ];
       if (rows.length > PAGE_SIZE) {
-        const prev = el("button", { type: "button", text: "zurück" });
-        const next = el("button", { type: "button", text: "weiter" });
+        const prev = el("button", { type: "button", text: "back" });
+        const next = el("button", { type: "button", text: "next" });
         prev.disabled = page === 0;
         next.disabled = page >= pages - 1;
         prev.addEventListener("click", () => {
@@ -983,7 +986,7 @@ export async function mount(root) {
       }
       reports = await reloadReports(reports);
         fillReports(select.value);
-      await say(`Trial ${row.trial} ist jetzt der aktive Lauf.`);
+      await say(`Trial ${row.trial} is now the active run.`);
       await show(select.value);
     } finally {
       vizBusy = false;
@@ -995,11 +998,11 @@ export async function mount(root) {
     const targetId = targetIdFor(report.id, targets);
     const target = targets.find((item) => item.id === targetId);
     if (!target) {
-      say("Kein Datensatz zu diesem Bericht.", "warn");
+      say("No dataset for this report.", "warn");
       return;
     }
     vizBusy = true;
-    say(`Trial ${row.trial} läuft …`);
+    say(`Trial ${row.trial} is running …`);
     try {
       reports = await reloadReports(reports);
         fillReports(select.value);
@@ -1034,7 +1037,7 @@ export async function mount(root) {
         fillReports(select.value);
       await say(
         activate
-          ? `Trial ${row.trial} ist jetzt der aktive Lauf.`
+          ? `Trial ${row.trial} is now the active run.`
           : `Trial ${row.trial} ist visualisiert.`
       );
       if (!activate) {
@@ -1057,7 +1060,7 @@ export async function mount(root) {
     if (!report || vizBusy) return;
     const extra = Number(appendCount.value.trim());
     if (!Number.isInteger(extra) || extra < 1) {
-      say("weitere Trials muss eine ganze Zahl ≥ 1 sein.", "warn");
+      say("More trials must be an integer ≥ 1.", "warn");
       return;
     }
     appendRandom(report, extra).catch((err) => say(String(err), "warn"));
@@ -1065,7 +1068,7 @@ export async function mount(root) {
 
   async function appendRandom(report, extra) {
     vizBusy = true;
-    say(`Hänge ${extra} Trials an ${report.id} …`);
+    say(`Appending ${extra} trials to ${report.id} …`);
     try {
       const resRun = await fetch("/api/search/append", {
         method: "POST",
@@ -1091,7 +1094,7 @@ export async function mount(root) {
       }
       reports = await reloadReports(reports);
         fillReports(select.value);
-      await say(`${extra} Trials angehängt.`);
+      await say(`Appended ${extra} trials.`);
       await show(select.value);
     } finally {
       vizBusy = false;
@@ -1129,17 +1132,17 @@ export async function mount(root) {
 
 function fillReportLinks(host, note, report, fileCount) {
   const links = [
-    fileLink(report.index, "index.html", "kein index.html"),
-    fileLink(report.search_html, "search.html", "kein search.html"),
+    fileLink(report.index, "index.html", "no index.html"),
+    fileLink(report.search_html, "search.html", "no search.html"),
   ];
   const scatters = report.scatters || [];
-  if (!scatters.length) links.push(el("span", { className: "missing", text: "kein scatter.html" }));
+  if (!scatters.length) links.push(el("span", { className: "missing", text: "no scatter.html" }));
   for (const path of scatters) {
     links.push(el("a", { href: `/${path}`, text: "scatter.html", target: "_blank" }));
   }
   host.replaceChildren(...links);
   const n = Number(fileCount);
-  note.textContent = Number.isFinite(n) ? (n === 1 ? "1 Datei" : `${n} Dateien`) : "";
+  note.textContent = Number.isFinite(n) ? (n === 1 ? "1 file" : `${n} files`) : "";
 }
 
 function fileLink(path, ready, missing) {
@@ -1239,9 +1242,9 @@ async function waitForRun(runSeq) {
     if (runSeq != null && body.run_seq != null && Number(body.run_seq) < Number(runSeq)) {
       continue;
     }
-    if (body.stopped) return { ok: false, message: "Lauf abgebrochen." };
+    if (body.stopped) return { ok: false, message: "Run cancelled." };
     if (body.exit_code === 0) return { ok: true };
-    return { ok: false, message: `Lauf beendet (Exit ${body.exit_code}).` };
+    return { ok: false, message: `Run ended (exit ${body.exit_code}).` };
   }
 }
 
@@ -1312,9 +1315,9 @@ function liveSearchId(archivedId) {
 }
 
 function searchIcons(currentId, reportList) {
-  const archive = iconButton("archive", { title: "Archivieren" });
-  const restore = iconButton("restore", { title: "Wiederherstellen" });
-  const remove = iconButton("trash", { title: "Löschen", danger: true, gap: true });
+  const archive = iconButton("archive", { title: "Archive" });
+  const restore = iconButton("restore", { title: "Restore" });
+  const remove = iconButton("trash", { title: "Delete", danger: true, gap: true });
   const row = el("span", { className: "icon-quiet-row" }, [archive, restore, remove]);
 
   function current() {
@@ -1339,7 +1342,7 @@ function searchIcons(currentId, reportList) {
     });
     const body = await res.json().catch(() => ({}));
     if (!res.ok) {
-      window.alert(body.error || "Archivieren fehlgeschlagen.");
+      window.alert(body.error || "Archive failed.");
       return;
     }
     location.reload();
@@ -1361,7 +1364,7 @@ function searchIcons(currentId, reportList) {
     });
     const body = await res.json().catch(() => ({}));
     if (!res.ok) {
-      window.alert(body.error || "Wiederherstellen fehlgeschlagen.");
+      window.alert(body.error || "Restore failed.");
       return;
     }
     location.reload();
@@ -1377,7 +1380,7 @@ function searchIcons(currentId, reportList) {
     });
     const body = await res.json().catch(() => ({}));
     if (!res.ok) {
-      window.alert(body.error || "Löschen fehlgeschlagen.");
+      window.alert(body.error || "Delete failed.");
       return;
     }
     location.reload();

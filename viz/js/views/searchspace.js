@@ -10,6 +10,7 @@ import {
   scatterChart,
   spanWantsLog,
 } from "../charts.js";
+import { REPORT_MODES, viewTitle } from "../modes.js";
 import { loadCsv } from "../csv.js";
 import {
   BASELINE_FIELDS,
@@ -57,16 +58,16 @@ const HP_LABEL = {
   observe_neutral_ratio: "neutral_o",
   observe_max_weight: "max_w_o",
   outlier_ref_ratio: "ref_r",
-  chi_buffer: "buffer",
+  chi_buffer: "chi-buffer",
   e: "e",
   ...Object.fromEntries(BASELINE_FIELDS.map((field) => [field.key, field.label])),
 };
 
 const LOG_HINT = new Set(["t", "chi", "zeta", "rho", "target_sampling_rate", "chi_buffer"]);
 const MAX_RATE_HELP =
-  "Trials mit target_sampling_rate über diesem Wert fallen weg. Leer lässt den Filter aus.";
+  "Trials with target_sampling_rate above this value are dropped. Empty turns the filter off.";
 const TOP_FRAC_HELP =
-  "Behält Trials, deren Score mindestens diesen Anteil des besten Scores erreicht.";
+  "Keeps trials whose score is at least this fraction of the best score.";
 
 let charts = [];
 let resizeObserver = null;
@@ -116,11 +117,13 @@ export async function mount(root) {
   root.classList.add("searchspace-page");
   root.appendChild(
     el("div", { className: "view-header" }, [
-      el("h2", { text: "Suchraum" }),
-      el("div", {
-        className: "meta",
-        text: "Parameteranalyse aus Suchläufen (search.csv / search_detail.csv)",
-      }),
+      el("div", { className: "title-stack" }, [
+        viewTitle("Reports", REPORT_MODES, "searchspace"),
+        el("div", {
+          className: "meta",
+          text: "Parameter analysis from search runs (search.csv / search_detail.csv)",
+        }),
+      ]),
     ])
   );
 
@@ -131,7 +134,7 @@ export async function mount(root) {
     root.appendChild(
       el("div", {
         className: "msg warn",
-        text: "Kein Suchlauf unter out/. Unter Auswertung eine Suche starten.",
+        text: "No search run under out/. Start a search under Evaluation.",
       })
     );
     return;
@@ -164,7 +167,7 @@ export async function mount(root) {
   if (ui.compare === ui.primary || !reports.some((r) => r.id === ui.compare)) ui.compare = "";
 
   const picker = reportFilterBar(el, reports, {
-    reportLabel: "Suche",
+    reportLabel: "Search",
     stored: ui,
   });
   const reportSelect = picker.reportSelect;
@@ -313,7 +316,7 @@ export async function mount(root) {
       scoreByTrial = scoresFromDetail(data.detailRows, spec.metric, spec.agg, spec.aggParamValue);
     } else {
       scoreByTrial = scoresFromSearch(data.searchRows, spec.metric);
-      notes.push(`${data.report.id}: kein search_detail → Fallback auf search.csv`);
+      notes.push(`${data.report.id}: no search_detail, falling back to search.csv`);
     }
     const keys = hpColumns(data.headers);
     const rateLimit = showRate && Number.isFinite(spec.maxRate) ? spec.maxRate : Infinity;
@@ -382,7 +385,7 @@ export async function mount(root) {
 
     const primaryReport = reportById(reportSelect.value);
     if (!primaryReport) {
-      status.textContent = "Suche wählen.";
+      status.textContent = "Choose a search.";
       return;
     }
     const compareReport = ui.compare ? reportById(ui.compare) : null;
@@ -416,7 +419,7 @@ export async function mount(root) {
       body.appendChild(
         el("div", {
           className: "msg warn",
-          text: "Keine Hyperparameter in der Suche.",
+          text: "No hyperparameters in this search.",
         })
       );
       keepPlace();
@@ -532,7 +535,7 @@ export async function mount(root) {
     }
     return el("div", { className: "param-own" }, [
       box,
-      spreadButton("Parameter auf alle Grafiken setzen", () => broadcastList(listName, owner)),
+      spreadButton("Apply parameters to every chart", () => broadcastList(listName, owner)),
     ]);
   }
 
@@ -550,7 +553,7 @@ export async function mount(root) {
     });
     return el("span", { className: "param-own" }, [
       select,
-      spreadButton("Parameter auf alle Grafiken setzen", () => broadcastChoice(field, select.value)),
+      spreadButton("Apply parameters to every chart", () => broadcastChoice(field, select.value)),
     ]);
   }
 
@@ -631,7 +634,7 @@ export async function mount(root) {
       const icon = el("button", {
         type: "button",
         className: "eval-broadcast",
-        title: "Diesen Wert auf alle Abschnitte setzen",
+        title: "Apply this value to every section",
         text: "⇉",
       });
       icon.addEventListener("click", (ev) => {
@@ -660,7 +663,7 @@ export async function mount(root) {
     }
 
     const details = el("details", { className: "eval-fold" }, [
-      el("summary", { text: "Auswertung" }),
+      el("summary", { text: "Evaluation" }),
       el("div", { className: "eval-fields" }, fields),
     ]);
     details.open = openEval.has(key);
@@ -715,7 +718,7 @@ export async function mount(root) {
       const allScores = filtered.flatMap((s) => s.trials.map((t) => t.score)).filter(Number.isFinite);
       const { centers, edges } = histogramBins(allScores, 20);
       if (!centers.length) {
-        wrap.replaceChildren(el("div", { className: "meta", text: "Keine Scores nach Filter." }));
+        wrap.replaceChildren(el("div", { className: "meta", text: "No scores after the filter." }));
         continue;
       }
       const labels = centers.map((c) => c.toFixed(2));
@@ -801,7 +804,7 @@ export async function mount(root) {
         )
       );
       if (!keys.length) {
-        wrap.replaceChildren(el("div", { className: "meta", text: "Mindestens einen Parameter wählen." }));
+        wrap.replaceChildren(el("div", { className: "meta", text: "Select at least one parameter." }));
         return;
       }
       const labels = keys.map((k) => HP_LABEL[k] || k);
@@ -871,7 +874,7 @@ export async function mount(root) {
       plot.appendChild(canvas);
       const tableWrap = el("div", { className: "table-wrap" });
       wrap.append(plot, tableWrap);
-      const title = "Laufzeit × Parameter (alle Trials)";
+      const title = "Runtime × parameter (all trials)";
       splitBox.add(
         section(
           own ? `${title} · ${group[0].label}` : title,
@@ -899,7 +902,7 @@ export async function mount(root) {
             color: s.color,
           })),
           xTitle: hpLabel,
-          yTitle: yLog ? "Laufzeit (log)" : "Laufzeit",
+          yTitle: yLog ? "Runtime (log)" : "Runtime",
           xLog: log,
           yLog,
           ySuggestedMax: null,
@@ -921,7 +924,7 @@ export async function mount(root) {
     ranges.sort((a, b) => a.lo - b.lo || a.hi - b.hi);
     const table = el("table", { className: "data runtime-table" });
     table.appendChild(
-      el("tr", {}, [el("th", { text: hpLabel }), el("th", { text: "Laufzeit" })])
+      el("tr", {}, [el("th", { text: hpLabel }), el("th", { text: "Runtime" })])
     );
     for (const range of ranges) {
       const time = el("td", { className: "num runtime-time" });
@@ -955,9 +958,9 @@ export async function mount(root) {
     const block = el("div", { className: "heatmap-block" });
     block.appendChild(el("h4", { text: `${series.label} · n=${top.length}` }));
     if (!keys.length) {
-      block.appendChild(el("div", { className: "meta", text: "Mindestens einen Parameter wählen." }));
+      block.appendChild(el("div", { className: "meta", text: "Select at least one parameter." }));
     } else if (top.length < 3) {
-      block.appendChild(el("div", { className: "meta", text: "Zu wenige Top-Trials." }));
+      block.appendChild(el("div", { className: "meta", text: "Too few top trials." }));
     } else {
       const { keys: used, matrix } = pearsonMatrix(top, keys);
       block.appendChild(heatmapTable({ keys: used, matrix, labels: HP_LABEL }));
@@ -997,7 +1000,7 @@ export async function mount(root) {
     const block = el("div", { className: "parcoords-block" });
     block.appendChild(el("h4", { text: series.label }));
     if (!axisKeys.length) {
-      block.appendChild(el("div", { className: "meta", text: "Mindestens einen Parameter wählen." }));
+      block.appendChild(el("div", { className: "meta", text: "Select at least one parameter." }));
       return block;
     }
     const canvas = el("canvas", { className: "parcoords-canvas" });
@@ -1036,7 +1039,7 @@ export async function mount(root) {
           sideBySide(blocks),
           el("div", { className: "section-tools" }, [
             el("div", { className: "section-tool" }, [
-              el("div", { className: "tool-label", text: "Achsen" }),
+              el("div", { className: "tool-label", text: "Axes" }),
               hpPicker("hpPar", group[0].id, own),
             ]),
             evalPanel(evalKeyFor("par", group[0].id, own)),
@@ -1058,7 +1061,7 @@ export async function mount(root) {
     const block = el("div", { className: "rate-table-block" });
     block.appendChild(el("h4", { text: series.label }));
     if (!ks.length) {
-      block.appendChild(el("div", { className: "meta", text: "Keine k/rate-Daten." }));
+      block.appendChild(el("div", { className: "meta", text: "No k/rate data." }));
       return block;
     }
     const table = el("table", { className: "rate-table" });

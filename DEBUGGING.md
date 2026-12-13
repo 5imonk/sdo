@@ -1,53 +1,53 @@
 # Debugging `sdostream-clust-eval`
 
-Breakpoints, Locals, Watch und Step Into/Over funktionieren in Cursor/VS Code mit **rust-analyzer** + **CodeLLDB**. Die Launch-Configs liegen unter [`.vscode/launch.json`](.vscode/launch.json).
+Breakpoints, locals, watch, and step into/over work in Cursor/VS Code with **rust-analyzer** + **CodeLLDB**. Launch configs live in [`.vscode/launch.json`](.vscode/launch.json).
 
-## Voraussetzungen
+## Requirements
 
-1. Extension **rust-analyzer** (Rust-Sprachanalyse)
-2. Extension **CodeLLDB** (`vadimcn.vscode-lldb`) — unter Linux/macOS der Debugger
-3. Datasets unter `../data` (wie in der [README](README.md)), sonst schlagen die Beispiel-Configs fehl
+1. Extension **rust-analyzer**
+2. Extension **CodeLLDB** (`vadimcn.vscode-lldb`) — the debugger on Linux/macOS
+3. Datasets under `../data` (as in the [README](README.md)), otherwise the example configs fail
 
-Optional: Setting **Debug: Allow Breakpoints Everywhere** aktivieren, falls Breakpoints in Dependencies nicht greifen.
+Optional: enable **Debug: Allow Breakpoints Everywhere** if breakpoints in dependencies do not bind.
 
-## Wichtig: Debug-Build, nicht `--release`
+## Important: a debug build, not `--release`
 
-Die Scripts (`scripts/run_*.sh`) und die README nutzen `cargo run --release` für Geschwindigkeit.  
-Für Debugging **ohne** `--release` bauen: sonst sind Viele Locals wegoptimiert und Breakpoints rutschen.
+The scripts (`scripts/run_*.sh`) and the README use `cargo run --release` for speed.
+For debugging, build **without** `--release`: otherwise many locals are optimized away and breakpoints slip.
 
-Debug-Läufe sind deutlich langsamer — für Breakpoints daher möglichst **eine Datei** oder einen **kleinen Grid** wählen (nicht die ganzen Synthetic-Familien).
-
----
-
-## Alternative A — Cursor/VS Code + Launch Config (empfohlen)
-
-1. Breakpoint in der Gutter setzen (z. B. in `src/main.rs`, `src/grid.rs`, …)
-2. **Run and Debug** öffnen (`Ctrl+Shift+D`)
-3. Eine der Configs wählen und starten (`F5`):
-
-| Config | Zweck |
-|--------|--------|
-| **Debug: default ARFF (smoke)** | Default-Datei `synthetic/sequential_clean/sequentialdata_clean_1.arff` |
-| **Debug: one file (concept_drift)** | Einzelne ARFF, schnell genug fürs Steppen |
-| **Debug: glob family (sequential_clean)** | Eine Familie — länger, gut für Batch-/Report-Pfade |
-| **Debug: small grid search (one file)** | Kleiner `--search grid` über `concept_drift` |
-| **Debug: small TPE search (one file)** | Kleiner `--search tpe` über `concept_drift` |
-
-Args in `.vscode/launch.json` anpassen (`--file`, `--k`, …). `cwd` ist der Repo-Root; `--data-dir ../data` und `--out-dir out` entsprechen dem üblichen Setup.
-
-**Step Into** in die Library: lokal eingebundenes `../sdo/crates/sdostream-clust` — Breakpoints dort sind möglich, solange der `path`-Dependency-Eintrag in `Cargo.toml` aktiv ist.
+Debug runs are much slower — for breakpoints pick **one file** or a **small grid** (not the whole synthetic families).
 
 ---
 
-## Alternative B — CodeLens / Command Palette (ohne Config-Auswahl)
+## Alternative A — Cursor/VS Code + launch config (recommended)
 
-1. Breakpoint setzen
-2. Über `fn main` den **Debug**-CodeLens klicken  
-   **oder** Command Palette → **Rust Analyzer: Debug**
+1. Set a breakpoint in the gutter (for example in `src/main.rs`, `src/grid.rs`, …)
+2. Open **Run and Debug** (`Ctrl+Shift+D`)
+3. Pick one of the configs and start (`F5`):
 
-Nachteil: CLI-Args sind dann oft leer bzw. Defaults — für dieses CLI meist unpraktisch. Besser Launch Config (A) oder Args in einer eigenen Config pflegen.
+| Config | Purpose |
+|--------|---------|
+| **Debug: default ARFF (smoke)** | Default file `synthetic/sequential_clean/sequentialdata_clean_1.arff` |
+| **Debug: one file (concept_drift)** | One ARFF, fast enough to step |
+| **Debug: glob family (sequential_clean)** | One family — longer, useful for batch and report paths |
+| **Debug: small grid search (one file)** | A small `--search grid` over `concept_drift` |
+| **Debug: small TPE search (one file)** | A small `--search tpe` over `concept_drift` |
 
-Neue Configs aus dem `Cargo.toml` erzeugen: Command Palette → **LLDB: Generate Launch Configurations from Cargo.toml**, gewünschte Abschnitte nach `.vscode/launch.json` kopieren und `args` ergänzen.
+Adjust args in `.vscode/launch.json` (`--file`, `--k`, …). `cwd` is the repo root; `--data-dir ../data` and `--out-dir out` match the usual setup.
+
+**Step Into** the library: the locally linked `../sdo/crates/sdostream-clust` — breakpoints there work as long as the `path` dependency in `Cargo.toml` is active.
+
+---
+
+## Alternative B — CodeLens / command palette (no config pick)
+
+1. Set a breakpoint
+2. Click the **Debug** CodeLens above `fn main`
+   **or** Command Palette → **Rust Analyzer: Debug**
+
+Downside: CLI args are then often empty or defaults — usually impractical for this CLI. Prefer launch config (A), or keep args in a config of your own.
+
+Generate new configs from `Cargo.toml`: Command Palette → **LLDB: Generate Launch Configurations from Cargo.toml**, copy the sections you want into `.vscode/launch.json`, and add `args`.
 
 ---
 
@@ -61,7 +61,7 @@ rust-lldb -- target/debug/sdostream-clust-eval \
   --file example/concept_drift.arff
 ```
 
-In der LLDB-Prompt z. B.:
+At the LLDB prompt, for example:
 
 ```text
 breakpoint set --file main.rs --line 120
@@ -70,21 +70,21 @@ frame variable
 continue
 ```
 
-Mit GDB analog: `rust-gdb -- …` (gleiche Binary/Args). Nützlich auf Remote-Maschinen oder wenn die IDE-Integration nervt.
+With GDB the same way: `rust-gdb -- …` (same binary and args). Useful on remote machines or when the IDE integration gets in the way.
 
 ---
 
-## Alternative D — An laufenden Prozess anhängen
+## Alternative D — Attach to a running process
 
-1. Im Terminal starten (ohne `--release`):
+1. Start in a terminal (without `--release`):
 
 ```bash
 cargo build --bin sdostream-clust-eval
 ./target/debug/sdostream-clust-eval --data-dir ../data --out-dir out --file example/concept_drift.arff
 ```
 
-2. PID merken (`ps`, Activity-Monitor, …)
-3. In `launch.json` eine Attach-Config ergänzen:
+2. Note the PID (`ps`, Activity Monitor, …)
+3. Add an attach config in `launch.json`:
 
 ```json
 {
@@ -96,34 +96,34 @@ cargo build --bin sdostream-clust-eval
 }
 ```
 
-Sinnvoll bei langen Läufen, wenn der Breakpoint erst spät greifen soll.
+Useful for long runs when the breakpoint should hit only late.
 
 ---
 
-## Alternative E — `println!` / `dbg!` (schnell, ohne Debugger)
+## Alternative E — `println!` / `dbg!` (fast, no debugger)
 
 ```rust
 dbg!(&args);
 eprintln!("trial={} metric={:?}", i, score);
 ```
 
-Kein Breakpoint-Setup, aber bei Streams/Grids oft schon genug. Ausgabe erscheint im Terminal (IDE-Debug-Console oder `cargo run`).
+No breakpoint setup, and often enough for streams and grids. Output appears in the terminal (IDE debug console or `cargo run`).
 
 ---
 
-## Tipps für dieses Repo
+## Tips for this repo
 
-- **Kleine Inputs:** `--file …` statt `--glob …` und statt `./scripts/run_synthetic.sh`
-- **Search debuggen:** kleine Listen (`--k 50,100`) oder wenige TPE-Trials (`--search tpe --n-trials 5`), nicht den großen Random-/TPE-Search
-- **TPE-Pfad:** Ask/Tell liegt in `src/tpe_search.rs`; Breakpoints dort + in `eval_trial_across_files` / `run_search`
-- **Library:** mit lokalem `path = "../sdo/crates/sdostream-clust"` in die Clustering-Logik steppen; bei Git-Dependency ggf. nur Source-Map / checkout lokal spiegeln
-- **Viz/Search:** `--no-viz` oder `--search` ändern, was geschrieben wird — Breakpoints in `report.rs` / `scatter.rs` nur treffen, wenn der Pfad auch ausgeführt wird
-- **Geschwindigkeit vs. Sichtbarkeit:** einmal mit Debug-Build steppen, danach wieder `--release` für volle Läufe
+- **Small inputs:** `--file …` instead of `--glob …` and instead of `./scripts/run_synthetic.sh`
+- **Debug a search:** small lists (`--k 50,100`) or few TPE trials (`--search tpe --n-trials 5`), not the large random or TPE search
+- **TPE path:** ask/tell lives in `src/tpe_search.rs`; breakpoints there and in `eval_trial_across_files` / `run_search`
+- **Library:** with a local `path = "../sdo/crates/sdostream-clust"` you can step into the clustering logic; a git dependency may need a local source map or checkout
+- **Viz/search:** `--no-viz` or `--search` changes what is written — breakpoints in `report.rs` / `scatter.rs` only hit when that path actually runs
+- **Speed vs visibility:** step once with a debug build, then use `--release` again for full runs
 
-## Kurz-Checkliste
+## Short checklist
 
-1. CodeLLDB installiert?
-2. Debug-Config in Run and Debug gewählt?
-3. Breakpoint rot (nicht grau)?
-4. Debug-Binary (`target/debug/…`), nicht `target/release/…`?
-5. `--data-dir` zeigt auf vorhandene ARFFs?
+1. CodeLLDB installed?
+2. Debug config selected in Run and Debug?
+3. Breakpoint red (not grey)?
+4. Debug binary (`target/debug/…`), not `target/release/…`?
+5. `--data-dir` points at existing ARFFs?

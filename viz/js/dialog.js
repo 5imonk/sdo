@@ -8,9 +8,9 @@ export function askSeedChoice() {
       backdrop.remove();
       resolve(value);
     };
-    const yesBtn = el("button", { type: "button", className: "primary", text: "Ja" });
-    const noBtn = el("button", { type: "button", text: "Nein" });
-    const cancelBtn = el("button", { type: "button", text: "Abbrechen" });
+    const yesBtn = el("button", { type: "button", className: "primary", text: "Yes" });
+    const noBtn = el("button", { type: "button", text: "No" });
+    const cancelBtn = el("button", { type: "button", text: "Cancel" });
     yesBtn.addEventListener("click", () => finish("yes"));
     noBtn.addEventListener("click", () => finish("no"));
     cancelBtn.addEventListener("click", () => finish(null));
@@ -19,9 +19,9 @@ export function askSeedChoice() {
     });
     backdrop.appendChild(
       el("div", { className: "modal" }, [
-        el("h3", { text: "Neue Zufalls-Seeds?" }),
+        el("h3", { text: "New random seeds?" }),
         el("p", {
-          text: "Ja würfelt den Auswertungs-Seed neu, und bei aktiver Suche auch den Search-Seed. Nein behält die eingetragenen Werte.",
+          text: "Yes rolls a new evaluation seed, and the search seed too when a search is active. No keeps the values already filled in.",
         }),
         el("div", { className: "row-actions" }, [yesBtn, noBtn, cancelBtn]),
       ])
@@ -39,9 +39,9 @@ export function askVizChoice() {
       backdrop.remove();
       resolve(value);
     };
-    const onBtn = el("button", { type: "button", className: "primary", text: "Mit Visualisierung" });
-    const offBtn = el("button", { type: "button", text: "Ohne Visualisierung" });
-    const cancelBtn = el("button", { type: "button", text: "Abbrechen" });
+    const onBtn = el("button", { type: "button", className: "primary", text: "With visualization" });
+    const offBtn = el("button", { type: "button", text: "Without visualization" });
+    const cancelBtn = el("button", { type: "button", text: "Cancel" });
     onBtn.addEventListener("click", () => finish("on"));
     offBtn.addEventListener("click", () => finish("off"));
     cancelBtn.addEventListener("click", () => finish(null));
@@ -50,9 +50,9 @@ export function askVizChoice() {
     });
     backdrop.appendChild(
       el("div", { className: "modal" }, [
-        el("h3", { text: "Visualisierung?" }),
+        el("h3", { text: "Visualization?" }),
         el("p", {
-          text: "Mit Visualisierung schreibt den Scatter, ohne lässt ihn weg. Eine Suche schreibt keinen Scatter.",
+          text: "With visualization writes the scatter; without leaves it out. A search never writes a scatter.",
         }),
         el("div", { className: "row-actions" }, [onBtn, offBtn, cancelBtn]),
       ])
@@ -62,7 +62,7 @@ export function askVizChoice() {
   });
 }
 
-/** Hinweis, der nur bestätigt wird. */
+/** A notice the user only confirms. */
 function showNotice(title, text) {
   return new Promise((resolve) => {
     const backdrop = el("div", { className: "modal-backdrop" });
@@ -87,17 +87,17 @@ function showNotice(title, text) {
   });
 }
 
-/** Shard-Produkt liegt über dem GitHub-Job-Limit. Die Datei wird nicht geschrieben. */
+/** The shard product is over the GitHub job limit. The file is not written. */
 export function showJobLimit({ jobs, trials, files, repeats, arms, experiments, datasets }) {
   const text =
-    `GitHub erlaubt höchstens 256 Jobs. Dieses Szenario hätte ${jobs}: ` +
+    `GitHub allows at most 256 jobs. This scenario would be ${jobs}: ` +
     `${trials} × ${files} × ${repeats} × ${arms} × ${experiments} × ${datasets} ` +
-    "(Trials × Dateien × Wiederholungen × Arme × Läufe × Datensätze). " +
-    "Die Shard-Zahlen in der Leiste senken, dann erneut starten.";
-  return showNotice("Zu viele Jobs", text);
+    "(trials × files × repeats × arms × runs × datasets). " +
+    "Lower the shard counts in the bar, then start again.";
+  return showNotice("Too many jobs", text);
 }
 
-/** Copybare git- und gh-Befehle für den manuellen Actions-Start. */
+/** Copyable git and gh commands for a manual Actions start. */
 export function showGithubCommands({ commands, command, name }) {
   return new Promise((resolve) => {
     const backdrop = el("div", { className: "modal-backdrop" });
@@ -107,31 +107,31 @@ export function showGithubCommands({ commands, command, name }) {
     };
     const text = String(commands || command || "").trim();
     const pre = el("pre", { className: "cli", text });
-    const copyBtn = el("button", { type: "button", className: "primary", text: "Kopieren" });
-    const closeBtn = el("button", { type: "button", text: "Schließen" });
+    const copyBtn = el("button", { type: "button", className: "primary", text: "Copy" });
+    const closeBtn = el("button", { type: "button", text: "Close" });
     copyBtn.addEventListener("click", async () => {
       try {
         await navigator.clipboard.writeText(text);
-        copyBtn.textContent = "Kopiert";
+        copyBtn.textContent = "Copied";
       } catch {
         const range = document.createRange();
         range.selectNodeContents(pre);
         const sel = window.getSelection();
         sel.removeAllRanges();
         sel.addRange(range);
-        copyBtn.textContent = "Markiert";
+        copyBtn.textContent = "Selected";
       }
     });
     closeBtn.addEventListener("click", finish);
     backdrop.addEventListener("click", (event) => {
       if (event.target === backdrop) finish();
     });
-    const title = name ? `Befehle für ${name}` : "GitHub Actions";
+    const title = name ? `Commands for ${name}` : "GitHub Actions";
     backdrop.appendChild(
       el("div", { className: "modal wide" }, [
         el("h3", { text: title }),
         el("p", {
-          text: "Commit und Push selbst ausführen. Liegt die Datei schon auf dem Remote, reicht die letzte Zeile.",
+          text: "Commit and push yourself. If the file is already on the remote, the last line is enough.",
         }),
         pre,
         el("div", { className: "row-actions" }, [copyBtn, closeBtn]),
@@ -143,8 +143,8 @@ export function showGithubCommands({ commands, command, name }) {
 }
 
 /**
- * Ziel ist belegt. Resolves to "archive", "delete", or null.
- * Archivieren behält den bisherigen Stand, Löschen entfernt ihn.
+ * The target is occupied. Resolves to "archive", "delete", or null.
+ * Archive keeps the current state; delete removes it.
  */
 export function askRestore(label) {
   return new Promise((resolve) => {
@@ -153,9 +153,9 @@ export function askRestore(label) {
       backdrop.remove();
       resolve(value);
     };
-    const archiveBtn = el("button", { type: "button", className: "primary", text: "Bisherigen archivieren" });
-    const deleteBtn = el("button", { type: "button", className: "danger", text: "Bisherigen löschen" });
-    const cancelBtn = el("button", { type: "button", text: "Abbrechen" });
+    const archiveBtn = el("button", { type: "button", className: "primary", text: "Archive current" });
+    const deleteBtn = el("button", { type: "button", className: "danger", text: "Delete current" });
+    const cancelBtn = el("button", { type: "button", text: "Cancel" });
     archiveBtn.addEventListener("click", () => finish("archive"));
     deleteBtn.addEventListener("click", () => finish("delete"));
     cancelBtn.addEventListener("click", () => finish(null));
@@ -164,9 +164,9 @@ export function askRestore(label) {
     });
     backdrop.appendChild(
       el("div", { className: "modal" }, [
-        el("h3", { text: "Wiederherstellen" }),
+        el("h3", { text: "Restore" }),
         el("p", {
-          text: `Für ${label} liegt schon ein aktiver Stand. Der bisherige Stand kann ins Archiv wandern oder gelöscht werden, bevor der archivierte Stand zurückkommt.`,
+          text: `${label} already has an active state. The current state can move to the archive or be deleted before the archived state comes back.`,
         }),
         el("div", { className: "row-actions" }, [archiveBtn, deleteBtn, cancelBtn]),
       ])
@@ -184,8 +184,8 @@ export function askDelete(label) {
       backdrop.remove();
       resolve(value);
     };
-    const deleteBtn = el("button", { type: "button", className: "danger", text: "Löschen" });
-    const cancelBtn = el("button", { type: "button", text: "Abbrechen" });
+    const deleteBtn = el("button", { type: "button", className: "danger", text: "Delete" });
+    const cancelBtn = el("button", { type: "button", text: "Cancel" });
     deleteBtn.addEventListener("click", () => finish(true));
     cancelBtn.addEventListener("click", () => finish(false));
     backdrop.addEventListener("click", (event) => {
@@ -193,8 +193,8 @@ export function askDelete(label) {
     });
     backdrop.appendChild(
       el("div", { className: "modal" }, [
-        el("h3", { text: "Löschen" }),
-        el("p", { text: `${label} wirklich löschen?` }),
+        el("h3", { text: "Delete" }),
+        el("p", { text: `Delete ${label}?` }),
         el("div", { className: "row-actions" }, [deleteBtn, cancelBtn]),
       ])
     );
@@ -210,9 +210,9 @@ export function askSlotAction(slotLabel) {
       backdrop.remove();
       resolve(value);
     };
-    const archiveBtn = el("button", { type: "button", className: "primary", text: "Archivieren" });
-    const overwriteBtn = el("button", { type: "button", className: "danger", text: "Überschreiben" });
-    const cancelBtn = el("button", { type: "button", text: "Abbrechen" });
+    const archiveBtn = el("button", { type: "button", className: "primary", text: "Archive" });
+    const overwriteBtn = el("button", { type: "button", className: "danger", text: "Overwrite" });
+    const cancelBtn = el("button", { type: "button", text: "Cancel" });
     archiveBtn.addEventListener("click", () => finish("archive"));
     overwriteBtn.addEventListener("click", () => finish("overwrite"));
     cancelBtn.addEventListener("click", () => finish(null));
@@ -221,14 +221,73 @@ export function askSlotAction(slotLabel) {
     });
     backdrop.appendChild(
       el("div", { className: "modal" }, [
-        el("h3", { text: "Aktiver Stand belegt" }),
+        el("h3", { text: "Active state is occupied" }),
         el("p", {
-          text: `Für ${slotLabel} liegt schon ein Stand unter out/. Archivieren behält ihn unter out/archive/; Überschreiben löscht ihn.`,
+          text: `${slotLabel} already has a state under out/. Archive keeps it under out/archive/; overwrite deletes it.`,
         }),
         el("div", { className: "row-actions" }, [archiveBtn, overwriteBtn, cancelBtn]),
       ])
     );
     document.body.appendChild(backdrop);
     archiveBtn.focus();
+  });
+}
+
+/** Pick a directory via the local server listing. Resolves to a path or null. */
+export function pickDirectory(start) {
+  return new Promise((resolve) => {
+    const backdrop = el("div", { className: "modal-backdrop" });
+    const finish = (value) => {
+      backdrop.remove();
+      resolve(value);
+    };
+    const current = el("div", { className: "path-current" });
+    const list = el("div", { className: "dir-list" });
+    const note = el("div", { className: "meta" });
+    const upBtn = el("button", { type: "button", text: "Up" });
+    const useBtn = el("button", { type: "button", className: "primary", text: "Use this folder" });
+    const cancelBtn = el("button", { type: "button", text: "Cancel" });
+    let shown = "";
+    async function load(path) {
+      note.textContent = "";
+      const query = path ? `?path=${encodeURIComponent(path)}` : "";
+      const res = await fetch(`/api/browse${query}`);
+      const body = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        note.textContent = body.error || "Cannot list this folder.";
+        return;
+      }
+      shown = body.path || "";
+      current.textContent = shown;
+      upBtn.disabled = !body.parent;
+      upBtn.onclick = () => load(body.parent);
+      list.replaceChildren();
+      for (const dir of body.dirs || []) {
+        const row = el("button", { type: "button", className: "dir-row", text: dir.name });
+        row.addEventListener("click", () => load(dir.path));
+        list.appendChild(row);
+      }
+      if (!(body.dirs || []).length) {
+        list.appendChild(el("div", { className: "meta", text: "No subfolders." }));
+      }
+    }
+    useBtn.addEventListener("click", () => finish(shown || null));
+    cancelBtn.addEventListener("click", () => finish(null));
+    backdrop.addEventListener("click", (event) => {
+      if (event.target === backdrop) finish(null);
+    });
+    backdrop.appendChild(
+      el("div", { className: "modal wide" }, [
+        el("h3", { text: "Choose folder" }),
+        current,
+        el("div", { className: "row-actions" }, [upBtn]),
+        list,
+        note,
+        el("div", { className: "row-actions" }, [useBtn, cancelBtn]),
+      ])
+    );
+    document.body.appendChild(backdrop);
+    load(start || "");
+    useBtn.focus();
   });
 }

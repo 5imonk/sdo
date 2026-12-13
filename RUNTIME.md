@@ -1,62 +1,62 @@
-# Laufzeit: SDOstreamclust gegen CluStream, DenStream, DBSTREAM
+# Runtime: SDOstreamclust against CluStream, DenStream, DBSTREAM
 
-Grober Vergleich der Paper- bzw. Pseudocode-Fassungen (Thesis, Kapitel Methodik; CluStream, DenStream und DBSTREAM nach den Originalpapieren). Nicht die Rust-Implementierung in `src/baselines/`.
+A rough comparison of the paper and pseudocode versions (thesis, methodology chapter; CluStream, DenStream, and DBSTREAM from the original papers). Not the Rust implementation in `src/baselines/`.
 
-Modellgröße gleichgesetzt: \(k\) Beobachter bei SDO, \(q\) Mikrocluster bei CluStream, \(m\) Mikrocluster bei DenStream und DBSTREAM, mit \(m \approx q \approx k\). Aktive Beobachter \(a \approx (1-\rho)k\). Dimension \(d\).
+Model size is matched: \(k\) observers for SDO, \(q\) micro-clusters for CluStream, \(m\) micro-clusters for DenStream and DBSTREAM, with \(m \approx q \approx k\). Active observers \(a \approx (1-\rho)k\). Dimension \(d\).
 
-## Arbeit pro Punkt
+## Work per point
 
-| Verfahren | Online | Schwere Phase |
+| Method | Online | Heavy phase |
 |---|---|---|
-| CluStream | ein NN unter \(q\) Zentren, \(\Theta(q\,d)\); Merge nur beim Neuanlegen | k-Means auf \(q\) Zentren, periodisch |
-| DenStream | ein NN unter \(m\) Mikroclustern, \(\Theta(m\,d)\) | DBSCAN auf den p-Mikroclustern, alle \(T_p\) Punkte |
-| DBSTREAM | Bereichsabfrage Radius \(r\), \(\Theta(m\,d)\); Shared-Density nur unter den Treffern | Zusammenhangskomponenten, nur auf Anfrage |
-| SDOstreamclust | \(x\)-NN, \(\Theta(k\,d)\), plus Cutoff-Graph | Graph sitzt auf dem Punktpfad, wenn nicht gebatcht: \(\Theta(a^2 d)\) |
+| CluStream | one NN among \(q\) centers, \(\Theta(q\,d)\); merge only when creating a new one | k-means on \(q\) centers, periodically |
+| DenStream | one NN among \(m\) micro-clusters, \(\Theta(m\,d)\) | DBSCAN on the p-micro-clusters, every \(T_p\) points |
+| DBSTREAM | range query of radius \(r\), \(\Theta(m\,d)\); shared density only among the hits | connected components, only on request |
+| SDOstreamclust | \(x\)-NN, \(\Theta(k\,d)\), plus the cutoff graph | the graph sits on the point path when not batched: \(\Theta(a^2 d)\) |
 
-Der Graph dominiert. Ohne Batch ist SDOstreamclust etwa um den Faktor \(k\) teurer, bei üblichen \(k\) von 100–500 also **grob 50- bis 200-mal** mehr Distanzarbeit pro Punkt. Mit Rebuild alle \(B\) Punkte (Thesis: Batch bzw. Input-Puffer) fällt der Graph auf \(\Theta(a^2 d / B)\). Liegt \(B\) in der Größenordnung von \(k\), bleibt ein Vorsprung der Mikrocluster-Verfahren von etwa **2- bis 5-fach**. Predict ist bei allen vieren eine weitere Nachbarschaftssuche und ändert das Verhältnis nicht.
+The graph dominates. Without a batch, SDOstreamclust is about a factor \(k\) more expensive, so for typical \(k\) of 100–500 roughly **50 to 200 times** more distance work per point. With a rebuild every \(B\) points (thesis: batch or input buffer) the graph drops to \(\Theta(a^2 d / B)\). When \(B\) is on the order of \(k\), the micro-cluster methods keep an advantage of about **2 to 5 times**. Predict is another neighborhood search for all four and does not change the ratio.
 
-DenStream verliert den Vorteil, wenn Rauschen \(m \gg k\) treibt. DBSTREAM zahlt bei Rauschen zusätzlich an den Shared-Density-Kanten. CluStream hat den billigsten Online-Schritt, weil \(q\) hart gedeckelt ist.
+DenStream loses the advantage when noise drives \(m \gg k\). DBSTREAM pays extra for shared-density edges under noise. CluStream has the cheapest online step because \(q\) is hard-capped.
 
-## Was die Laufzeit von SDOstreamclust treibt
+## What drives SDOstreamclust runtime
 
-In der Implementierung ist die Sampling-Rate eine feste Zielrate (`target_sampling_rate`, Samples pro Zeiteinheit), nicht die Paper-Rate \(k/T\). \(T\) steuert nur das Fading. Der Graph läuft neu, wenn eine Ersetzung die aktive Menge ändert; zwischen zwei Samples bleibt es bei der \(x\)-NN.
+In the implementation the sampling rate is a fixed target rate (`target_sampling_rate`, samples per time unit), not the paper rate \(k/T\). \(T\) only controls fading. The graph runs again when a replacement changes the active set; between two samples only the \(x\)-NN remains.
 
-Unter dieser festen Rate sind \(k\), \(\chi\) und die Sampling-Rate die großen Treiber, und sie multiplizieren sich:
+Under that fixed rate, \(k\), \(\chi\), and the sampling rate are the large drivers, and they multiply:
 
-- **\(k\)** ist die Modellgröße. Jede Suche und die Zahl der Graph-Abfragen hängen daran (\(a \approx (1-\rho)k\)). Die Rate selbst steigt nicht mit.
-- **\(\chi\)** ist die Länge der Graph-Abfrage. Pro aktivem Beobachter wird die \(\chi\)-te Distanz gezogen, die Kandidatenliste geht bis `reach` \(\approx \chi + \chi_{\text{buffer}}\). Ist \(\chi\) ein Anteil von \(k\), wird daraus \(\lfloor \chi \cdot k \rfloor\).
-- **Sampling-Rate** bestimmt, wie oft der Graph läuft. Jede Ersetzung zieht \(a\) Abfragen der Länge \(\chi\) nach sich.
+- **\(k\)** is the model size. Every search and the number of graph queries depend on it (\(a \approx (1-\rho)k\)). The rate itself does not grow with it.
+- **\(\chi\)** is the length of the graph query. For each active observer the \(\chi\)-th distance is drawn; the candidate list goes up to `reach` \(\approx \chi + \chi_{\text{buffer}}\). When \(\chi\) is a fraction of \(k\), it becomes \(\lfloor \chi \cdot k \rfloor\).
+- **Sampling rate** decides how often the graph runs. Each replacement causes \(a\) queries of length \(\chi\).
 
-Die Grapharbeit pro Zeiteinheit skaliert damit grob mit \(r \cdot a \cdot c(\chi)\): feste Rate mal Zahl der Abfragen mal Kosten einer Abfrage der Länge \(\chi\). \(x\) und \(d\) verteuern jeden Punkt, bleiben aber der kleine Term, solange der Graph dominiert. \(\rho\) wirkt nur, weil es \(a\) verkleinert.
+Graph work per time unit therefore scales roughly with \(r \cdot a \cdot c(\chi)\): fixed rate times number of queries times the cost of one query of length \(\chi\). \(x\) and \(d\) make every point more expensive, but stay the small term while the graph dominates. \(\rho\) matters only because it shrinks \(a\).
 
-## Was der Mehraufwand kauft
+## What the extra work buys
 
-Die drei Baselines fassen Punkte in Mikroclustern zusammen (CF-Vektoren, feste Radien oder Varianzgrenzen). SDOstreamclust hält \(k\) echte Punkte und verbindet sie über lokale Cutoffs. Dafür fällt die quadratische Grapharbeit an.
+The three baselines fold points into micro-clusters (CF vectors, fixed radii, or variance bounds). SDOstreamclust keeps \(k\) real points and connects them through local cutoffs. That is why the quadratic graph work appears.
 
-- **Form.** CluStream clustert die Mikrocluster mit k-Means und bleibt bei kugelförmigen Makroclustern; \(k\) muss vorgegeben werden. DenStream, DBSTREAM und SDO bilden dichte Zusammenhangskomponenten und können nicht-konvexe Formen tragen. SDO löst das über den \(\chi\)-Cutoff und \(\zeta\), nicht über einen festen Radius.
-- **Speicher.** \(k\) ist fest. DenStream und DBSTREAM können mit Rauschen oder Drift viele Mikrocluster anlegen, bevor Pruning greift. CluStream ist ebenfalls gedeckelt, speichert dafür pyramidale Snapshots.
-- **Drift und Labels.** SDO vergisst über \(T\) (bzw. \(f\)). Im Paper ist die Ersetzungsrate \(k/T\); in der Implementierung ist sie die feste Zielrate und damit von \(k\) entkoppelt. Clusterlabels hängen an den Beobachtern und werden per Mehrheitsvotum über die Zeit weitergegeben, inklusive Split und Merge. Die Baselines altern Gewichte und vergeben Labels erst in der Offline-Phase neu; Identität über die Zeit ist dort kein Teil des Online-Schritts.
-- **Parameter.** CluStream und DenStream brauchen mehrere Schwellen (Radius, \(\mu\), \(\beta\), \(\lambda\), Horizont, \(k\)). SDO koppelt die Anpassung im Wesentlichen an \(k\) und \(T\); \(\chi\), \(\zeta\), \(\rho\) und \(e\) steuern nur den Graphen.
+- **Shape.** CluStream clusters the micro-clusters with k-means and stays with spherical macro-clusters; \(k\) must be given. DenStream, DBSTREAM, and SDO form dense connected components and can carry non-convex shapes. SDO does that through the \(\chi\) cutoff and \(\zeta\), not through a fixed radius.
+- **Memory.** \(k\) is fixed. DenStream and DBSTREAM can create many micro-clusters under noise or drift before pruning kicks in. CluStream is capped too, and stores pyramidal snapshots for that.
+- **Drift and labels.** SDO forgets through \(T\) (or \(f\)). In the paper the replacement rate is \(k/T\); in the implementation it is the fixed target rate and therefore decoupled from \(k\). Cluster labels hang on the observers and are passed on over time by majority vote, including split and merge. The baselines age weights and assign labels again only in the offline phase; identity over time is not part of their online step.
+- **Parameters.** CluStream and DenStream need several thresholds (radius, \(\mu\), \(\beta\), \(\lambda\), horizon, \(k\)). SDO couples adaptation mainly to \(k\) and \(T\); \(\chi\), \(\zeta\), \(\rho\), and \(e\) only steer the graph.
 
-Kurz: Faktor \(k\) Laufzeit gegen eine feste Modellgröße, nicht-konvexe Cluster ohne vorgegebenes \(k\), und Labelkontinuität über Drift. Mit Batch-Rebuild bleibt davon nur noch ein kleiner konstanter Faktor übrig.
+In short: a factor \(k\) of runtime against a fixed model size, non-convex clusters without a prescribed \(k\), and label continuity across drift. With a batch rebuild only a small constant factor of that remains.
 
-## Messen: Instructions neben der Wanduhr
+## Measuring: instructions next to the wall clock
 
-Die Reports von `cargo run` zählen `elapsed_s` (Wanduhr). Für den algorithmischen Vergleich oben ist das rauschig: Cache, Scheduler, parallele Last. Die Wanduhr bleibt die Zahl für echte Datensätze und fürs Such-Grid. Auf einem festen Runner wird sie vergleichbar; das steht in `IDEAS.md`.
+Reports from `cargo run` count `elapsed_s` (wall clock). For the algorithmic comparison above that is noisy: cache, scheduler, parallel load. Wall clock stays the number for real datasets and for the search grid. On a fixed runner it is comparable; that note lives in `IDEAS.md`.
 
-Daneben gibt es einen Bench-Pfad, der [iai-callgrind](https://github.com/iai-callgrind/iai-callgrind) (Valgrind Callgrind) nutzt. Gezählt wird `Ir`: die Maschineninstruktionen im Lernschritt, nicht die Wandzeit und nicht die Distanzoperationen aus der Tabelle oben. Im Count steckt der ganze Schritt, also Nachbarschaftssuche, Graph oder Mikrocluster-Pflege, Sampling und Allokationen. ARFF-Parse, Modellbau und der Prefix-Aufbau liegen davor und zählen nicht. Callgrind ist grob 20- bis 50-mal langsamer als ein nativer Lauf, deshalb kein Trial im Grid und kein Ersatz für `elapsed_s` in `summary.csv`.
+Beside it there is a bench path that uses [iai-callgrind](https://github.com/iai-callgrind/iai-callgrind) (Valgrind Callgrind). It counts `Ir`: machine instructions in the learn step, not wall time and not the distance operations from the table above. The count includes the whole step: neighborhood search, graph or micro-cluster maintenance, sampling, and allocations. ARFF parsing, model construction, and building the prefix happen before that and are not counted. Callgrind is roughly 20 to 50 times slower than a native run, so it is not a trial in the grid and not a replacement for `elapsed_s` in `summary.csv`.
 
 ```bash
 cargo bench --bench instructions
 ```
 
-Dafür muss `valgrind` installiert sein. Die Bench druckt `Ir` pro Verfahren. Dieselben 1000 Zeilen, 2 Features, Seed 1:
+`valgrind` must be installed. The bench prints `Ir` per method. The same 1000 rows, 2 features, seed 1:
 
-| Verfahren | Was läuft | Modellgröße |
+| Method | What runs | Model size |
 |---|---|---|
-| SDOstreamclust | `learn`, inkrementell, `k = 40`, `x = 8`, `χ = 0.2`, `ζ = 1`, Rate `2` | 40 Beobachter |
-| CluStream | prequential (`predict_one`, dann `learn_one`) | 40 Mikrocluster, 4 Makrocluster |
-| DenStream | prequential | kein hartes Cap (`ε = 0.15`, `μ = 20`) |
-| DBSTREAM | prequential | kein hartes Cap (Schwelle `0.3`) |
+| SDOstreamclust | `learn`, incremental, `k = 40`, `x = 8`, `χ = 0.2`, `ζ = 1`, rate `2` | 40 observers |
+| CluStream | prequential (`predict_one`, then `learn_one`) | 40 micro-clusters, 4 macro-clusters |
+| DenStream | prequential | no hard cap (`ε = 0.15`, `μ = 20`) |
+| DBSTREAM | prequential | no hard cap (threshold `0.3`) |
 
-`k`, `χ` und die Sampling-Rate bleiben die großen Treiber aus dem Abschnitt davor. Diese Bench hält sie fest, damit die vier Verfahren auf demselben Prefix vergleichbar sind. Ein Gitter über diese drei Achsen ist sie nicht.
+`k`, \(\chi\), and the sampling rate stay the large drivers from the section above. This bench holds them fixed so the four methods are comparable on the same prefix. It is not a grid over those three axes.

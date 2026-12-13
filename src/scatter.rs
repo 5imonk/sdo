@@ -22,6 +22,8 @@ pub fn write_scatter_html(
     // Leading reverse-warmup rows in this stream (`0` if none).
     warmup_n: usize,
     observer_frames: Option<&[Vec<ObserverScatterPoint>]>,
+    // Relative (else absolute) score per point. Present only for outlier runs.
+    scores: Option<&[f64]>,
 ) -> Result<()> {
     let n = y_true.len();
     if n_features == 0 {
@@ -93,6 +95,15 @@ pub fn write_scatter_html(
     write_i64_array(&mut json, y_true);
     json.push_str(",\"y_pred\":");
     write_i64_array(&mut json, y_pred);
+    if let Some(scores) = scores {
+        if scores.len() != n {
+            bail!("score length {} != n_rows {n}", scores.len());
+        }
+        json.push_str(",\"task\":\"outlier\",\"score\":");
+        write_f64_array(&mut json, scores);
+    } else {
+        json.push_str(",\"task\":\"cluster\"");
+    }
 
     let mut obs_k = 0usize;
     let mut obs_x = Vec::new();
@@ -282,18 +293,18 @@ button:hover:not(:disabled) {{ border-color: var(--accent); }}
 </div>
 <div class="controls">
   <div class="ctl">
-    <span>Schritt</span>
+    <span>Step</span>
     <div class="transport">
-      <button type="button" id="fastback" title="5× Batch zurück">««</button>
-      <button type="button" id="stepback" title="ein Batch zurück">«</button>
+      <button type="button" id="fastback" title="5× batch back">««</button>
+      <button type="button" id="stepback" title="one batch back">«</button>
       <button type="button" id="play" class="primary" title="Play">▶</button>
       <button type="button" id="stop" class="danger" title="Stop" disabled>■</button>
-      <button type="button" id="stepfwd" title="ein Batch vor">»</button>
-      <button type="button" id="fastfwd" title="5× Batch vor">»»</button>
+      <button type="button" id="stepfwd" title="one batch forward">»</button>
+      <button type="button" id="fastfwd" title="5× batch forward">»»</button>
     </div>
   </div>
   <div class="ctl">
-    <span>Tempo</span>
+    <span>Speed</span>
     <select id="speed">
       <option value="0.25">0.25×</option>
       <option value="0.5">0.5×</option>
@@ -303,51 +314,51 @@ button:hover:not(:disabled) {{ border-color: var(--accent); }}
     </select>
   </div>
   <div class="ctl">
-    <span>Zeit <span id="tlabel">0 / 0</span></span>
+    <span>Time <span id="tlabel">0 / 0</span></span>
     <input type="range" id="slider" min="0" max="0" value="0" step="1">
   </div>
   <div class="ctl">
-    <span>Alle Punkte</span>
+    <span>All points</span>
     <div class="radios">
-      <label><input type="radio" name="all" value="on"> an</label>
-      <label><input type="radio" name="all" value="off" checked> aus</label>
+      <label><input type="radio" name="all" value="on"> on</label>
+      <label><input type="radio" name="all" value="off" checked> off</label>
     </div>
   </div>
-  <div class="ctl">
+  <div class="ctl" id="observer-ctl">
     <span>Observer</span>
     <div class="radios">
-      <label><input type="radio" name="observer" value="hist" checked> historisch</label>
+      <label><input type="radio" name="observer" value="hist" checked> historic</label>
       <label><input type="radio" name="observer" value="snapshot"> snapshot</label>
     </div>
   </div>
   <div class="ctl" id="cutoff-label" style="display:none">
     <span>Cutoff</span>
     <div class="radios">
-      <label><input type="radio" name="cutoff" value="on"> an</label>
-      <label><input type="radio" name="cutoff" value="off" checked> aus</label>
+      <label><input type="radio" name="cutoff" value="on"> on</label>
+      <label><input type="radio" name="cutoff" value="off" checked> off</label>
     </div>
   </div>
   <label class="check" id="warmup-label" style="display:none"><input type="checkbox" id="showwarmup"> Warmup</label>
   <div class="ctl">
-    <span>Ansicht</span>
-    <button type="button" id="resetview">Zurücksetzen</button>
+    <span>View</span>
+    <button type="button" id="resetview">Reset</button>
   </div>
 </div>
 <details class="view-params">
-  <summary><span class="k">Einstellungen:</span><span id="axes"></span></summary>
+  <summary><span class="k">Settings:</span><span id="axes"></span></summary>
   <div class="row">
-    <label>Fenster<input id="winsize" type="number" min="1" step="1"></label>
-    <label>Schritt<input id="stepsize" type="number" min="1" step="1"></label>
+    <label>Window<input id="winsize" type="number" min="1" step="1"></label>
+    <label>Step<input id="stepsize" type="number" min="1" step="1"></label>
   </div>
 </details>
-<div class="hint">
-  <p>Predicted: kleine Punkte sind der Strom, große gefüllte Kreise aktive Observer, große hohle Kreise idle.</p>
-  <p>Historisch färbt Observer nach hard_label. Snapshot färbt nach cluster_of und setzt ein Kreuz, wenn beide auseinanderfallen.</p>
-  <p>Cutoff zeichnet den Radius, nur bei zwei Feature-Achsen. Der gehoverte Observer behält eine dickere Ellipse.</p>
-  <p>Hover öffnet das Detail, ein Klick daneben oder Escape schließt es. « und » gehen einen Batch, «« und »» fünf. Ziehen verschiebt, das Rad zoomt, Shift und Ziehen rahmt den Zoom.</p>
+<div class="hint" id="hint">
+  <p>Predicted: small points are the stream, large filled circles are active observers, large hollow circles are idle.</p>
+  <p>Historic colors observers by hard_label. Snapshot colors them by cluster_of and draws a cross when the two disagree.</p>
+  <p>Cutoff draws the radius, only with two feature axes. The hovered observer keeps a thicker ellipse.</p>
+  <p>Hover opens the detail; a click beside it or Escape closes it. « and » move one batch, «« and »» move five. Drag pans, the wheel zooms, Shift and drag frames the zoom.</p>
 </div>
 <div id="pointdetail">
-  <h2>Punkt</h2>
+  <h2>Point</h2>
   <dl id="detail-body"></dl>
   <p class="missing" id="detail-missing" style="display:none"></p>
 </div>
@@ -413,10 +424,10 @@ button:hover:not(:disabled) {{ border-color: var(--accent); }}
   syncSliderRange();
   slider.value = String(tMax());
   function syncJumpTitles() {{
-    stepBack.title = "ein Schritt zurück (" + step + ")";
-    stepFwd.title = "ein Schritt vor (" + step + ")";
-    fastBack.title = "fünf Schritte zurück (" + fastStep() + ")";
-    fastFwd.title = "fünf Schritte vor (" + fastStep() + ")";
+    stepBack.title = "one step back (" + step + ")";
+    stepFwd.title = "one step forward (" + step + ")";
+    fastBack.title = "five steps back (" + fastStep() + ")";
+    fastFwd.title = "five steps forward (" + fastStep() + ")";
   }}
   syncJumpTitles();
 
@@ -462,6 +473,12 @@ button:hover:not(:disabled) {{ border-color: var(--accent); }}
   function viewIsZoomed() {{
     return view.xmin !== dataBounds.xmin || view.xmax !== dataBounds.xmax ||
       view.ymin !== dataBounds.ymin || view.ymax !== dataBounds.ymax;
+  }}
+
+  function scoreColor(value) {{
+    if (value == null || !isFinite(value)) return "rgba(140,140,140,0.45)";
+    const t = Math.max(0, Math.min(1, value));
+    return "hsla(" + (210 - t * 210) + ",70%,52%,0.85)";
   }}
 
   function colorFor(label) {{
@@ -662,7 +679,19 @@ button:hover:not(:disabled) {{ border-color: var(--accent); }}
     for (let i = start; i <= t && i < n; i++) {{
       const p = toPx(canvas, D.x[i], D.y[i]);
       const lab = labels[i];
-      marker(ctx, p.px, p.py, withObs ? rp : r, shapeFor(lab), colorFor(lab));
+      if (withObs && D.task === "outlier") {{
+        marker(ctx, p.px, p.py, r, 0, scoreColor(D.score[i]));
+        if (D.y_true[i] === -1) marker(ctx, p.px, p.py, r + 1.5, 5, "rgba(255,255,255,0.9)");
+      }} else {{
+        marker(ctx, p.px, p.py, withObs ? rp : r, shapeFor(lab), colorFor(lab));
+      }}
+    }}
+    if (D.task === "outlier") {{
+      const obsCtl = document.getElementById("observer-ctl");
+      if (obsCtl) obsCtl.style.display = "none";
+      const hint = document.getElementById("hint");
+      if (hint) hint.textContent = "Predicted colors the score from blue to red. A cross marks ground-truth −1.";
+      return;
     }}
     const byCluster = withObs && radioIs("observer", "snapshot");
     const showCutoff = withObs && !D.y_is_time && radioIs("cutoff", "on");

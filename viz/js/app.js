@@ -4,6 +4,7 @@ import { mount as viz, unmount as unmountViz } from "./views/viz.js";
 import { mount as experiments, unmount as unmountExperiments } from "./views/experiments.js";
 import { mount as searchspace, unmount as unmountSearchspace } from "./views/searchspace.js";
 import { mount as settings, unmount as unmountSettings } from "./views/settings.js";
+import { sectionHash } from "./modes.js";
 
 const ROUTES = {
   "": runPage("trial"),
@@ -39,7 +40,7 @@ async function render() {
   root.innerHTML = "";
   navLinks.forEach((a) => {
     const id = (a.getAttribute("href") || "").replace(/^#/, "");
-    a.classList.toggle("active", id === hash);
+    a.classList.toggle("active", id === sectionHash(hash));
   });
   try {
     await mount(root);

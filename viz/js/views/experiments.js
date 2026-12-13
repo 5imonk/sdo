@@ -1,4 +1,5 @@
 import { boxChart, colorAt, destroyChart, el, formatDuration, spanWantsLog } from "../charts.js";
+import { REPORT_MODES, viewTitle } from "../modes.js";
 import { loadCsv } from "../csv.js";
 import { askDelete, askRestore } from "../dialog.js";
 import { eyeToggle, iconButton } from "../icons.js";
@@ -61,11 +62,13 @@ function saveExperimentUi(state) {
 export async function mount(root) {
   root.appendChild(
     el("div", { className: "view-header" }, [
-      el("h2", { text: "Experimente" }),
-      el("div", {
-        className: "meta",
-        text: "KPI-Boxplot und Matrix teilen Phase und Aggregator. Die Laufzeit darunter nutzt nur die Phase.",
-      }),
+      el("div", { className: "title-stack" }, [
+        viewTitle("Reports", REPORT_MODES, "experiments"),
+        el("div", {
+          className: "meta",
+          text: "The KPI box plot and matrix share phase and aggregator. Runtime below uses only the phase.",
+        }),
+      ]),
     ])
   );
   const res = await fetch("/api/experiments");
@@ -75,14 +78,14 @@ export async function mount(root) {
     root.appendChild(
       el("div", {
         className: "msg warn",
-        text: "Keine Experimente unter out/experiments/ oder out/remote/. Im Formular den Modus Experiment starten.",
+        text: "No experiments under out/experiments/ or out/remote/. Start the Experiment mode in the form.",
       })
     );
     return;
   }
 
   const experiment = el("select");
-  const showArchive = eyeToggle("Archiv anzeigen", sessionStorage.getItem(EXP_ARCHIVE_KEY) === "1");
+  const showArchive = eyeToggle("Show archive", sessionStorage.getItem(EXP_ARCHIVE_KEY) === "1");
   const dataset = el("select");
   const folder = el("select");
   const phase = el("select");
@@ -93,9 +96,9 @@ export async function mount(root) {
   for (const [value, label] of AGGS) agg.appendChild(el("option", { value, text: label }));
   const param = el("input", { type: "text" });
 
-  const archive = iconButton("archive", { title: "Archivieren" });
-  const restore = iconButton("restore", { title: "Wiederherstellen" });
-  const remove = iconButton("trash", { title: "Löschen", danger: true, gap: true });
+  const archive = iconButton("archive", { title: "Archive" });
+  const restore = iconButton("restore", { title: "Restore" });
+  const remove = iconButton("trash", { title: "Delete", danger: true, gap: true });
   const experimentField = el("div", { className: "control report-select" }, [
     el("div", { className: "report-field-head" }, [
       el("label", { text: "Experiment" }),
@@ -106,7 +109,7 @@ export async function mount(root) {
   root.appendChild(
     el("div", { className: "controls experiment-filters" }, [
       el("div", { className: "filter-cluster" }, [
-        el("div", { className: "filter-group" }, [field("Ordner", folder), field("Datensatz", dataset)]),
+        el("div", { className: "filter-group" }, [field("Folder", folder), field("Dataset", dataset)]),
         el("div", { className: "filter-group" }, [experimentField]),
       ]),
       el("div", { className: "filter-cluster" }, [
@@ -122,7 +125,7 @@ export async function mount(root) {
   kpiPlot.appendChild(canvas);
   const tableHost = el("div", { className: "table-wrap" });
   kpiHost.append(
-    el("div", { className: "chart-head" }, [el("h3", { text: "Kennzahl" }), field("KPI", kpi)]),
+    el("div", { className: "chart-head" }, [el("h3", { text: "Score" }), field("KPI", kpi)]),
     kpiPlot,
     tableHost
   );
@@ -132,7 +135,7 @@ export async function mount(root) {
   timePlot.appendChild(timeCanvas);
   const timeTable = el("div", { className: "table-wrap" });
   timeHost.append(
-    el("h3", { text: "Laufzeit" }),
+    el("h3", { text: "Runtime" }),
     timePlot,
     timeTable
   );
@@ -141,9 +144,9 @@ export async function mount(root) {
   const effortPlot = el("div", { className: "plot" });
   effortPlot.appendChild(effortCanvas);
   const effortTable = el("div", { className: "table-wrap" });
-  effortHost.append(el("h3", { text: "Suchaufwand" }), effortPlot, effortTable);
+  effortHost.append(el("h3", { text: "Search effort" }), effortPlot, effortTable);
   const commandHost = el("details", { className: "panel" }, [
-    el("summary", { text: "Kommando" }),
+    el("summary", { text: "Command" }),
     el("pre", { className: "terminal" }),
   ]);
   root.append(budgetLine, kpiHost, timeHost, effortHost, commandHost);
@@ -221,7 +224,7 @@ export async function mount(root) {
     destroyChart(timeChart);
     timeChart = boxChart(timeCanvas.getContext("2d"), {
       labels: nodes.map((node) => node.label),
-      yTitle: yLog ? "Laufzeit (log)" : "Laufzeit",
+      yTitle: yLog ? "Runtime (log)" : "Runtime",
       yLog,
       ySuggestedMax: null,
       formatValue: formatDuration,
@@ -255,7 +258,7 @@ export async function mount(root) {
       })),
     });
     const stop = policy.stop_reason && policy.stop_reason !== "budget" ? ` · ${titleCase(policy.stop_reason)}` : "";
-    const runs = runCount > 1 ? ` · ${runCount} Läufe` : "";
+    const runs = runCount > 1 ? ` · ${runCount} runs` : "";
     budgetLine.textContent = policy.n_trials
       ? `${String(policy.search || "–").toUpperCase()} · max ${policy.n_trials} Trials${stop} · Val ${policy.val_fraction || "–"} · ${policy.val_metric || "–"}, ${policy.val_repeat_agg || "–"} ${policy.val_repeat_agg_param || ""} · ${policy.n_repeats || "–"} Wiederholungen${runs}`
       : "";
@@ -303,7 +306,7 @@ export async function mount(root) {
       : item
         ? [{ id: item.id, budget: item.budget, arms: item.arms || [] }]
         : [];
-    dataset.replaceChildren(el("option", { value: "all", text: "alle" }));
+    dataset.replaceChildren(el("option", { value: "all", text: "all" }));
     for (const set of sets) dataset.appendChild(el("option", { value: set.id, text: set.id }));
     dataset.value = [...dataset.options].some((option) => option.value === previous) ? previous : "all";
     dataset.parentElement.hidden = sets.length < 2;
@@ -364,7 +367,7 @@ export async function mount(root) {
         const done = Number(run.trials_done);
         const cap = Number(run.n_trials);
         if (!sawBest && Number.isFinite(done) && (!Number.isFinite(cap) || done <= cap)) {
-          legacy.push({ file: set.id, n: done, search: String(policy.search || "Suche") });
+          legacy.push({ file: set.id, n: done, search: String(policy.search || "Search") });
         }
       }
     }
@@ -391,7 +394,7 @@ export async function mount(root) {
       const parts = id.split("/");
       for (let i = 1; i < parts.length; i++) prefixes.add(parts.slice(0, i).join("/"));
     }
-    folder.replaceChildren(el("option", { value: "all", text: "alle" }));
+    folder.replaceChildren(el("option", { value: "all", text: "all" }));
     for (const prefix of [...prefixes].sort()) folder.appendChild(el("option", { value: prefix, text: prefix }));
     folder.value = [...folder.options].some((option) => option.value === previous) ? previous : "all";
     folder.parentElement.hidden = prefixes.size < 2;
@@ -434,13 +437,13 @@ export async function mount(root) {
     const current = preferred ?? experiment.value;
     experiment.replaceChildren();
     if (!visible.length) {
-      experiment.appendChild(el("option", { value: "", text: "kein Experiment" }));
+      experiment.appendChild(el("option", { value: "", text: "no experiment" }));
       syncDispose();
       return;
     }
     for (const item of visible) {
-      const origin = item.source === "remote" ? `CI ${item.run_id}` : "lokal";
-      const label = item.archived ? `${origin} · ${item.id} (Archiv)` : `${origin} · ${item.id}`;
+      const origin = item.source === "remote" ? `CI ${item.run_id}` : "local";
+      const label = item.archived ? `${origin} · ${item.id} (archive)` : `${origin} · ${item.id}`;
       experiment.appendChild(el("option", { value: item.id, text: label }));
     }
     experiment.value = visible.some((item) => item.id === current) ? current : visible[0].id;
@@ -470,7 +473,7 @@ export async function mount(root) {
     });
     const body = await res.json().catch(() => ({}));
     if (!res.ok) {
-      window.alert(body.error || "Archivieren fehlgeschlagen.");
+      window.alert(body.error || "Archive failed.");
       return;
     }
     location.reload();
@@ -492,7 +495,7 @@ export async function mount(root) {
     });
     const body = await res.json().catch(() => ({}));
     if (!res.ok) {
-      window.alert(body.error || "Wiederherstellen fehlgeschlagen.");
+      window.alert(body.error || "Restore failed.");
       return;
     }
     location.reload();
@@ -508,7 +511,7 @@ export async function mount(root) {
     });
     const body = await res.json().catch(() => ({}));
     if (!res.ok) {
-      window.alert(body.error || "Löschen fehlgeschlagen.");
+      window.alert(body.error || "Delete failed.");
       return;
     }
     location.reload();
@@ -615,7 +618,7 @@ function titleCase(value) {
 }
 
 function headerRow(arms) {
-  return el("tr", {}, [el("th", { text: "Datensatz" }), ...arms.map((arm) => el("th", { className: "num", text: arm.name }))]);
+  return el("tr", {}, [el("th", { text: "Dataset" }), ...arms.map((arm) => el("th", { className: "num", text: arm.name }))]);
 }
 
 function buildTree(files) {
@@ -667,7 +670,7 @@ function visibleNodes(node, openPaths) {
 function groupLegacy(points) {
   const bySearch = new Map();
   for (const point of points) {
-    const name = String(point.search || "Suche").toUpperCase();
+    const name = String(point.search || "Search").toUpperCase();
     if (!bySearch.has(name)) bySearch.set(name, []);
     bySearch.get(name).push({ file: point.file, n: point.n });
   }

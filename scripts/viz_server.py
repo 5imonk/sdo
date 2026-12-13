@@ -72,6 +72,32 @@ def save_settings(data: Path, out: Path) -> None:
         encoding="utf-8",
     )
 
+
+def browse_dirs(raw: str) -> dict:
+    target = Path(raw).expanduser() if raw else Path.home()
+    resolved = target.resolve()
+    if not resolved.is_dir():
+        raise ValueError("Not a directory")
+    parent = None if resolved.parent == resolved else resolved.parent
+    dirs = []
+    try:
+        children = sorted(resolved.iterdir(), key=lambda item: item.name.lower())
+    except OSError as exc:
+        raise ValueError(f"Cannot list directory: {exc}") from exc
+    for child in children:
+        if child.name.startswith("."):
+            continue
+        try:
+            if child.is_dir() and not child.is_symlink():
+                dirs.append({"name": child.name, "path": str(child.resolve())})
+        except OSError:
+            continue
+    return {
+        "path": str(resolved),
+        "parent": str(parent) if parent else None,
+        "dirs": dirs,
+    }
+
 INT_FIELDS = {
     "seed": (0, 2**63 - 1),
     "window": (0, 10_000_000),
@@ -231,34 +257,34 @@ SPEC_VALUE_KEYS = (
 def report_path(report_id: str) -> Path:
     text = report_id.strip().replace("\\", "/")
     if not text or text.startswith("/") or ".." in text.split("/"):
-        raise ValueError("report_id ungültig")
+        raise ValueError("report_id is invalid")
     folder = (out_dir() / text).resolve()
     try:
         folder.relative_to(out_dir().resolve())
     except ValueError as exc:
-        raise ValueError("report_id ungültig") from exc
+        raise ValueError("report_id is invalid") from exc
     return folder
 
 
 def report_folder(report_id: str) -> Path:
     folder = report_path(report_id)
     if not folder.is_dir():
-        raise ValueError("Bericht nicht gefunden")
+        raise ValueError("Report not found")
     return folder
 
 
 def parse_trial_id(raw: object) -> str:
     if not isinstance(raw, (str, int)) or str(raw).strip() == "":
-        raise ValueError("trial_id fehlt")
+        raise ValueError("trial_id is missing")
     text = str(raw).strip()
     if text.startswith("e"):
         rest = text[1:]
         if not rest.isdigit() or int(rest) < 1:
-            raise ValueError(f"ungültige Trial-Id `{text}`")
+            raise ValueError(f"invalid trial id `{text}`")
         return f"e{int(rest)}"
     if text.isdigit() and int(text) >= 1:
         return str(int(text))
-    raise ValueError(f"ungültige Trial-Id `{text}`")
+    raise ValueError(f"invalid trial id `{text}`")
 
 
 def trial_dir(report_id: str, trial: str) -> Path:
@@ -406,7 +432,7 @@ def _ensure_idle() -> None:
         proc = STATE.proc
         busy = proc is not None and proc.poll() is None
     if busy:
-        raise ValueError("Ein Lauf ist aktiv")
+        raise ValueError("A run is active")
 
 
 def _under_out(path: Path) -> Path:
@@ -442,7 +468,7 @@ def delete_trial(report_id: str, trial: str) -> None:
     folder = report_folder(report_id)
     path = folder / "trials" / f"trial-{tid}"
     if not path.is_dir():
-        raise ValueError("Trial-Ordner nicht gefunden")
+        raise ValueError("Trial folder not found")
     shutil.rmtree(path)
     drop_search_trial(folder, tid)
     active = read_active_trial(folder)
@@ -457,10 +483,10 @@ def archive_search(report_id: str) -> str:
     folder = _under_out(report_folder(report_id))
     rel = folder.relative_to(out_dir().resolve())
     if "archive" in rel.parts:
-        raise ValueError("Archiv ist nur lesbar")
+        raise ValueError("The archive is read-only")
     pieces = _search_pieces(folder)
     if not pieces:
-        raise ValueError("Keine Suche in diesem Bericht")
+        raise ValueError("No search in this report")
     dest = out_dir() / "archive" / rel / "search" / str(int(time.time()))
     dest.mkdir(parents=True, exist_ok=True)
     for path in pieces:
@@ -479,12 +505,12 @@ def delete_search(report_id: str) -> None:
     rel = folder.relative_to(out_dir().resolve())
     if "archive" in rel.parts:
         if len(rel.parts) < 2 or rel.parts[-2] != "search":
-            raise ValueError("Kein Such-Archiv")
+            raise ValueError("No search archive")
         shutil.rmtree(folder)
         return
     pieces = _search_pieces(folder)
     if not pieces:
-        raise ValueError("Keine Suche in diesem Bericht")
+        raise ValueError("No search in this report")
     for path in pieces:
         if path.is_dir():
             shutil.rmtree(path)
@@ -502,10 +528,10 @@ def restore_search(report_id: str, displaced: str | None) -> str:
     folder = _under_out(report_folder(report_id))
     rel = folder.relative_to(out_dir().resolve())
     if "archive" not in rel.parts or "search" not in rel.parts:
-        raise ValueError("Kein Such-Archiv")
+        raise ValueError("No search archive")
     live_parts = [part for part in rel.parts[: rel.parts.index("search")] if part != "archive"]
     if not live_parts:
-        raise ValueError("Ziel unbekannt")
+        raise ValueError("Unknown target")
     live = out_dir().joinpath(*live_parts)
     live.mkdir(parents=True, exist_ok=True)
     if _search_pieces(live):
@@ -515,7 +541,7 @@ def restore_search(report_id: str, displaced: str | None) -> str:
         elif displaced == "delete":
             delete_search(live_id)
         else:
-            raise ValueError("Am Ziel liegt schon eine Suche")
+            raise ValueError("The target already has a search")
     for path in list(folder.iterdir()):
         shutil.move(str(path), live / path.name)
     folder.rmdir()
@@ -524,10 +550,10 @@ def restore_search(report_id: str, displaced: str | None) -> str:
 
 def _experiment_folder(exp_id: str) -> Path:
     if not isinstance(exp_id, str) or not exp_id.strip() or ".." in exp_id.split("/"):
-        raise ValueError("Experiment unbekannt")
+        raise ValueError("Unknown experiment")
     folder = _under_out(out_dir() / exp_id.strip())
     if not folder.is_dir():
-        raise ValueError("Experiment-Ordner nicht gefunden")
+        raise ValueError("Experiment folder not found")
     return folder
 
 
@@ -536,7 +562,7 @@ def archive_experiment(exp_id: str) -> str:
     folder = _experiment_folder(exp_id)
     rel = folder.relative_to(out_dir().resolve())
     if "archive" in rel.parts:
-        raise ValueError("Archiv ist nur lesbar")
+        raise ValueError("The archive is read-only")
     dest = out_dir() / "archive" / rel
     dest.parent.mkdir(parents=True, exist_ok=True)
     if dest.exists():
@@ -557,10 +583,10 @@ def restore_experiment(exp_id: str, displaced: str | None) -> str:
     rel = folder.relative_to(out_dir().resolve())
     parts = list(rel.parts)
     if "archive" not in parts:
-        raise ValueError("Kein Archiv")
+        raise ValueError("No archive")
     parts.remove("archive")
     if not parts:
-        raise ValueError("Ziel unbekannt")
+        raise ValueError("Unknown target")
     target = out_dir().joinpath(*parts)
     if target.exists():
         live_id = target.relative_to(out_dir()).as_posix()
@@ -569,7 +595,7 @@ def restore_experiment(exp_id: str, displaced: str | None) -> str:
         elif displaced == "delete":
             delete_experiment(live_id)
         else:
-            raise ValueError("Am Ziel liegt schon ein Experiment")
+            raise ValueError("The target already has an experiment")
     target.parent.mkdir(parents=True, exist_ok=True)
     shutil.move(str(folder), target)
     return target.relative_to(out_dir()).as_posix()
@@ -607,7 +633,7 @@ def read_search_trial(report_id: str, trial: str | int) -> dict[str, str]:
     folder = report_folder(report_id)
     path = folder / "search.csv"
     if not path.is_file():
-        raise ValueError("search.csv fehlt")
+        raise ValueError("search.csv is missing")
     want = str(trial).strip()
     with path.open(encoding="utf-8", newline="") as handle:
         reader = csv.DictReader(handle)
@@ -653,13 +679,13 @@ def apply_replay_trial(body: dict) -> dict:
     if raw is None:
         return body
     if not isinstance(raw, dict):
-        raise ValueError("replay_trial muss ein Objekt sein")
+        raise ValueError("replay_trial must be an object")
     report_id = raw.get("report_id")
     trial = raw.get("trial")
     if not isinstance(report_id, str) or not report_id.strip():
-        raise ValueError("replay_trial.report_id fehlt")
+        raise ValueError("replay_trial.report_id is missing")
     if trial is None or str(trial).strip() == "":
-        raise ValueError("replay_trial.trial fehlt")
+        raise ValueError("replay_trial.trial is missing")
     hp = read_search_trial(report_id.strip(), trial)
     meta = search_replay(report_folder(report_id.strip())) or {}
     sampling = meta.get("weighted_sampling", True) is not False
@@ -805,7 +831,7 @@ def search_replay(folder: Path) -> dict | None:
 
 
 def empty_form_state() -> dict:
-    return {"form": None, "selected": [], "datasets": {}, "ui": {}}
+    return {"form": None, "selected": [], "datasets": {}, "ui": {}, "pages": {}}
 
 
 def normalize_ui_state(raw: object) -> dict:
@@ -834,11 +860,13 @@ def normalize_form_state(raw: object) -> dict:
     selected = raw.get("selected")
     datasets = raw.get("datasets")
     form = raw.get("form")
+    pages = raw.get("pages")
     return {
         "form": form if isinstance(form, dict) else None,
         "selected": [item for item in selected if isinstance(item, str)] if isinstance(selected, list) else [],
         "datasets": datasets if isinstance(datasets, dict) else {},
         "ui": normalize_ui_state(raw.get("ui")),
+        "pages": pages if isinstance(pages, dict) else {},
     }
 
 
@@ -913,7 +941,7 @@ def read_ui_log(report_id: str) -> str:
 
 def append_ui_log(report_id: str, text: str) -> str:
     if not isinstance(text, str) or not text:
-        raise ValueError("text fehlt")
+        raise ValueError("text is missing")
     chunk = text[-64_000:]
     path = ui_log_path(report_id)
     prev = path.read_text(encoding="utf-8", errors="replace") if path.is_file() else ""
@@ -1163,7 +1191,7 @@ def list_reports() -> list[dict]:
 
 def parse_number(raw: object, name: str, *, integer: bool = False, bounds: tuple[int, int] | None = None) -> str:
     if not isinstance(raw, str) or not raw.strip():
-        raise ValueError(f"{name} fehlt")
+        raise ValueError(f"{name} is missing")
     text = raw.strip()
     if "," in text:
         raise ValueError(f"{name}: nur ein Punkt als Dezimaltrennzeichen")
@@ -1176,7 +1204,7 @@ def parse_number(raw: object, name: str, *, integer: bool = False, bounds: tuple
     if integer or bounds is not None:
         lo, hi = bounds or (0, 2**63 - 1)
         if abs(value - round(value)) > 1e-9 or not lo <= int(round(value)) <= hi:
-            raise ValueError(f"{name} außerhalb {lo}…{hi}")
+            raise ValueError(f"{name} is outside {lo}..{hi}")
         return str(int(round(value)))
     # Keep the caller's decimal text (search.csv / UI). Re-formatting with
     # `.12g` used to change random-search floats and break activate replay.
@@ -1192,17 +1220,17 @@ def check_float(name: str, text: str) -> None:
         "observe_neutral_ratio",
         "outlier_ref_ratio",
     ) and value <= 0:
-        raise ValueError(f"{name} muss > 0 sein")
+        raise ValueError(f"{name} must be > 0")
     if name in ("max_weight", "observe_max_weight") and value <= 1:
-        raise ValueError(f"{name} muss > 1 sein")
+        raise ValueError(f"{name} must be > 1")
     if name == "chi" and value <= 0:
-        raise ValueError("chi muss > 0 sein")
+        raise ValueError("chi must be > 0")
     if name == "zeta" and not 0.0 <= value <= 1.0:
-        raise ValueError("zeta muss in [0, 1] liegen")
+        raise ValueError("zeta must lie in [0, 1]")
     if name == "rho" and not 0.0 <= value < 1.0:
-        raise ValueError("rho muss in [0, 1) liegen")
+        raise ValueError("rho must lie in [0, 1)")
     if name == "chi_buffer" and not _chi_buffer_fixed_ok(value):
-        raise ValueError("chi_buffer muss in (0, 1) oder eine nichtnegative Ganzzahl sein")
+        raise ValueError("chi_buffer must lie in (0, 1) or be a non-negative integer")
 
 
 def _chi_buffer_fixed_ok(value: float) -> bool:
@@ -1229,10 +1257,10 @@ def spec_searchable(body: dict, key: str) -> bool:
 
 def parse_spec(key: str, flag: str, raw: object, *, integer: bool, core: bool, search_on: bool) -> dict:
     if not isinstance(raw, dict):
-        raise ValueError(f"{key} fehlt")
+        raise ValueError(f"{key} is missing")
     include = raw.get("include", True if core else False)
     if not isinstance(include, bool):
-        raise ValueError(f"{key}: include muss true oder false sein")
+        raise ValueError(f"{key}: include must be true or false")
     ranged = search_on and include
     wide = {
         "time_window",
@@ -1262,7 +1290,7 @@ def parse_spec(key: str, flag: str, raw: object, *, integer: bool, core: bool, s
             raise ValueError(f"{key}: von > bis")
         log = raw.get("log", False)
         if not isinstance(log, bool):
-            raise ValueError(f"{key}: log muss true oder false sein")
+            raise ValueError(f"{key}: log must be true or false")
         if log and integer:
             raise ValueError(f"{key} kann nicht log-skaliert werden")
         if log and (float(lo) <= 0 or float(hi) <= 0):
@@ -1270,7 +1298,7 @@ def parse_spec(key: str, flag: str, raw: object, *, integer: bool, core: bool, s
         check_float(key, lo)
         check_float(key, hi)
         if key == "chi_buffer" and not (0.0 < float(lo) < 1.0 and 0.0 < float(hi) < 1.0):
-            raise ValueError("chi_buffer: Suche muss in (0, 1) liegen")
+            raise ValueError("chi_buffer search must lie in (0, 1)")
         return {"flag": flag, "arg": f"{lo}:{hi}", "log": log, "range": True}
     value = parse_number(
         raw.get("value"),
@@ -1300,23 +1328,23 @@ def parse_stop(body: dict, search: str) -> dict:
     if delta not in (None, ""):
         text = parse_number(delta, "stop-min-delta")
         if float(text) < 0.0:
-            raise ValueError("stop-min-delta muss >= 0 sein")
+            raise ValueError("stop-min-delta must be >= 0")
         empty["stop_min_delta"] = text
     if empty["stop_min_delta"] not in ("", "0") and not empty["stop_patience"]:
-        raise ValueError("stop-min-delta braucht stop-patience")
+        raise ValueError("stop-min-delta needs stop-patience")
     window = body.get("stop_plateau_window")
     rel = body.get("stop_plateau_rel")
     has_window = window not in (None, "")
     has_rel = rel not in (None, "")
     if has_window != has_rel:
-        raise ValueError("stop-plateau-window und stop-plateau-rel nur gemeinsam")
+        raise ValueError("stop-plateau-window and stop-plateau-rel are only valid together")
     if has_window:
         empty["stop_plateau_window"] = parse_number(
             window, "stop-plateau-window", integer=True, bounds=(1, 10_000)
         )
         text = parse_number(rel, "stop-plateau-rel")
         if not float(text) > 0.0:
-            raise ValueError("stop-plateau-rel muss > 0 sein")
+            raise ValueError("stop-plateau-rel must be > 0")
         empty["stop_plateau_rel"] = text
     return empty
 
@@ -1324,20 +1352,20 @@ def parse_stop(body: dict, search: str) -> dict:
 def validate_params(body: dict) -> dict:
     search = body.get("search", "off")
     if search not in ("off", "random", "tpe", "de"):
-        raise ValueError("Suche muss aus, random, tpe oder de sein")
+        raise ValueError("search must be off, random, tpe, or de")
     experiment = body.get("experiment") is True
     sample = body.get("sample", "uniform")
     if sample not in ("uniform", "sobol"):
-        raise ValueError("sample muss uniform oder sobol sein")
+        raise ValueError("sample must be uniform or sobol")
     tpe_init = body.get("tpe_init", "random")
     if tpe_init not in ("random", "sobol"):
-        raise ValueError("tpe-init muss random oder sobol sein")
+        raise ValueError("tpe-init must be random or sobol")
     tpe_gamma = parse_number(body.get("tpe_gamma", "0.4"), "tpe-gamma")
     if not 0.0 < float(tpe_gamma) < 1.0:
-        raise ValueError("tpe-gamma muss in (0, 1) liegen")
+        raise ValueError("tpe-gamma must lie in (0, 1)")
     tpe_random = parse_number(body.get("tpe_random", "0.25"), "tpe-random")
     if not 0.0 <= float(tpe_random) <= 1.0:
-        raise ValueError("tpe-random muss in [0, 1] liegen")
+        raise ValueError("tpe-random must lie in [0, 1]")
     params: dict = {
         "search": search,
         "log_scale": [],
@@ -1363,17 +1391,20 @@ def validate_params(body: dict) -> dict:
         )
         metric = body.get("metric", "ari")
         if metric not in ("ari", "nmi", "purity", "ts", "outlier-roc-auc", "outlier-ap"):
-            raise ValueError("metric muss ari, nmi, purity, ts, outlier-roc-auc oder outlier-ap sein")
+            raise ValueError("metric must be ari, nmi, purity, ts, outlier-roc-auc, or outlier-ap")
+        if body.get("task") == "outlier" and metric in ("ari", "nmi", "purity", "ts"):
+            raise ValueError("Outliers rank outlier-roc-auc or outlier-ap")
         params["metric"] = metric
     if experiment and search == "off":
-        raise ValueError("ein Experiment braucht eine Suche")
+        raise ValueError("an experiment needs a search")
     algorithms = active_algorithms(body, experiment)
+    params["task"] = "outlier" if algorithms == ["sdostream"] else "cluster"
     params["algorithm"] = algorithms[0]
     params["algorithms"] = algorithms
     params["experiment"] = experiment
     fraction = parse_number(body.get("val_fraction", "0.5"), "val-fraction")
     if experiment and not 0.0 < float(fraction) < 1.0:
-        raise ValueError("val-fraction muss in (0, 1) liegen")
+        raise ValueError("val-fraction must lie in (0, 1)")
     params["val_fraction"] = fraction
     params["test_continue"] = body.get("test_continue") is True
     raw_test_offset = body.get("test_score_offset")
@@ -1389,10 +1420,12 @@ def validate_params(body: dict) -> dict:
         params["arms"] = []
     specs = body.get("specs")
     if not isinstance(specs, dict):
-        raise ValueError("specs fehlt")
+        raise ValueError("specs is missing")
     parsed = []
-    if "sdo" in algorithms:
+    if "sdo" in algorithms or "sdostream" in algorithms:
         for key, flag, integer, core in SPEC_FIELDS:
+            if key in CLUSTER_SPEC_KEYS and "sdo" not in algorithms:
+                continue
             parsed.append(
                 parse_spec(
                     key,
@@ -1425,7 +1458,7 @@ def validate_params(body: dict) -> dict:
             )
         )
     if search != "off" and not any(item["range"] for item in parsed):
-        raise ValueError("mindestens ein Parameter braucht einen Bereich")
+        raise ValueError("at least one parameter needs a range")
     params["specs"] = parsed
     sdo_flags = {flag for _key, flag, _integer, _core in SPEC_FIELDS}
     params["log_scale"] = [item["flag"] for item in parsed if item["log"] and item["flag"] in sdo_flags]
@@ -1437,19 +1470,19 @@ def validate_params(body: dict) -> dict:
         params[name] = parse_number(raw, name, integer=True, bounds=bounds)
     batch = body.get("batch_mode")
     if batch not in ("parallel", "incremental"):
-        raise ValueError("batch-mode muss parallel oder incremental sein")
+        raise ValueError("batch-mode must be parallel or incremental")
     params["batch_mode"] = batch
     ratio = body.get("ratio_agg", "geometric-mean")
     if ratio not in ("geometric-mean", "max", "min", "mean", "median"):
-        raise ValueError("ratio-agg ist ungültig")
+        raise ValueError("ratio-agg is invalid")
     params["ratio_agg"] = ratio
     observe_ratio = body.get("observe_ratio_agg", "geometric-mean")
     if observe_ratio not in ("geometric-mean", "max", "min", "mean", "median"):
-        raise ValueError("observe-ratio-agg ist ungültig")
+        raise ValueError("observe-ratio-agg is invalid")
     params["observe_ratio_agg"] = observe_ratio
     repeat = body.get("repeat_agg", "penalized-median")
     if repeat not in REPEAT_AGG_DEFAULTS:
-        raise ValueError("repeat-agg ist ungültig")
+        raise ValueError("repeat-agg is invalid")
     params["repeat_agg"] = repeat
     params["repeat_agg_param"] = _repeat_param(body.get("repeat_agg_param"), repeat, "repeat-agg-param")
     if params.get("arms"):
@@ -1464,11 +1497,11 @@ def validate_params(body: dict) -> dict:
             "geometric-mean", "max", "min", "mean", "median"
         )
         if value not in allowed:
-            raise ValueError(f"{name} ist ungültig")
+            raise ValueError(f"{name} is invalid")
         params[name] = value
     prob = parse_number(str(body.get("outlier_ref_prob", "0.5")), "outlier-ref-prob")
     if not 0.0 < float(prob) < 1.0:
-        raise ValueError("outlier-ref-prob muss in (0, 1) liegen")
+        raise ValueError("outlier-ref-prob must lie in (0, 1)")
     params["outlier_ref_prob"] = prob
     params["n_repeats"] = parse_number(
         body.get("n_repeats", "1"), "n-repeats", integer=True, bounds=INT_FIELDS["n_repeats"]
@@ -1496,18 +1529,18 @@ def validate_params(body: dict) -> dict:
         )
         value = body.get(name, default)
         if not isinstance(value, bool):
-            raise ValueError(f"{name} muss true oder false sein")
+            raise ValueError(f"{name} must be true or false")
         params[name] = value
     ts_sigma = parse_number(str(body.get("ts_sigma", "1")), "ts-sigma")
     if float(ts_sigma) < 0.0:
-        raise ValueError("ts-sigma muss ≥ 0 sein")
+        raise ValueError("ts-sigma must be >= 0")
     params["ts_sigma"] = ts_sigma
     if params.get("metric") == "ts" and not params["compute_ts"]:
-        raise ValueError("metric ts braucht compute-ts")
+        raise ValueError("metric ts needs compute-ts")
     if params["overwrite"] and params["archive"]:
-        raise ValueError("overwrite und archive gehen nicht zusammen")
+        raise ValueError("overwrite and archive cannot be combined")
     if params["viz"] and params["no_viz"]:
-        raise ValueError("viz und no_viz gehen nicht zusammen")
+        raise ValueError("viz and no_viz cannot be combined")
     trial_out = body.get("trial_out")
     if trial_out is None or trial_out == "":
         params["trial_out"] = None
@@ -1516,7 +1549,8 @@ def validate_params(body: dict) -> dict:
     return params
 
 
-ALGORITHMS = ("sdo", "dbstream", "denstream", "clustream")
+ALGORITHMS = ("sdo", "sdostream", "dbstream", "denstream", "clustream")
+CLUSTER_SPEC_KEYS = {"chi", "zeta", "e", "chi_buffer"}
 
 BASELINE_SPEC_FIELDS = (
     ("dbstream", "clustering_threshold", "clustering-threshold", False, True, False),
@@ -1561,6 +1595,8 @@ REPEAT_AGG_DEFAULTS = {
 
 
 def active_algorithms(body: dict, experiment: bool) -> list[str]:
+    if body.get("task") == "outlier":
+        return ["sdostream"]
     if experiment:
         raw = body.get("algorithms")
         if not isinstance(raw, list):
@@ -1569,7 +1605,7 @@ def active_algorithms(body: dict, experiment: bool) -> list[str]:
         return picked or ["sdo"]
     token = body.get("algorithm") or "sdo"
     if token not in ALGORITHMS:
-        raise ValueError("algorithm muss sdo, dbstream, denstream oder clustream sein")
+        raise ValueError("algorithm must be sdo, sdostream, dbstream, denstream, or clustream")
     return [token]
 
 
@@ -1632,9 +1668,9 @@ def _repeat_param(raw, agg, name):
     value = float(parse_number(str(raw), name))
     if agg == "cvar":
         if not 0.0 < value <= 1.0:
-            raise ValueError(f"{name} für cvar muss in (0, 1] liegen")
+            raise ValueError(f"{name} for cvar must lie in (0, 1]")
     elif value < 0.0:
-        raise ValueError(f"{name} muss ≥ 0 sein")
+        raise ValueError(f"{name} must be >= 0")
     return value
 
 
@@ -1648,18 +1684,18 @@ def parse_arms(raw) -> list[dict]:
     if raw in (None, ""):
         return []
     if not isinstance(raw, list):
-        raise ValueError("arms muss eine Liste sein")
+        raise ValueError("arms must be a list")
     allowed = {key: (levels, is_bool) for key, _short, levels, is_bool in ARM_FIELDS}
     arms = []
     for item in raw:
         if not isinstance(item, dict):
-            raise ValueError("ein Arm muss ein Objekt sein")
+            raise ValueError("an arm must be an object")
         name = str(item.get("name") or "").strip()
         if not name:
-            raise ValueError("ein Arm braucht einen Namen")
+            raise ValueError("an arm needs a name")
         algorithm = item.get("algorithm") or "sdo"
         if algorithm not in ALGORITHMS:
-            raise ValueError("algorithm muss sdo, dbstream, denstream oder clustream sein")
+            raise ValueError("algorithm must be sdo, sdostream, dbstream, denstream, or clustream")
         arm = {"name": name, "algorithm": algorithm}
         for key, (levels, is_bool) in allowed.items():
             if key not in item or item[key] is None:
@@ -1667,11 +1703,11 @@ def parse_arms(raw) -> list[dict]:
             tokens = {token for token, _label in levels}
             if is_bool:
                 if not isinstance(item[key], bool):
-                    raise ValueError(f"{key} muss true oder false sein")
+                    raise ValueError(f"{key} must be true or false")
                 arm[key] = item[key]
             else:
                 if item[key] not in tokens:
-                    raise ValueError(f"{key} ist ungültig")
+                    raise ValueError(f"{key} is invalid")
                 arm[key] = item[key]
         arms.append(arm)
     return arms
@@ -1679,6 +1715,8 @@ def parse_arms(raw) -> list[dict]:
 
 def flag_args(params: dict) -> list[str]:
     args: list[str] = []
+    if params.get("task") == "outlier":
+        args.extend(["--task", "outlier"])
     if params.get("experiment"):
         args.extend(["--experiment", "--val-fraction", str(params.get("val_fraction", "0.5"))])
         args.extend(["--n-experiments", str(params.get("n_experiments", "1"))])
@@ -1695,7 +1733,7 @@ def flag_args(params: dict) -> list[str]:
         )
         if custom:
             args.extend(["--experiment-spec", "out/.experiment-spec.json"])
-    elif params.get("algorithm") and params["algorithm"] != "sdo":
+    elif params.get("algorithm") not in (None, "sdo", "sdostream"):
         args.extend(["--baseline", params["algorithm"]])
     if params["search"] != "off":
         args.extend(
@@ -1825,13 +1863,13 @@ def clean_out_dir(raw: object) -> str:
     if raw is None:
         return "out"
     if not isinstance(raw, str) or not raw.strip():
-        raise ValueError("out-dir fehlt")
+        raise ValueError("out-dir is missing")
     text = raw.strip().replace("\\", "/")
     if text != "out" and not text.startswith("out/"):
-        raise ValueError("out-dir muss unter out/ liegen")
+        raise ValueError("out-dir must be under out/")
     parts = [part for part in text.split("/") if part]
     if any(part == ".." for part in parts):
-        raise ValueError("out-dir muss unter out/ liegen")
+        raise ValueError("out-dir must be under out/")
     return "/".join(parts)
 
 
@@ -1844,7 +1882,7 @@ def report_id_for_target(target: dict) -> str:
 def build_commands(target_ids: list[str], params: dict) -> list[list[str]]:
     catalog = {item["id"]: item for item in scan_targets()}
     if not target_ids:
-        raise ValueError("mindestens ein Datensatz")
+        raise ValueError("at least one dataset")
     unknown = [item for item in target_ids if item not in catalog]
     if unknown:
         raise ValueError("unbekannter Datensatz: " + ", ".join(unknown))
@@ -1890,7 +1928,7 @@ def build_commands(target_ids: list[str], params: dict) -> list[list[str]]:
                 trial = next_einzel_id_at(report_path(report_id_for_target(target)))
             cmd.extend(["--trial-out", trial])
         elif params.get("trial_out") is not None:
-            raise ValueError("trial_out geht nicht mit search")
+            raise ValueError("trial_out cannot be combined with search")
         if experiment_root:
             cmd.extend(["--experiment-dir", experiment_root])
         if target["kind"] == "glob":
@@ -1923,9 +1961,9 @@ def _shard_count(raw: object, name: str) -> int:
     try:
         count = int(raw)
     except (TypeError, ValueError) as exc:
-        raise ValueError(f"{name} muss eine ganze Zahl sein") from exc
+        raise ValueError(f"{name} must be an integer") from exc
     if count < 1 or count > 64:
-        raise ValueError(f"{name} muss in 1…64 liegen")
+        raise ValueError(f"{name} must lie in 1..64")
     return count
 
 
@@ -1979,29 +2017,29 @@ def list_scenario_names() -> list[str]:
 
 def read_scenario(name: str) -> dict:
     if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}", name):
-        raise ValueError("Szenario-Name ungültig")
+        raise ValueError("scenario name is invalid")
     path = ROOT / "ci" / "scenarios" / f"{name}.json"
     if not path.is_file():
-        raise ValueError("Szenario fehlt")
+        raise ValueError("scenario is missing")
     try:
         doc = json.loads(path.read_text(encoding="utf-8"))
     except json.JSONDecodeError as exc:
-        raise ValueError("Szenario-JSON ungültig") from exc
+        raise ValueError("scenario JSON is invalid") from exc
     if not isinstance(doc, dict):
-        raise ValueError("Szenario-JSON ungültig")
+        raise ValueError("scenario JSON is invalid")
     return doc
 
 
 def write_scenario(body: dict, params: dict) -> dict:
     name = str(body.get("scenario") or "").strip()
     if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}", name):
-        raise ValueError("Szenario-Name: Buchstaben, Ziffern, Punkt, Unterstrich, Bindestrich")
+        raise ValueError("scenario name: letters, digits, dot, underscore, hyphen")
     mode = body.get("mode")
     if mode not in ("draft", "dispatch"):
-        raise ValueError("mode muss draft oder dispatch sein")
+        raise ValueError("mode must be draft or dispatch")
     targets = body.get("targets")
     if not isinstance(targets, list) or not targets:
-        raise ValueError("mindestens ein Datensatz")
+        raise ValueError("at least one dataset")
     search = params.get("search", "off")
     sequential = search in ("tpe", "de")
     experiment = bool(params.get("experiment"))
@@ -2027,7 +2065,7 @@ def write_scenario(body: dict, params: dict) -> dict:
         * max(1, len(commands))
     )
     if jobs > 256:
-        raise ValueError(f"Shard-Produkt ist {jobs}; GitHub erlaubt höchstens 256 Jobs")
+        raise ValueError(f"shard product is {jobs}; GitHub allows at most 256 jobs")
     kind = "experiment" if params.get("experiment") else ("search" if search != "off" else "run")
     spec = None
     if params.get("experiment"):
@@ -2038,16 +2076,16 @@ def write_scenario(body: dict, params: dict) -> dict:
             commands = [cmd + ["--experiment-spec", "ci-spec.json"] for cmd in commands]
     form = body.get("form")
     if not isinstance(form, dict):
-        raise ValueError("form fehlt")
+        raise ValueError("form is missing")
     page = form.get("page")
     if page not in ("trial", "random", "optimizer", "experiment"):
-        raise ValueError("form.page ungültig")
+        raise ValueError("form.page is invalid")
     form_targets = form.get("targets")
     if not isinstance(form_targets, list) or not all(isinstance(item, str) for item in form_targets):
-        raise ValueError("form.targets muss eine Liste von Ids sein")
+        raise ValueError("form.targets must be a list of ids")
     form_params = form.get("params")
     if not isinstance(form_params, dict):
-        raise ValueError("form.params fehlt")
+        raise ValueError("form.params is missing")
     doc = {
         "name": name,
         "kind": kind,
@@ -2099,20 +2137,20 @@ def write_scenario(body: dict, params: dict) -> dict:
 
 def build_append_command(report_id: str, extra: int) -> list[str]:
     if extra < 1 or extra > 10_000:
-        raise ValueError("n_trials außerhalb 1…10000")
+        raise ValueError("n_trials is outside 1..10000")
     if report_id.startswith("archive/"):
-        raise ValueError("archivierte Suche lässt sich nicht verlängern")
+        raise ValueError("an archived search cannot be extended")
     folder = report_folder(report_id)
     argv_path = folder / "search_argv.txt"
     if not argv_path.is_file():
-        raise ValueError("search_argv.txt fehlt; diese Suche kann nicht verlängert werden")
+        raise ValueError("search_argv.txt is missing; this search cannot be extended")
     args = [line.strip() for line in argv_path.read_text(encoding="utf-8").splitlines() if line.strip()]
     try:
         mode = args[args.index("--search") + 1]
     except (ValueError, IndexError) as exc:
-        raise ValueError("gespeicherte Suche hat kein --search") from exc
+        raise ValueError("the stored search has no --search") from exc
     if mode != "random":
-        raise ValueError("nur Random-Suchen lassen sich verlängern")
+        raise ValueError("only random searches can be extended")
     cleaned: list[str] = []
     skip_value = False
     for arg in args:
@@ -2132,7 +2170,7 @@ def build_append_command(report_id: str, extra: int) -> list[str]:
 def start_commands(commands: list[list[str]]) -> dict:
     with STATE.lock:
         if STATE.running:
-            raise RuntimeError("es läuft bereits eine Auswertung")
+            raise RuntimeError("an evaluation is already running")
         STATE.running = True
         STATE.run_seq += 1
         STATE.commands = commands
@@ -2245,7 +2283,7 @@ class Handler(SimpleHTTPRequestHandler):
         if path.startswith("/api/scenarios/"):
             name = path.removeprefix("/api/scenarios/")
             if "/" in name:
-                self.end_json(404, {"error": "unbekannt"})
+                self.end_json(404, {"error": "unknown"})
                 return
             try:
                 self.end_json(200, read_scenario(name))
@@ -2260,6 +2298,14 @@ class Handler(SimpleHTTPRequestHandler):
             return
         if path == "/api/settings":
             self.end_json(200, {"data_dir": str(data_dir()), "out_dir": str(out_dir())})
+            return
+        if path == "/api/browse":
+            query = parse_qs(urlparse(self.path).query)
+            raw = (query.get("path") or [""])[0].strip()
+            try:
+                self.end_json(200, browse_dirs(raw))
+            except ValueError as exc:
+                self.end_json(400, {"error": str(exc)})
             return
         if path == "/api/reports":
             self.end_json(200, {"reports": list_reports()})
@@ -2277,7 +2323,7 @@ class Handler(SimpleHTTPRequestHandler):
             query = parse_qs(urlparse(self.path).query)
             report_id = (query.get("report_id") or [""])[0]
             if not report_id.strip():
-                self.end_json(400, {"error": "report_id fehlt"})
+                self.end_json(400, {"error": "report_id is missing"})
                 return
             try:
                 text = read_ui_log(report_id)
@@ -2358,12 +2404,12 @@ class Handler(SimpleHTTPRequestHandler):
         if path == "/api/form":
             length = int(self.headers.get("Content-Length", "0") or "0")
             if length > FORM_STATE_MAX:
-                self.end_json(400, {"error": "Anfrage zu groß"})
+                self.end_json(400, {"error": "request is too large"})
                 return
             try:
                 body = json.loads(self.rfile.read(length).decode("utf-8"))
             except (UnicodeDecodeError, json.JSONDecodeError):
-                self.end_json(400, {"error": "JSON ungültig"})
+                self.end_json(400, {"error": "invalid JSON"})
                 return
             state = normalize_form_state(body)
             try:
@@ -2376,20 +2422,20 @@ class Handler(SimpleHTTPRequestHandler):
         if path == "/api/ui-log":
             length = int(self.headers.get("Content-Length", "0") or "0")
             if length > 80_000:
-                self.end_json(400, {"error": "Anfrage zu groß"})
+                self.end_json(400, {"error": "request is too large"})
                 return
             try:
                 body = json.loads(self.rfile.read(length).decode("utf-8"))
             except (UnicodeDecodeError, json.JSONDecodeError):
-                self.end_json(400, {"error": "JSON ungültig"})
+                self.end_json(400, {"error": "invalid JSON"})
                 return
             if not isinstance(body, dict):
-                self.end_json(400, {"error": "JSON-Objekt erwartet"})
+                self.end_json(400, {"error": "JSON object expected"})
                 return
             report_id = body.get("report_id")
             text = body.get("text")
             if not isinstance(report_id, str) or not report_id.strip():
-                self.end_json(400, {"error": "report_id fehlt"})
+                self.end_json(400, {"error": "report_id is missing"})
                 return
             try:
                 merged = append_ui_log(report_id.strip(), text)
@@ -2404,20 +2450,20 @@ class Handler(SimpleHTTPRequestHandler):
         if path == "/api/active-trial":
             length = int(self.headers.get("Content-Length", "0") or "0")
             if length > 4096:
-                self.end_json(400, {"error": "Anfrage zu groß"})
+                self.end_json(400, {"error": "request is too large"})
                 return
             try:
                 body = json.loads(self.rfile.read(length).decode("utf-8"))
             except (UnicodeDecodeError, json.JSONDecodeError):
-                self.end_json(400, {"error": "JSON ungültig"})
+                self.end_json(400, {"error": "invalid JSON"})
                 return
             if not isinstance(body, dict):
-                self.end_json(400, {"error": "JSON-Objekt erwartet"})
+                self.end_json(400, {"error": "JSON object expected"})
                 return
             report_id = body.get("report_id")
             trial = body.get("trial")
             if not isinstance(report_id, str) or not report_id.strip():
-                self.end_json(400, {"error": "report_id fehlt"})
+                self.end_json(400, {"error": "report_id is missing"})
                 return
             try:
                 tid = parse_trial_id(trial)
@@ -2433,20 +2479,20 @@ class Handler(SimpleHTTPRequestHandler):
         if path == "/api/trial/delete":
             length = int(self.headers.get("Content-Length", "0") or "0")
             if length > 4096:
-                self.end_json(400, {"error": "Anfrage zu groß"})
+                self.end_json(400, {"error": "request is too large"})
                 return
             try:
                 body = json.loads(self.rfile.read(length).decode("utf-8"))
             except (UnicodeDecodeError, json.JSONDecodeError):
-                self.end_json(400, {"error": "JSON ungültig"})
+                self.end_json(400, {"error": "invalid JSON"})
                 return
             if not isinstance(body, dict):
-                self.end_json(400, {"error": "JSON-Objekt erwartet"})
+                self.end_json(400, {"error": "JSON object expected"})
                 return
             report_id = body.get("report_id")
             trial = body.get("trial")
             if not isinstance(report_id, str) or not report_id.strip():
-                self.end_json(400, {"error": "report_id fehlt"})
+                self.end_json(400, {"error": "report_id is missing"})
                 return
             try:
                 tid = parse_trial_id(trial)
@@ -2455,35 +2501,35 @@ class Handler(SimpleHTTPRequestHandler):
                 self.end_json(400, {"error": str(exc)})
                 return
             except OSError as exc:
-                self.end_json(500, {"error": f"Löschen fehlgeschlagen: {exc}"})
+                self.end_json(500, {"error": f"delete failed: {exc}"})
                 return
             self.end_json(200, {"report_id": report_id.strip(), "trial": tid})
             return
         if path in ("/api/report/archive", "/api/report/restore", "/api/report/delete-search", "/api/experiment/archive", "/api/experiment/restore", "/api/experiment/delete", "/api/settings"):
             length = int(self.headers.get("Content-Length", "0") or "0")
             if length > 8192:
-                self.end_json(400, {"error": "Anfrage zu groß"})
+                self.end_json(400, {"error": "request is too large"})
                 return
             try:
                 body = json.loads(self.rfile.read(length).decode("utf-8")) if length else {}
             except (UnicodeDecodeError, json.JSONDecodeError):
-                self.end_json(400, {"error": "JSON ungültig"})
+                self.end_json(400, {"error": "invalid JSON"})
                 return
             if not isinstance(body, dict):
-                self.end_json(400, {"error": "JSON-Objekt erwartet"})
+                self.end_json(400, {"error": "JSON object expected"})
                 return
             try:
                 if path == "/api/settings":
                     data_raw = body.get("data_dir")
                     out_raw = body.get("out_dir")
                     if not isinstance(data_raw, str) or not data_raw.strip():
-                        raise ValueError("Datenpfad fehlt")
+                        raise ValueError("data path is missing")
                     if not isinstance(out_raw, str) or not out_raw.strip():
-                        raise ValueError("Berichtspfad fehlt")
+                        raise ValueError("report path is missing")
                     data = Path(data_raw).expanduser().resolve()
                     out = Path(out_raw).expanduser().resolve()
                     if not data.is_dir():
-                        raise ValueError("Datenpfad ist kein Verzeichnis")
+                        raise ValueError("data path is not a directory")
                     out.mkdir(parents=True, exist_ok=True)
                     save_settings(data, out)
                     self.end_json(200, {"data_dir": str(data), "out_dir": str(out)})
@@ -2491,30 +2537,30 @@ class Handler(SimpleHTTPRequestHandler):
                 if path == "/api/report/archive":
                     report_id = body.get("report_id")
                     if not isinstance(report_id, str) or not report_id.strip():
-                        raise ValueError("report_id fehlt")
+                        raise ValueError("report_id is missing")
                     dest = archive_search(report_id.strip())
                     self.end_json(200, {"archived": dest})
                     return
                 if path == "/api/report/restore":
                     report_id = body.get("report_id")
                     if not isinstance(report_id, str) or not report_id.strip():
-                        raise ValueError("report_id fehlt")
+                        raise ValueError("report_id is missing")
                     displaced = body.get("displaced")
                     if displaced is not None and displaced not in ("archive", "delete"):
-                        raise ValueError("displaced unbekannt")
+                        raise ValueError("displaced is unknown")
                     dest = restore_search(report_id.strip(), displaced)
                     self.end_json(200, {"restored": dest})
                     return
                 if path == "/api/report/delete-search":
                     report_id = body.get("report_id")
                     if not isinstance(report_id, str) or not report_id.strip():
-                        raise ValueError("report_id fehlt")
+                        raise ValueError("report_id is missing")
                     delete_search(report_id.strip())
                     self.end_json(200, {"deleted": report_id.strip()})
                     return
                 exp_id = body.get("id")
                 if not isinstance(exp_id, str) or not exp_id.strip():
-                    raise ValueError("id fehlt")
+                    raise ValueError("id is missing")
                 if path == "/api/experiment/archive":
                     dest = archive_experiment(exp_id.strip())
                     self.end_json(200, {"archived": dest})
@@ -2522,7 +2568,7 @@ class Handler(SimpleHTTPRequestHandler):
                 if path == "/api/experiment/restore":
                     displaced = body.get("displaced")
                     if displaced is not None and displaced not in ("archive", "delete"):
-                        raise ValueError("displaced unbekannt")
+                        raise ValueError("displaced is unknown")
                     dest = restore_experiment(exp_id.strip(), displaced)
                     self.end_json(200, {"restored": dest})
                     return
@@ -2538,23 +2584,23 @@ class Handler(SimpleHTTPRequestHandler):
         if path == "/api/search/append":
             length = int(self.headers.get("Content-Length", "0") or "0")
             if length > 4096:
-                self.end_json(400, {"error": "Anfrage zu groß"})
+                self.end_json(400, {"error": "request is too large"})
                 return
             try:
                 body = json.loads(self.rfile.read(length).decode("utf-8"))
             except (UnicodeDecodeError, json.JSONDecodeError):
-                self.end_json(400, {"error": "JSON ungültig"})
+                self.end_json(400, {"error": "invalid JSON"})
                 return
             if not isinstance(body, dict):
-                self.end_json(400, {"error": "JSON-Objekt erwartet"})
+                self.end_json(400, {"error": "JSON object expected"})
                 return
             report_id = body.get("report_id")
             extra = body.get("n_trials")
             if not isinstance(report_id, str) or not report_id.strip():
-                self.end_json(400, {"error": "report_id fehlt"})
+                self.end_json(400, {"error": "report_id is missing"})
                 return
             if isinstance(extra, bool) or not isinstance(extra, int):
-                self.end_json(400, {"error": "n_trials muss eine ganze Zahl sein"})
+                self.end_json(400, {"error": "n_trials must be an integer"})
                 return
             try:
                 command = build_append_command(report_id.strip(), extra)
@@ -2570,15 +2616,15 @@ class Handler(SimpleHTTPRequestHandler):
         if path == "/api/scenario":
             length = int(self.headers.get("Content-Length", "0") or "0")
             if length > 1_000_000:
-                self.end_json(400, {"error": "Anfrage zu groß"})
+                self.end_json(400, {"error": "request is too large"})
                 return
             try:
                 body = json.loads(self.rfile.read(length).decode("utf-8"))
             except json.JSONDecodeError:
-                self.end_json(400, {"error": "JSON ungültig"})
+                self.end_json(400, {"error": "invalid JSON"})
                 return
             if not isinstance(body, dict):
-                self.end_json(400, {"error": "JSON-Objekt erwartet"})
+                self.end_json(400, {"error": "JSON object expected"})
                 return
             try:
                 body = apply_replay_trial(body)
@@ -2590,26 +2636,26 @@ class Handler(SimpleHTTPRequestHandler):
             self.end_json(200, result)
             return
         if path != "/api/run":
-            self.end_json(404, {"error": "unbekannt"})
+            self.end_json(404, {"error": "unknown"})
             return
         length = int(self.headers.get("Content-Length", "0") or "0")
         if length > 65_536:
-            self.end_json(400, {"error": "Anfrage zu groß"})
+            self.end_json(400, {"error": "request is too large"})
             return
         try:
             body = json.loads(self.rfile.read(length).decode("utf-8"))
         except json.JSONDecodeError:
-            self.end_json(400, {"error": "JSON ungültig"})
+            self.end_json(400, {"error": "invalid JSON"})
             return
         if not isinstance(body, dict):
-            self.end_json(400, {"error": "JSON-Objekt erwartet"})
+            self.end_json(400, {"error": "JSON object expected"})
             return
         try:
             body = apply_replay_trial(body)
             params = validate_params(body)
             targets = body.get("targets")
             if not isinstance(targets, list) or not all(isinstance(item, str) for item in targets):
-                raise ValueError("targets muss eine Liste von Ids sein")
+                raise ValueError("targets must be a list of ids")
             commands = build_commands(targets, params)
         except ValueError as exc:
             self.end_json(400, {"error": str(exc)})
@@ -2634,9 +2680,9 @@ def stop_run() -> None:
 def main() -> None:
     load_settings()
     if not data_dir().is_dir():
-        raise SystemExit(f"Datenverzeichnis fehlt: {data_dir()}")
+        raise SystemExit(f"data directory is missing: {data_dir()}")
     server = ThreadingHTTPServer((HOST, PORT), Handler)
-    print(f"sdo-eval Oberfläche: http://{HOST}:{PORT}/viz/")
+    print(f"sdo-eval dashboard: http://{HOST}:{PORT}/viz/")
     try:
         server.serve_forever()
     except KeyboardInterrupt:
