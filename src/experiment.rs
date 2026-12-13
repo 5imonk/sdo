@@ -57,7 +57,7 @@ pub fn load_spec(path: &Path) -> Result<Vec<ArmSpec>> {
         }
         if crate::baselines::search::Algorithm::parse(&arm.algorithm).is_err() {
             bail!(
-                "arm {}: algorithm `{}` is not implemented (sdo, dbstream, denstream, clustream)",
+                "arm {}: algorithm `{}` is not implemented (sdo, sdostream, dbstream, denstream, clustream)",
                 arm.name,
                 arm.algorithm
             );

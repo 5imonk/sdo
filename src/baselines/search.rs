@@ -27,6 +27,8 @@ const XI: usize = 10;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Algorithm {
     Sdo,
+    /// Outlier scores only. Not a cluster baseline; search uses the stream fields.
+    Sdostream,
     Dbstream,
     Denstream,
     Clustream,
@@ -36,11 +38,12 @@ impl Algorithm {
     pub fn parse(text: &str) -> Result<Self> {
         match text {
             "sdo" => Ok(Self::Sdo),
+            "sdostream" => Ok(Self::Sdostream),
             "dbstream" => Ok(Self::Dbstream),
             "denstream" => Ok(Self::Denstream),
             "clustream" => Ok(Self::Clustream),
             other => bail!(
-                "algorithm `{other}` is not implemented (sdo, dbstream, denstream, clustream)"
+                "algorithm `{other}` is not implemented (sdo, sdostream, dbstream, denstream, clustream)"
             ),
         }
     }
@@ -48,6 +51,7 @@ impl Algorithm {
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Sdo => "sdo",
+            Self::Sdostream => "sdostream",
             Self::Dbstream => "dbstream",
             Self::Denstream => "denstream",
             Self::Clustream => "clustream",
@@ -194,7 +198,9 @@ impl BaselineParams {
 
 pub fn build_space(algorithm: Algorithm, cli: &CliBaseline) -> Result<BaselineSpace> {
     let dims = match algorithm {
-        Algorithm::Sdo => bail!("sdo does not use the baseline search space"),
+        Algorithm::Sdo | Algorithm::Sdostream => {
+            bail!("sdo and sdostream do not use the baseline search space")
+        }
         Algorithm::Dbstream => vec![
             float_dim(
                 "clustering_threshold",
@@ -493,7 +499,7 @@ impl Missing for Option<f64> {
 
 pub fn detail_columns(algorithm: Algorithm) -> Vec<String> {
     match algorithm {
-        Algorithm::Sdo => Vec::new(),
+        Algorithm::Sdo | Algorithm::Sdostream => Vec::new(),
         Algorithm::Dbstream => [
             "clustering_threshold",
             "fading_factor",
@@ -533,7 +539,7 @@ pub fn detail_columns(algorithm: Algorithm) -> Vec<String> {
 
 pub fn detail_values(algorithm: Algorithm, resolved: &ResolvedBaseline) -> Vec<f64> {
     match algorithm {
-        Algorithm::Sdo => Vec::new(),
+        Algorithm::Sdo | Algorithm::Sdostream => Vec::new(),
         Algorithm::Dbstream => vec![
             resolved.clustering_threshold,
             resolved.fading_factor,

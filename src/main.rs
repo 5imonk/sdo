@@ -3,7 +3,7 @@ use clap::{ArgAction, Parser, ValueEnum};
 use rand::Rng;
 use rand::SeedableRng;
 use rand_chacha::ChaCha8Rng;
-use sdostream::OutlierScoreMode;
+use sdostream::{OutlierScoreMode, SdoStream, SdoStreamConfig};
 use sdostream_clust::{
     ComplementarityRatioAgg, InitialCounts, InitialModelSpec, InitialPoints, ObserverScatterPoint,
     SampleRepair, SdoStreamClust, SdoStreamClustConfig, StreamBatchMode, UNASSIGNED_LABEL,
@@ -25,7 +25,7 @@ use grid::{
 };
 use metrics::{
     outlier_detection_after, scores_after, temporal_silhouette, unique_pred_over_time,
-    window_scores, TsParams,
+    window_scores, ClusterScores, TsParams,
 };
 use report::{
     load_prior_trials, plot_clusters_over_time, plot_label_hist, plot_scores_over_time,
@@ -89,6 +89,22 @@ impl RatioAgg {
             Self::Mean => ComplementarityRatioAgg::Mean,
             Self::Median => ComplementarityRatioAgg::Median,
             Self::GeometricMean => ComplementarityRatioAgg::GeometricMean,
+        }
+    }
+}
+
+/// Clustering or outlier detection. Outlier runs SDOstream and ranks ROC-AUC by default.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+enum TaskArg {
+    Cluster,
+    Outlier,
+}
+
+impl TaskArg {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Cluster => "cluster",
+            Self::Outlier => "outlier",
         }
     }
 }
@@ -243,7 +259,10 @@ struct Args {
     /// CluStream initial-center mean. Unset searches `[0, 1]`.
     #[arg(long)]
     clu_mu: Option<FloatSpec>,
-    /// Set by an experiment arm: `sdo`, `dbstream`, `denstream`, or `clustream`.
+    /// `cluster` scores SDOstream-clust or a cluster baseline. `outlier` scores SDOstream only.
+    #[arg(long, value_enum, default_value = "cluster")]
+    task: TaskArg,
+    /// Set by an experiment arm: `sdo`, `sdostream`, `dbstream`, `denstream`, or `clustream`.
     #[arg(skip)]
     algorithm: String,
 
@@ -642,7 +661,12 @@ fn search_space(args: &Args) -> Result<SearchSpace> {
         chi_buffer: args.chi_buffer.clone(),
         e: args.e.clone(),
     };
-    if args.search.is_some() {
+    if args.task == TaskArg::Outlier {
+        space.chi = FloatSpec::Fixed(0.15);
+        space.zeta = FloatSpec::Fixed(0.5);
+        space.chi_buffer = FloatSpec::Fixed(1.0);
+        space.e = UsizeSpec::Fixed(3);
+    } else if args.search.is_some() {
         space.ensure_relative_chi_buffer()?;
     }
     if !args.log_scale.is_empty() {
@@ -917,7 +941,9 @@ fn eval_baseline_file(
     let detail = baselines::search::detail_values(params.algorithm, &resolved);
     let t0 = Instant::now();
     let y_pred = match baselines::search::Algorithm::parse(&args.algorithm)? {
-        baselines::search::Algorithm::Sdo => bail!("baseline eval was called for sdo"),
+        baselines::search::Algorithm::Sdo | baselines::search::Algorithm::Sdostream => {
+            bail!("baseline eval was called for {}", args.algorithm)
+        }
         baselines::search::Algorithm::Dbstream => {
             let mut model = baselines::DbStream::new(
                 resolved.clustering_threshold,
@@ -1027,6 +1053,18 @@ fn eval_file_with_preds(
     };
     let n_features = table.n_features;
     let n_rows = table.n_rows;
+    if args.algorithm == "sdostream" {
+        return eval_outlier_loaded(
+            args,
+            hp,
+            path,
+            seed,
+            table,
+            &col_min,
+            &col_max,
+            score_offset,
+        );
+    }
     let mut config =
         SdoStreamClustConfig::new(hp.k, hp.x, hp.rho, seed, hp.t, n_features, hp.chi, hp.zeta)
             .with_e(hp.e)
@@ -1198,6 +1236,105 @@ fn eval_file_with_preds(
     })
 }
 
+fn eval_outlier_loaded(
+    args: &Args,
+    hp: &HParams,
+    path: &Path,
+    seed: u64,
+    table: arff::ArffTable,
+    col_min: &[f64],
+    col_max: &[f64],
+    score_offset: usize,
+) -> Result<FileEval> {
+    let n_features = table.n_features;
+    let n_rows = table.n_rows;
+    let (weighted_sampling, weighted_observe) = args.ipw_flags();
+    let mut config = SdoStreamConfig::new(hp.k, hp.x, hp.rho, seed, hp.t, n_features)
+        .with_target_sampling_rate(hp.target_sampling_rate)
+        .with_sample_neutral_ratio(hp.neutral_ratio)
+        .with_sample_max_weight(hp.max_weight)
+        .with_observe_neutral_ratio(hp.observe_neutral_ratio)
+        .with_observe_max_weight(hp.observe_max_weight)
+        .with_outlier_score_mode(args.outlier_score.to_lib())
+        .with_absolute_outlier_agg(args.absolute_outlier_agg.to_lib())
+        .with_relative_outlier_agg(args.relative_outlier_agg.to_lib())
+        .with_outlier_ref_prob(args.outlier_ref_prob)
+        .with_outlier_ref_ratio(hp.outlier_ref_ratio)
+        .with_importance_weighted_sampling(weighted_sampling)
+        .with_importance_weighted_observe(weighted_observe)
+        .with_sample_repair(args.sample_repair.to_lib())
+        .with_sample_ratio_agg(args.ratio_agg.to_lib())
+        .with_observe_ratio_agg(args.observe_ratio_agg.to_lib());
+    if let Some(init_path) = &args.initial_points {
+        config = config.with_initial(initial_spec(
+            init_path, hp.k, n_features, col_min, col_max,
+        )?);
+    }
+    if let Some(mode) = batch_mode(args)? {
+        config = config.with_batch_mode(mode);
+    }
+    let mut model = SdoStream::new(config).context("construct SdoStream")?;
+    let t0 = Instant::now();
+    if args.reverse_warmup {
+        let rev_features = reverse_row_major(&table.features, n_rows, n_features);
+        let times_rev: Vec<f64> = (1..=n_rows).map(|i| i as f64).collect();
+        model
+            .learn(&rev_features, n_rows, Some(&times_rev))
+            .context("reverse warmup learn")?;
+    }
+    let times_fwd: Vec<f64> = if args.reverse_warmup {
+        ((n_rows + 1)..=(2 * n_rows)).map(|i| i as f64).collect()
+    } else {
+        (1..=n_rows).map(|i| i as f64).collect()
+    };
+    let outcomes = model
+        .learn(&table.features, n_rows, Some(&times_fwd))
+        .context("learn")?;
+    let elapsed = t0.elapsed();
+    let relative_scores: Vec<f64> = outcomes
+        .iter()
+        .map(|o| o.scores.relative.unwrap_or(f64::NAN))
+        .collect();
+    let scores_vec: Vec<f64> = outcomes
+        .iter()
+        .map(|o| o.scores.absolute.or(o.scores.relative).unwrap_or(f64::NAN))
+        .collect();
+    let n_noise_true = table.labels.iter().filter(|&&l| l == -1).count();
+    let n_eval = table.labels.iter().filter(|&&l| l != -1).count();
+    let outliers = outlier_detection_after(&table.labels, &relative_scores, score_offset);
+    let y_pred = vec![0_i64; n_rows];
+    Ok(FileEval {
+        eval: PointEval {
+            rel_path: rel_display(&args.data_dir, path),
+            n_rows,
+            n_features,
+            n_noise_true,
+            n_unassigned: 0,
+            scores: ClusterScores {
+                n_eval,
+                ari: f64::NAN,
+                nmi: f64::NAN,
+                purity: f64::NAN,
+                ts: f64::NAN,
+                n_pred_clusters: 0,
+                n_true_clusters: 0,
+            },
+            outlier_roc_auc: outliers.roc_auc,
+            outlier_ap: outliers.average_precision,
+            window: None,
+            elapsed_s: elapsed.as_secs_f64(),
+        },
+        y_true: table.labels.clone(),
+        y_pred,
+        scores_vec,
+        viz_features: table.features.clone(),
+        viz_y_true: table.labels.clone(),
+        viz_y_pred: vec![0; n_rows],
+        viz_frames: None,
+        warmup_n: 0,
+    })
+}
+
 fn run_one(
     args: &Args,
     hp: &HParams,
@@ -1229,8 +1366,16 @@ fn write_file_artifacts(
     let clusters_svg = plots_dir.join(format!("{stem}_clusters.svg"));
     let scores_svg = plots_dir.join(format!("{stem}_scores.svg"));
 
-    plot_label_hist(&hist_svg, &fe.y_pred)?;
-    plot_clusters_over_time(&clusters_svg, &unique_pred_over_time(&fe.y_pred, 400))?;
+    let outlier = args.algorithm == "sdostream";
+    if outlier {
+        report::plot_score_hist(&hist_svg, &fe.scores_vec)?;
+    } else {
+        plot_label_hist(&hist_svg, &fe.y_pred)?;
+        plot_clusters_over_time(&clusters_svg, &unique_pred_over_time(&fe.y_pred, 400))?;
+    }
+    if outlier {
+        plot_clusters_over_time(&clusters_svg, &[])?;
+    }
     plot_scores_over_time(&scores_svg, &fe.scores_vec, 400)?;
 
     let scatter_html = if no_viz {
@@ -1256,17 +1401,26 @@ fn write_file_artifacts(
             viz_step,
             fe.warmup_n,
             fe.viz_frames.as_deref(),
+            outlier.then_some(fe.scores_vec.as_slice()),
         )?;
         Some(scatter_path)
     };
 
     if args.write_predictions {
-        write_predictions(
-            &plots_dir.join(format!("{stem}_predictions.csv")),
-            &fe.y_true,
-            &fe.y_pred,
-            &fe.scores_vec,
-        )?;
+        if outlier {
+            report::write_score_predictions(
+                &plots_dir.join(format!("{stem}_predictions.csv")),
+                &fe.y_true,
+                &fe.scores_vec,
+            )?;
+        } else {
+            write_predictions(
+                &plots_dir.join(format!("{stem}_predictions.csv")),
+                &fe.y_true,
+                &fe.y_pred,
+                &fe.scores_vec,
+            )?;
+        }
     }
 
     if !no_viz {
@@ -1636,7 +1790,7 @@ fn run_search(args: &Args, files: &[PathBuf], report_root: &Path) -> Result<()> 
     };
     let nested = report_root.join(algo).join(mode.as_str());
     fs::create_dir_all(&nested).with_context(|| format!("mkdir {}", nested.display()))?;
-    if args.algorithm == "sdo" {
+    if args.algorithm == "sdo" || args.algorithm == "sdostream" {
         run_search_into(args, files, &nested, None, None).map(|_| ())
     } else {
         run_baseline_search_into(args, files, &nested, None, None).map(|_| ())
@@ -2712,6 +2866,12 @@ fn hp_brief(h: &HParams) -> String {
 
 fn apply_arm(args: &Args, arm: &experiment::ArmSpec) -> Result<Args> {
     baselines::search::Algorithm::parse(&arm.algorithm)?;
+    if args.task == TaskArg::Outlier && arm.algorithm != "sdostream" {
+        bail!("--task outlier arms must use algorithm sdostream");
+    }
+    if args.task == TaskArg::Cluster && arm.algorithm == "sdostream" {
+        bail!("sdostream belongs to --task outlier");
+    }
     let mut out = args.clone();
     out.algorithm = arm.algorithm.clone();
     if let Some(v) = arm.weighted_sampling {
@@ -3340,6 +3500,8 @@ fn run_baseline_einzel(
         args.weight_labels_by_fit,
         args.outlier_ref_prob,
         args.reverse_warmup,
+        args.task.as_str(),
+        &args.algorithm,
     )?;
     fs::write(write_root.join("params.txt"), params.brief())?;
     let become_active = trial.is_einzel() || args.activate;
@@ -3362,10 +3524,28 @@ fn run_baseline_einzel(
 fn main() -> Result<()> {
     let mut args = Args::parse();
     if args.algorithm.is_empty() {
-        args.algorithm = args
-            .baseline
-            .map(|kind| kind.as_str().to_string())
-            .unwrap_or_else(|| "sdo".to_string());
+        args.algorithm = if args.task == TaskArg::Outlier {
+            "sdostream".to_string()
+        } else {
+            args.baseline
+                .map(|kind| kind.as_str().to_string())
+                .unwrap_or_else(|| "sdo".to_string())
+        };
+    }
+    if args.task == TaskArg::Outlier {
+        if args.baseline.is_some() || args.algorithm != "sdostream" {
+            bail!("--task outlier only runs sdostream");
+        }
+        let metric_set = std::env::args().any(|arg| arg == "--metric" || arg.starts_with("--metric="));
+        if !metric_set {
+            args.metric = RankMetric::OutlierRocAuc;
+        } else if matches!(
+            args.metric,
+            RankMetric::Ari | RankMetric::Nmi | RankMetric::Purity | RankMetric::Ts
+        ) {
+            bail!("--task outlier ranks outlier-roc-auc or outlier-ap");
+        }
+        args.compute_ts = false;
     }
     if args.n_repeats == 0 {
         bail!("--n-repeats must be > 0");
@@ -3505,6 +3685,8 @@ fn main() -> Result<()> {
             args.weight_labels_by_fit,
             args.outlier_ref_prob,
             args.reverse_warmup,
+            args.task.as_str(),
+            &args.algorithm,
         )?;
         let become_active = trial.is_einzel() || args.activate;
         if become_active {
@@ -3665,6 +3847,8 @@ fn main() -> Result<()> {
         args.weight_labels_by_fit,
         args.outlier_ref_prob,
         args.reverse_warmup,
+        args.task.as_str(),
+        &args.algorithm,
     )?;
     if trial.is_einzel() {
         record_einzel_search(
