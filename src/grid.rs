@@ -100,9 +100,26 @@ pub enum RankMetric {
     Ari,
     Nmi,
     Purity,
+    VMeasure,
+    MacroF1,
+    Ami,
+    Cmm,
     OutlierRocAuc,
     OutlierAp,
+    OutlierPAtK,
+    OutlierTprAtFpr,
     Ts,
+    HAri,
+    HNmi,
+    HPurity,
+    HVMeasure,
+    HMacroF1,
+    HAmi,
+    HCmm,
+    HOutlierRocAuc,
+    HOutlierAp,
+    HOutlierPAtK,
+    HOutlierTprAtFpr,
 }
 
 impl FromStr for RankMetric {
@@ -113,12 +130,27 @@ impl FromStr for RankMetric {
             "ari" => Ok(Self::Ari),
             "nmi" => Ok(Self::Nmi),
             "purity" => Ok(Self::Purity),
+            "v-measure" => Ok(Self::VMeasure),
+            "macro-f1" => Ok(Self::MacroF1),
+            "ami" => Ok(Self::Ami),
+            "cmm" => Ok(Self::Cmm),
             "outlier-roc-auc" => Ok(Self::OutlierRocAuc),
             "outlier-ap" => Ok(Self::OutlierAp),
+            "outlier-p-at-k" => Ok(Self::OutlierPAtK),
+            "outlier-tpr-at-fpr" => Ok(Self::OutlierTprAtFpr),
             "ts" => Ok(Self::Ts),
-            other => Err(format!(
-                "metric must be ari, nmi, purity, ts, outlier-roc-auc, or outlier-ap, got {other}"
-            )),
+            "h-ari" => Ok(Self::HAri),
+            "h-nmi" => Ok(Self::HNmi),
+            "h-purity" => Ok(Self::HPurity),
+            "h-v-measure" => Ok(Self::HVMeasure),
+            "h-macro-f1" => Ok(Self::HMacroF1),
+            "h-ami" => Ok(Self::HAmi),
+            "h-cmm" => Ok(Self::HCmm),
+            "h-outlier-roc-auc" => Ok(Self::HOutlierRocAuc),
+            "h-outlier-ap" => Ok(Self::HOutlierAp),
+            "h-outlier-p-at-k" => Ok(Self::HOutlierPAtK),
+            "h-outlier-tpr-at-fpr" => Ok(Self::HOutlierTprAtFpr),
+            other => Err(format!("unknown metric {other}")),
         }
     }
 }
@@ -129,22 +161,76 @@ impl RankMetric {
             Self::Ari => "ari",
             Self::Nmi => "nmi",
             Self::Purity => "purity",
+            Self::VMeasure => "v-measure",
+            Self::MacroF1 => "macro-f1",
+            Self::Ami => "ami",
+            Self::Cmm => "cmm",
             Self::OutlierRocAuc => "outlier-roc-auc",
             Self::OutlierAp => "outlier-ap",
+            Self::OutlierPAtK => "outlier-p-at-k",
+            Self::OutlierTprAtFpr => "outlier-tpr-at-fpr",
             Self::Ts => "ts",
+            Self::HAri => "h-ari",
+            Self::HNmi => "h-nmi",
+            Self::HPurity => "h-purity",
+            Self::HVMeasure => "h-v-measure",
+            Self::HMacroF1 => "h-macro-f1",
+            Self::HAmi => "h-ami",
+            Self::HCmm => "h-cmm",
+            Self::HOutlierRocAuc => "h-outlier-roc-auc",
+            Self::HOutlierAp => "h-outlier-ap",
+            Self::HOutlierPAtK => "h-outlier-p-at-k",
+            Self::HOutlierTprAtFpr => "h-outlier-tpr-at-fpr",
         }
+    }
+
+    /// Column stem in the CSVs (`outlier_roc_auc`, `h_ari`).
+    pub fn csv_key(self) -> &'static str {
+        match self {
+            Self::Ari => "ari",
+            Self::Nmi => "nmi",
+            Self::Purity => "purity",
+            Self::VMeasure => "v_measure",
+            Self::MacroF1 => "macro_f1",
+            Self::Ami => "ami",
+            Self::Cmm => "cmm",
+            Self::OutlierRocAuc => "outlier_roc_auc",
+            Self::OutlierAp => "outlier_ap",
+            Self::OutlierPAtK => "outlier_p_at_k",
+            Self::OutlierTprAtFpr => "outlier_tpr_at_fpr",
+            Self::Ts => "ts",
+            Self::HAri => "h_ari",
+            Self::HNmi => "h_nmi",
+            Self::HPurity => "h_purity",
+            Self::HVMeasure => "h_v_measure",
+            Self::HMacroF1 => "h_macro_f1",
+            Self::HAmi => "h_ami",
+            Self::HCmm => "h_cmm",
+            Self::HOutlierRocAuc => "h_outlier_roc_auc",
+            Self::HOutlierAp => "h_outlier_ap",
+            Self::HOutlierPAtK => "h_outlier_p_at_k",
+            Self::HOutlierTprAtFpr => "h_outlier_tpr_at_fpr",
+        }
+    }
+
+    pub fn is_outlier(self) -> bool {
+        matches!(
+            self,
+            Self::OutlierRocAuc
+                | Self::OutlierAp
+                | Self::OutlierPAtK
+                | Self::OutlierTprAtFpr
+                | Self::HOutlierRocAuc
+                | Self::HOutlierAp
+                | Self::HOutlierPAtK
+                | Self::HOutlierTprAtFpr
+        )
     }
 
     /// Highest value this KPI can take. Repeat aggregators never exceed it.
     pub fn ceiling(self) -> f64 {
-        match self {
-            Self::Ari
-            | Self::Nmi
-            | Self::Purity
-            | Self::OutlierRocAuc
-            | Self::OutlierAp
-            | Self::Ts => 1.0,
-        }
+        let _ = self;
+        1.0
     }
 }
 
@@ -1010,6 +1096,7 @@ pub fn pick_metric(
         RankMetric::Ts => ts,
         RankMetric::OutlierRocAuc => outlier_roc_auc,
         RankMetric::OutlierAp => outlier_ap,
+        _ => f64::NAN,
     }
 }
 

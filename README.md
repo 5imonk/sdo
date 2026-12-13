@@ -164,11 +164,18 @@ Computed on points with **true class ≠ −1**:
 | `ari` | Adjusted Rand Index (sklearn-style) |
 | `nmi` | Normalized mutual information (arithmetic mean of entropies) |
 | `purity` | Majority-class fraction per predicted cluster |
+| `homogeneity`, `completeness`, `v_measure` | sklearn-style. V-measure is the harmonic mean and the rankable one (`--metric v-measure`) |
+| `macro_f1` | Macro-F1 after mapping each predicted cluster to its majority true class |
+| `ami` | Adjusted mutual information, arithmetic normalisation (`--metric ami`) |
+| `cmm` | Point-level Cluster Mapping Measure. Weight halves every `--cmm-horizon` points (default 1000; `0` is uniform). Noise and unassigned predictions are never correct. This is not the micro-cluster CMM from MOA |
+| `h_*` | Mean of the same scores over tumbling blocks of `--horizon` points (default 1000; `0` is one block). A short remainder is kept from two points. `horizon.csv` on a single run or a materialized trial lists each block |
 | `ts` | Temporal Silhouette of the predicted labels (internal; unassigned points dropped). Window `--ts-window` (100), neighbors `--ts-neighbors` (1000), arrival weight `--ts-sigma` (1). Skip with `--compute-ts false` (then `--metric ts` is invalid); experiments can override the test step with `--test-compute-ts` |
 | `n_eval` | Points used after dropping true noise |
 | `n_pred_clusters` / `n_true_clusters` | Unique labels on those points |
 | `n_unassigned` | Predicted `UNASSIGNED_LABEL` (−1) from the model |
-| `window_*` | Same scores on the **last `--window` rows** (default 1000; `--window 0` disables) |
+| `window_*` | ARI, NMI, and purity on the **last `--window` rows** (default 1000; `--window 0` disables) |
+| `outlier_p_at_k` | Precision among the top `k` scores, `k` = number of finite noise labels |
+| `outlier_tpr_at_fpr` | Highest true-positive rate whose false-positive rate is ≤ `--outlier-fpr` (default 0.01) |
 
 High purity with low ARI usually means over-clustering (many predicted IDs inside each true class).
 
@@ -237,7 +244,7 @@ Then open `out/example/concept_drift/index.html` or `concept_drift_scatter.html`
 
 ## Hyperparameter search
 
-`--search grid`, `--search random`, or `--search tpe` over `--file` (one ARFF) or `--glob` (a folder/family). No SVGs and no `--write-predictions`. Ranking uses `--metric ari|nmi|purity|ts|outlier-roc-auc|outlier-ap` (default `ari`); with `--glob` that is the **mean** across files (`std` and `n_files` in the CSV).
+`--search grid`, `--search random`, or `--search tpe` over `--file` (one ARFF) or `--glob` (a folder/family). No SVGs and no `--write-predictions`. Ranking uses `--metric` (default `ari`; `--task outlier` defaults to `outlier-roc-auc`). Further values: `nmi`, `purity`, `v-measure`, `macro-f1`, `ami`, `cmm`, `ts`, the horizon means `h-ari`, `h-nmi`, `h-purity`, `h-v-measure`, `h-macro-f1`, `h-ami`, `h-cmm`, and the outlier scores `outlier-ap`, `outlier-p-at-k`, `outlier-tpr-at-fpr`, `h-outlier-roc-auc`, `h-outlier-ap`, `h-outlier-p-at-k`, `h-outlier-tpr-at-fpr`. With `--glob` the rank is the **mean** across files (`std` and `n_files` in the CSV).
 
 Without `--search`, `--k` / `--x` / `--t` / `--chi` / `--zeta` / `--rho` / `--target-sampling-rate` / `--neutral-ratio` / `--max-weight` / `--observe-neutral-ratio` / `--observe-max-weight` / `--e` must be a single value. Lists or ranges require `--search`. `--ratio-agg`, `--observe-ratio-agg`, `--weighted-sampling`, `--weighted-observe`, `--sample-repair`, and `--initial-points` are global meta switches (not searched). `--neutral-ratio` and `--max-weight` are the sampling curve; `--observe-neutral-ratio` and `--observe-max-weight` are the observe curve. Each path follows its own flags. `--score-offset` (default `0`) drops that many leading points from ARI / NMI / purity for a normal run and for search; the model still sees them. `--window` stays a separate last-N column. Prefer **relative** `--chi` in `(0, 1]` when searching so χ scales with `k`.
 

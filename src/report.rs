@@ -4,8 +4,8 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use crate::grid::{mean_std, repeat_reduce, HParams, RankMetric, RepeatAgg, SearchMode};
-use crate::metrics::ClusterScores;
+use crate::grid::{mean_std, pick_metric, repeat_reduce, HParams, RankMetric, RepeatAgg, SearchMode};
+use crate::metrics::{ClusterScores, HorizonMeans};
 
 #[derive(Clone)]
 pub struct PointEval {
@@ -19,6 +19,12 @@ pub struct PointEval {
     pub outlier_roc_auc: f64,
     /// Average precision of the same ranking.
     pub outlier_ap: f64,
+    /// Precision at the true outlier count.
+    pub outlier_p_at_k: f64,
+    /// TPR at `--outlier-fpr`.
+    pub outlier_tpr_at_fpr: f64,
+    /// Mean of the tumbling-block scores.
+    pub horizon: HorizonMeans,
     pub window: Option<ClusterScores>,
     pub elapsed_s: f64,
 }
@@ -29,6 +35,7 @@ pub struct FileResult {
     pub clusters_svg: PathBuf,
     pub scores_svg: PathBuf,
     pub scatter_html: Option<PathBuf>,
+    pub horizon_blocks: Vec<crate::metrics::HorizonBlock>,
 }
 
 /// Median, min/max, and the repeat-aggregator KPI of the same series.
@@ -48,6 +55,340 @@ pub struct SummaryFile {
     pub nmi: ScoreSpan,
     pub purity: ScoreSpan,
     pub ts: ScoreSpan,
+}
+
+#[derive(Clone, Copy)]
+pub struct FullSpan {
+    pub mean: f64,
+    pub std: f64,
+    pub median: f64,
+    pub min: f64,
+    pub max: f64,
+    pub kpi: f64,
+}
+
+#[derive(Clone, Copy)]
+pub struct ThinPair {
+    pub median: f64,
+    pub kpi: f64,
+}
+
+/// Search-row columns for the added KPIs. Missing columns on old files stay `NaN`.
+#[derive(Clone, Copy)]
+pub struct ExtraScores {
+    pub v_measure: FullSpan,
+    pub macro_f1: FullSpan,
+    pub ami: FullSpan,
+    pub cmm: FullSpan,
+    pub h_ari: FullSpan,
+    pub h_nmi: FullSpan,
+    pub h_purity: FullSpan,
+    pub h_v_measure: FullSpan,
+    pub h_macro_f1: FullSpan,
+    pub h_ami: FullSpan,
+    pub h_cmm: FullSpan,
+    pub outlier_p_at_k: ThinPair,
+    pub outlier_tpr_at_fpr: ThinPair,
+    pub h_outlier_roc_auc: ThinPair,
+    pub h_outlier_ap: ThinPair,
+    pub h_outlier_p_at_k: ThinPair,
+    pub h_outlier_tpr_at_fpr: ThinPair,
+    pub median_homogeneity: f64,
+    pub median_completeness: f64,
+    pub median_h_homogeneity: f64,
+    pub median_h_completeness: f64,
+}
+
+const FULL_NAMES: &[&str] = &[
+    "v_measure",
+    "macro_f1",
+    "ami",
+    "cmm",
+    "h_ari",
+    "h_nmi",
+    "h_purity",
+    "h_v_measure",
+    "h_macro_f1",
+    "h_ami",
+    "h_cmm",
+];
+
+const THIN_NAMES: &[&str] = &[
+    "outlier_p_at_k",
+    "outlier_tpr_at_fpr",
+    "h_outlier_roc_auc",
+    "h_outlier_ap",
+    "h_outlier_p_at_k",
+    "h_outlier_tpr_at_fpr",
+];
+
+fn nan_full() -> FullSpan {
+    FullSpan {
+        mean: f64::NAN,
+        std: f64::NAN,
+        median: f64::NAN,
+        min: f64::NAN,
+        max: f64::NAN,
+        kpi: f64::NAN,
+    }
+}
+
+fn nan_thin() -> ThinPair {
+    ThinPair {
+        median: f64::NAN,
+        kpi: f64::NAN,
+    }
+}
+
+impl ExtraScores {
+    pub fn nan() -> Self {
+        Self {
+            v_measure: nan_full(),
+            macro_f1: nan_full(),
+            ami: nan_full(),
+            cmm: nan_full(),
+            h_ari: nan_full(),
+            h_nmi: nan_full(),
+            h_purity: nan_full(),
+            h_v_measure: nan_full(),
+            h_macro_f1: nan_full(),
+            h_ami: nan_full(),
+            h_cmm: nan_full(),
+            outlier_p_at_k: nan_thin(),
+            outlier_tpr_at_fpr: nan_thin(),
+            h_outlier_roc_auc: nan_thin(),
+            h_outlier_ap: nan_thin(),
+            h_outlier_p_at_k: nan_thin(),
+            h_outlier_tpr_at_fpr: nan_thin(),
+            median_homogeneity: f64::NAN,
+            median_completeness: f64::NAN,
+            median_h_homogeneity: f64::NAN,
+            median_h_completeness: f64::NAN,
+        }
+    }
+
+    fn fulls(&self) -> [&FullSpan; 11] {
+        [
+            &self.v_measure,
+            &self.macro_f1,
+            &self.ami,
+            &self.cmm,
+            &self.h_ari,
+            &self.h_nmi,
+            &self.h_purity,
+            &self.h_v_measure,
+            &self.h_macro_f1,
+            &self.h_ami,
+            &self.h_cmm,
+        ]
+    }
+
+    fn thins(&self) -> [&ThinPair; 6] {
+        [
+            &self.outlier_p_at_k,
+            &self.outlier_tpr_at_fpr,
+            &self.h_outlier_roc_auc,
+            &self.h_outlier_ap,
+            &self.h_outlier_p_at_k,
+            &self.h_outlier_tpr_at_fpr,
+        ]
+    }
+
+    pub fn header_suffix() -> String {
+        let mut parts = Vec::new();
+        for name in FULL_NAMES {
+            for stat in ["mean", "std", "median", "min", "max", "kpi"] {
+                parts.push(format!("{stat}_{name}"));
+            }
+        }
+        for name in THIN_NAMES {
+            parts.push(format!("median_{name}"));
+            parts.push(format!("kpi_{name}"));
+        }
+        for name in [
+            "homogeneity",
+            "completeness",
+            "h_homogeneity",
+            "h_completeness",
+        ] {
+            parts.push(format!("median_{name}"));
+        }
+        parts.join(",")
+    }
+
+    pub fn csv(&self) -> String {
+        let mut parts = Vec::new();
+        for span in self.fulls() {
+            for v in [span.mean, span.std, span.median, span.min, span.max, span.kpi] {
+                parts.push(fmt_score(v));
+            }
+        }
+        for pair in self.thins() {
+            parts.push(fmt_score(pair.median));
+            parts.push(fmt_score(pair.kpi));
+        }
+        for v in [
+            self.median_homogeneity,
+            self.median_completeness,
+            self.median_h_homogeneity,
+            self.median_h_completeness,
+        ] {
+            parts.push(fmt_score(v));
+        }
+        parts.join(",")
+    }
+
+    fn load(at: &impl Fn(&str) -> f64) -> Self {
+        let full = |name: &str| FullSpan {
+            mean: at(&format!("mean_{name}")),
+            std: at(&format!("std_{name}")),
+            median: at(&format!("median_{name}")),
+            min: at(&format!("min_{name}")),
+            max: at(&format!("max_{name}")),
+            kpi: at(&format!("kpi_{name}")),
+        };
+        let thin = |name: &str| ThinPair {
+            median: at(&format!("median_{name}")),
+            kpi: at(&format!("kpi_{name}")),
+        };
+        Self {
+            v_measure: full("v_measure"),
+            macro_f1: full("macro_f1"),
+            ami: full("ami"),
+            cmm: full("cmm"),
+            h_ari: full("h_ari"),
+            h_nmi: full("h_nmi"),
+            h_purity: full("h_purity"),
+            h_v_measure: full("h_v_measure"),
+            h_macro_f1: full("h_macro_f1"),
+            h_ami: full("h_ami"),
+            h_cmm: full("h_cmm"),
+            outlier_p_at_k: thin("outlier_p_at_k"),
+            outlier_tpr_at_fpr: thin("outlier_tpr_at_fpr"),
+            h_outlier_roc_auc: thin("h_outlier_roc_auc"),
+            h_outlier_ap: thin("h_outlier_ap"),
+            h_outlier_p_at_k: thin("h_outlier_p_at_k"),
+            h_outlier_tpr_at_fpr: thin("h_outlier_tpr_at_fpr"),
+            median_homogeneity: at("median_homogeneity"),
+            median_completeness: at("median_completeness"),
+            median_h_homogeneity: at("median_h_homogeneity"),
+            median_h_completeness: at("median_h_completeness"),
+        }
+    }
+
+    pub fn kpi(&self, metric: RankMetric) -> Option<f64> {
+        Some(match metric {
+            RankMetric::VMeasure => self.v_measure.kpi,
+            RankMetric::MacroF1 => self.macro_f1.kpi,
+            RankMetric::Ami => self.ami.kpi,
+            RankMetric::Cmm => self.cmm.kpi,
+            RankMetric::HAri => self.h_ari.kpi,
+            RankMetric::HNmi => self.h_nmi.kpi,
+            RankMetric::HPurity => self.h_purity.kpi,
+            RankMetric::HVMeasure => self.h_v_measure.kpi,
+            RankMetric::HMacroF1 => self.h_macro_f1.kpi,
+            RankMetric::HAmi => self.h_ami.kpi,
+            RankMetric::HCmm => self.h_cmm.kpi,
+            RankMetric::OutlierPAtK => self.outlier_p_at_k.kpi,
+            RankMetric::OutlierTprAtFpr => self.outlier_tpr_at_fpr.kpi,
+            RankMetric::HOutlierRocAuc => self.h_outlier_roc_auc.kpi,
+            RankMetric::HOutlierAp => self.h_outlier_ap.kpi,
+            RankMetric::HOutlierPAtK => self.h_outlier_p_at_k.kpi,
+            RankMetric::HOutlierTprAtFpr => self.h_outlier_tpr_at_fpr.kpi,
+            _ => return None,
+        })
+    }
+}
+
+fn seed_mean(files: &[PointEval], pick: fn(&PointEval) -> f64) -> f64 {
+    let xs: Vec<f64> = files.iter().map(pick).collect();
+    mean_std(&xs).0
+}
+
+fn full_span(
+    per_seed: &[Vec<PointEval>],
+    pick: fn(&PointEval) -> f64,
+    agg: RepeatAgg,
+    param: f64,
+) -> FullSpan {
+    let means: Vec<f64> = per_seed.iter().map(|files| seed_mean(files, pick)).collect();
+    let (median, min, max) = crate::grid::median_min_max(&means);
+    let kpi = repeat_reduce(&means, agg, param);
+    let mut file_order: Vec<&str> = Vec::new();
+    for files in per_seed {
+        for ev in files {
+            if !file_order.iter().any(|path| *path == ev.rel_path) {
+                file_order.push(ev.rel_path.as_str());
+            }
+        }
+    }
+    let file_medians: Vec<f64> = file_order
+        .iter()
+        .map(|path| {
+            let xs: Vec<f64> = per_seed
+                .iter()
+                .flat_map(|files| files.iter())
+                .filter(|ev| ev.rel_path == *path)
+                .map(pick)
+                .collect();
+            let (median, _, _) = crate::grid::median_min_max(&xs);
+            median
+        })
+        .collect();
+    let (mean, std) = mean_std(&file_medians);
+    FullSpan {
+        mean,
+        std,
+        median,
+        min,
+        max,
+        kpi,
+    }
+}
+
+fn thin_pair(
+    per_seed: &[Vec<PointEval>],
+    pick: fn(&PointEval) -> f64,
+    agg: RepeatAgg,
+    param: f64,
+) -> ThinPair {
+    let means: Vec<f64> = per_seed.iter().map(|files| seed_mean(files, pick)).collect();
+    let (median, _, _) = crate::grid::median_min_max(&means);
+    ThinPair {
+        median,
+        kpi: repeat_reduce(&means, agg, param),
+    }
+}
+
+pub fn extra_scores(per_seed: &[Vec<PointEval>], agg: RepeatAgg, param: f64) -> ExtraScores {
+    let med = |pick: fn(&PointEval) -> f64| {
+        let means: Vec<f64> = per_seed.iter().map(|files| seed_mean(files, pick)).collect();
+        let (median, _, _) = crate::grid::median_min_max(&means);
+        median
+    };
+    ExtraScores {
+        v_measure: full_span(per_seed, |e| e.scores.v_measure, agg, param),
+        macro_f1: full_span(per_seed, |e| e.scores.macro_f1, agg, param),
+        ami: full_span(per_seed, |e| e.scores.ami, agg, param),
+        cmm: full_span(per_seed, |e| e.scores.cmm, agg, param),
+        h_ari: full_span(per_seed, |e| e.horizon.ari, agg, param),
+        h_nmi: full_span(per_seed, |e| e.horizon.nmi, agg, param),
+        h_purity: full_span(per_seed, |e| e.horizon.purity, agg, param),
+        h_v_measure: full_span(per_seed, |e| e.horizon.v_measure, agg, param),
+        h_macro_f1: full_span(per_seed, |e| e.horizon.macro_f1, agg, param),
+        h_ami: full_span(per_seed, |e| e.horizon.ami, agg, param),
+        h_cmm: full_span(per_seed, |e| e.horizon.cmm, agg, param),
+        outlier_p_at_k: thin_pair(per_seed, |e| e.outlier_p_at_k, agg, param),
+        outlier_tpr_at_fpr: thin_pair(per_seed, |e| e.outlier_tpr_at_fpr, agg, param),
+        h_outlier_roc_auc: thin_pair(per_seed, |e| e.horizon.roc_auc, agg, param),
+        h_outlier_ap: thin_pair(per_seed, |e| e.horizon.average_precision, agg, param),
+        h_outlier_p_at_k: thin_pair(per_seed, |e| e.horizon.precision_at_k, agg, param),
+        h_outlier_tpr_at_fpr: thin_pair(per_seed, |e| e.horizon.tpr_at_fpr, agg, param),
+        median_homogeneity: med(|e| e.scores.homogeneity),
+        median_completeness: med(|e| e.scores.completeness),
+        median_h_homogeneity: med(|e| e.horizon.homogeneity),
+        median_h_completeness: med(|e| e.horizon.completeness),
+    }
 }
 
 /// Trial KPI across seeds. `elapsed_s` is the mean file time across seeds, not a sum.
@@ -103,11 +444,29 @@ pub struct SearchTrialRow {
     pub kpi_ts: f64,
     pub kpi_outlier_roc_auc: f64,
     pub kpi_outlier_ap: f64,
+    pub extra: ExtraScores,
     pub mean_n_unassigned: f64,
     /// Mean of the per-seed mean file times.
     pub elapsed_s: f64,
     pub elapsed_min: f64,
     pub elapsed_max: f64,
+}
+
+impl SearchTrialRow {
+    pub fn rank_kpi(&self, metric: RankMetric) -> f64 {
+        if let Some(value) = self.extra.kpi(metric) {
+            return value;
+        }
+        pick_metric(
+            metric,
+            self.kpi_ari,
+            self.kpi_nmi,
+            self.kpi_purity,
+            self.kpi_ts,
+            self.kpi_outlier_roc_auc,
+            self.kpi_outlier_ap,
+        )
+    }
 }
 
 pub struct SearchDetailRow {
@@ -139,6 +498,9 @@ pub struct SearchMeta {
     /// Comma-separated `--log-scale` names, empty when every float range is linear.
     pub log_scale: String,
     pub window: usize,
+    pub horizon: usize,
+    pub cmm_horizon: usize,
+    pub outlier_fpr: f64,
     /// Leading points excluded from ARI / NMI / purity / TS.
     pub score_offset: usize,
     /// Model RNG seed (`--seed`), not the search sampler seed.
@@ -334,6 +696,38 @@ fn fmt_score(v: f64) -> String {
     }
 }
 
+fn point_tail(ev: &PointEval) -> String {
+    let s = &ev.scores;
+    let h = &ev.horizon;
+    [
+        s.homogeneity,
+        s.completeness,
+        s.v_measure,
+        s.macro_f1,
+        s.ami,
+        s.cmm,
+        ev.outlier_p_at_k,
+        ev.outlier_tpr_at_fpr,
+        h.ari,
+        h.nmi,
+        h.purity,
+        h.homogeneity,
+        h.completeness,
+        h.v_measure,
+        h.macro_f1,
+        h.ami,
+        h.cmm,
+        h.roc_auc,
+        h.average_precision,
+        h.precision_at_k,
+        h.tpr_at_fpr,
+    ]
+    .into_iter()
+    .map(fmt_score)
+    .collect::<Vec<_>>()
+    .join(",")
+}
+
 pub fn plot_score_hist(path: &Path, scores: &[f64]) -> Result<()> {
     let finite: Vec<f64> = scores.iter().copied().filter(|v| v.is_finite()).collect();
     let mut counts = [0usize; 20];
@@ -425,7 +819,7 @@ pub fn write_summaries(
     algorithm: &str,
 ) -> Result<()> {
     let mut csv = String::from(
-        "file,n_rows,n_features,n_eval,n_noise_true,n_unassigned,n_true_clusters,n_pred_clusters,ari,nmi,purity,ts,outlier_roc_auc,outlier_ap,ari_min,ari_max,nmi_min,nmi_max,purity_min,purity_max,ts_min,ts_max,window_ari,window_nmi,window_purity,k,x,t,chi,zeta,rho,target_sampling_rate,neutral_ratio,max_weight,observe_neutral_ratio,observe_max_weight,outlier_ref_ratio,chi_buffer,batch_mode,chunk_size,e,weighted_sampling,weighted_observe,sample_repair,ratio_agg,outlier_score,absolute_outlier_agg,relative_outlier_agg,outlier_ref_prob,label_outliers,weight_labels_by_fit,reverse_warmup,elapsed_s,task,algorithm\n",
+        "file,n_rows,n_features,n_eval,n_noise_true,n_unassigned,n_true_clusters,n_pred_clusters,ari,nmi,purity,ts,outlier_roc_auc,outlier_ap,ari_min,ari_max,nmi_min,nmi_max,purity_min,purity_max,ts_min,ts_max,window_ari,window_nmi,window_purity,k,x,t,chi,zeta,rho,target_sampling_rate,neutral_ratio,max_weight,observe_neutral_ratio,observe_max_weight,outlier_ref_ratio,chi_buffer,batch_mode,chunk_size,e,weighted_sampling,weighted_observe,sample_repair,ratio_agg,outlier_score,absolute_outlier_agg,relative_outlier_agg,outlier_ref_prob,label_outliers,weight_labels_by_fit,reverse_warmup,elapsed_s,task,algorithm,homogeneity,completeness,v_measure,macro_f1,ami,cmm,outlier_p_at_k,outlier_tpr_at_fpr,h_ari,h_nmi,h_purity,h_homogeneity,h_completeness,h_v_measure,h_macro_f1,h_ami,h_cmm,h_outlier_roc_auc,h_outlier_ap,h_outlier_p_at_k,h_outlier_tpr_at_fpr\n",
     );
     let viz_seed_label = match kpi.viz_seed {
         Some(seed) => seed.to_string(),
@@ -483,7 +877,7 @@ h2 { margin-top: 2rem; }
         let r = &row.result;
         let ev = &r.eval;
         csv.push_str(&format!(
-            "{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{:.4},{},{}\n",
+            "{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{:.4},{},{},{}\n",
             ev.rel_path,
             ev.n_rows,
             ev.n_features,
@@ -536,6 +930,7 @@ h2 { margin-top: 2rem; }
             ev.elapsed_s,
             task,
             algorithm,
+            point_tail(ev),
         ));
         md.push_str(&format!(
             "| {} | {} | {} | {} | {} | {} | {} | {} | {} |\n",
@@ -624,6 +1019,39 @@ h2 { margin-top: 2rem; }
     fs::write(out_dir.join("kpi.csv"), kpi_csv)?;
     fs::write(out_dir.join("summary.md"), md)?;
     fs::write(out_dir.join("index.html"), html)?;
+    write_horizon_csv(out_dir, results)?;
+    Ok(())
+}
+
+fn write_horizon_csv(out_dir: &Path, results: &[SummaryFile]) -> Result<()> {
+    let mut csv = String::from(
+        "file,end,ari,nmi,purity,homogeneity,completeness,v_measure,macro_f1,ami,cmm,outlier_roc_auc,outlier_ap,outlier_p_at_k,outlier_tpr_at_fpr\n",
+    );
+    for row in results {
+        for block in &row.result.horizon_blocks {
+            let s = &block.scores;
+            let o = &block.outlier;
+            csv.push_str(&format!(
+                "{},{},{},{},{},{},{},{},{},{},{},{},{},{},{}\n",
+                row.result.eval.rel_path,
+                block.end,
+                fmt_score(s.ari),
+                fmt_score(s.nmi),
+                fmt_score(s.purity),
+                fmt_score(s.homogeneity),
+                fmt_score(s.completeness),
+                fmt_score(s.v_measure),
+                fmt_score(s.macro_f1),
+                fmt_score(s.ami),
+                fmt_score(s.cmm),
+                fmt_score(o.roc_auc),
+                fmt_score(o.average_precision),
+                fmt_score(o.precision_at_k),
+                fmt_score(o.tpr_at_fpr),
+            ));
+        }
+    }
+    fs::write(out_dir.join("horizon.csv"), csv)?;
     Ok(())
 }
 
@@ -712,6 +1140,15 @@ fn trial_run_command(meta: &SearchMeta, hp: &HParams) -> String {
     }
     if meta.window != 1000 {
         cmd.push_str(&format!(" --window {}", meta.window));
+    }
+    if meta.horizon != 1000 {
+        cmd.push_str(&format!(" --horizon {}", meta.horizon));
+    }
+    if meta.cmm_horizon != 1000 {
+        cmd.push_str(&format!(" --cmm-horizon {}", meta.cmm_horizon));
+    }
+    if (meta.outlier_fpr - 0.01).abs() > 1e-12 {
+        cmd.push_str(&format!(" --outlier-fpr {}", meta.outlier_fpr));
     }
     if meta.score_offset != 0 {
         cmd.push_str(&format!(" --score-offset {}", meta.score_offset));
@@ -810,8 +1247,9 @@ pub fn write_search_reports(
     if !meta.param_columns.is_empty() {
         return write_baseline_search_reports(out_dir, trials, details, meta, prior_detail);
     }
-    let mut csv = String::from(
-        "trial,k,x,t,chi,zeta,rho,target_sampling_rate,neutral_ratio,max_weight,observe_neutral_ratio,observe_max_weight,outlier_ref_ratio,chi_buffer,e,n_files,mean_ari,std_ari,mean_nmi,std_nmi,mean_purity,std_purity,median_ari,min_ari,max_ari,median_nmi,min_nmi,max_nmi,median_purity,min_purity,max_purity,mean_ts,std_ts,median_ts,min_ts,max_ts,median_outlier_roc_auc,median_outlier_ap,mean_n_unassigned,elapsed_s,elapsed_min,elapsed_max,kpi_ari,kpi_nmi,kpi_purity,kpi_ts,kpi_outlier_roc_auc,kpi_outlier_ap\n",
+    let mut csv = format!(
+        "trial,k,x,t,chi,zeta,rho,target_sampling_rate,neutral_ratio,max_weight,observe_neutral_ratio,observe_max_weight,outlier_ref_ratio,chi_buffer,e,n_files,mean_ari,std_ari,mean_nmi,std_nmi,mean_purity,std_purity,median_ari,min_ari,max_ari,median_nmi,min_nmi,max_nmi,median_purity,min_purity,max_purity,mean_ts,std_ts,median_ts,min_ts,max_ts,median_outlier_roc_auc,median_outlier_ap,mean_n_unassigned,elapsed_s,elapsed_min,elapsed_max,kpi_ari,kpi_nmi,kpi_purity,kpi_ts,kpi_outlier_roc_auc,kpi_outlier_ap,{}\n",
+        ExtraScores::header_suffix()
     );
     let mut md = String::from("# SDOstream-clust hyperparameter search\n\n");
     md.push_str(&format!(
@@ -896,7 +1334,7 @@ small { color: #666; }
 
     for t in trials {
         csv.push_str(&format!(
-            "{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{}\n",
+            "{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{}\n",
             t.trial,
             hparam_csv(&t.hparams, false),
             t.hparams.e,
@@ -933,6 +1371,7 @@ small { color: #666; }
             fmt_score(t.kpi_ts),
             fmt_score(t.kpi_outlier_roc_auc),
             fmt_score(t.kpi_outlier_ap),
+            t.extra.csv(),
         ));
         md.push_str(&format!(
             "| {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} |\n",
@@ -1039,12 +1478,12 @@ small { color: #666; }
     html.push_str("</pre></details></body></html>");
 
     let mut detail = String::from(
-        "trial,seed,k,x,t,chi,zeta,rho,target_sampling_rate,neutral_ratio,max_weight,observe_neutral_ratio,observe_max_weight,outlier_ref_ratio,chi_buffer,e,file,n_rows,n_features,n_eval,n_noise_true,n_unassigned,n_true_clusters,n_pred_clusters,ari,nmi,purity,ts,outlier_roc_auc,outlier_ap,window_ari,window_nmi,window_purity,elapsed_s\n",
+        "trial,seed,k,x,t,chi,zeta,rho,target_sampling_rate,neutral_ratio,max_weight,observe_neutral_ratio,observe_max_weight,outlier_ref_ratio,chi_buffer,e,file,n_rows,n_features,n_eval,n_noise_true,n_unassigned,n_true_clusters,n_pred_clusters,ari,nmi,purity,ts,outlier_roc_auc,outlier_ap,window_ari,window_nmi,window_purity,elapsed_s,homogeneity,completeness,v_measure,macro_f1,ami,cmm,outlier_p_at_k,outlier_tpr_at_fpr,h_ari,h_nmi,h_purity,h_homogeneity,h_completeness,h_v_measure,h_macro_f1,h_ami,h_cmm,h_outlier_roc_auc,h_outlier_ap,h_outlier_p_at_k,h_outlier_tpr_at_fpr\n",
     );
     for d in details {
         let e = &d.eval;
         detail.push_str(&format!(
-            "{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{}\n",
+            "{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{}\n",
             d.trial,
             d.seed,
             hparam_csv(&d.hparams, false),
@@ -1067,6 +1506,7 @@ small { color: #666; }
             fmt_opt(e.window, |s| s.nmi),
             fmt_opt(e.window, |s| s.purity),
             format!("{:.4}", e.elapsed_s),
+            point_tail(e),
         ));
     }
 
@@ -1112,7 +1552,9 @@ fn write_baseline_search_reports(
         meta.detail_columns.join(",")
     };
     let mut csv = format!(
-        "trial,{params},n_files,mean_ari,std_ari,mean_nmi,std_nmi,mean_purity,std_purity,median_ari,min_ari,max_ari,median_nmi,min_nmi,max_nmi,median_purity,min_purity,max_purity,mean_ts,std_ts,median_ts,min_ts,max_ts,median_outlier_roc_auc,median_outlier_ap,mean_n_unassigned,elapsed_s,elapsed_min,elapsed_max,kpi_ari,kpi_nmi,kpi_purity,kpi_ts,kpi_outlier_roc_auc,kpi_outlier_ap\n"
+        "trial,{params},n_files,mean_ari,std_ari,mean_nmi,std_nmi,mean_purity,std_purity,median_ari,min_ari,max_ari,median_nmi,min_nmi,max_nmi,median_purity,min_purity,max_purity,mean_ts,std_ts,median_ts,min_ts,max_ts,median_outlier_roc_auc,median_outlier_ap,mean_n_unassigned,elapsed_s,elapsed_min,elapsed_max,kpi_ari,kpi_nmi,kpi_purity,kpi_ts,kpi_outlier_roc_auc,kpi_outlier_ap,{extra}\n",
+        params = params,
+        extra = ExtraScores::header_suffix(),
     );
     let title = format!("{} hyperparameter search", meta.algorithm);
     let mut md = format!("# {title}\n\n");
@@ -1148,7 +1590,7 @@ fn write_baseline_search_reports(
 
     for t in trials {
         csv.push_str(&format!(
-            "{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{}\n",
+            "{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{}\n",
             t.trial,
             fmt_params(&t.param_values),
             t.n_files,
@@ -1184,6 +1626,7 @@ fn write_baseline_search_reports(
             fmt_score(t.kpi_ts),
             fmt_score(t.kpi_outlier_roc_auc),
             fmt_score(t.kpi_outlier_ap),
+            t.extra.csv(),
         ));
         md.push_str(&format!(
             "| {} | {} | {} | {} | {} |\n",
@@ -1205,12 +1648,12 @@ fn write_baseline_search_reports(
     html.push_str("</tbody></table></body></html>");
 
     let mut detail = format!(
-        "trial,seed,{detail_params},file,n_rows,n_features,n_eval,n_noise_true,n_unassigned,n_true_clusters,n_pred_clusters,ari,nmi,purity,ts,outlier_roc_auc,outlier_ap,window_ari,window_nmi,window_purity,elapsed_s\n"
+        "trial,seed,{detail_params},file,n_rows,n_features,n_eval,n_noise_true,n_unassigned,n_true_clusters,n_pred_clusters,ari,nmi,purity,ts,outlier_roc_auc,outlier_ap,window_ari,window_nmi,window_purity,elapsed_s,homogeneity,completeness,v_measure,macro_f1,ami,cmm,outlier_p_at_k,outlier_tpr_at_fpr,h_ari,h_nmi,h_purity,h_homogeneity,h_completeness,h_v_measure,h_macro_f1,h_ami,h_cmm,h_outlier_roc_auc,h_outlier_ap,h_outlier_p_at_k,h_outlier_tpr_at_fpr\n"
     );
     for d in details {
         let e = &d.eval;
         detail.push_str(&format!(
-            "{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{}\n",
+            "{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{}\n",
             d.trial,
             d.seed,
             fmt_params(&d.detail_values),
@@ -1232,6 +1675,7 @@ fn write_baseline_search_reports(
             fmt_opt(e.window, |s| s.nmi),
             fmt_opt(e.window, |s| s.purity),
             format!("{:.4}", e.elapsed_s),
+            point_tail(e),
         ));
     }
     push_prior_detail(&mut detail, prior_detail);
@@ -1251,17 +1695,15 @@ fn fmt_params(values: &[f64]) -> String {
         .join(",")
 }
 
-const SEARCH_CSV_HEADER: &str = "trial,k,x,t,chi,zeta,rho,target_sampling_rate,neutral_ratio,max_weight,observe_neutral_ratio,observe_max_weight,outlier_ref_ratio,chi_buffer,e,n_files,mean_ari,std_ari,mean_nmi,std_nmi,mean_purity,std_purity,median_ari,min_ari,max_ari,median_nmi,min_nmi,max_nmi,median_purity,min_purity,max_purity,mean_ts,std_ts,median_ts,min_ts,max_ts,median_outlier_roc_auc,median_outlier_ap,mean_n_unassigned,elapsed_s,elapsed_min,elapsed_max,kpi_ari,kpi_nmi,kpi_purity,kpi_ts,kpi_outlier_roc_auc,kpi_outlier_ap\n";
+fn search_csv_header() -> String {
+    format!(
+        "trial,k,x,t,chi,zeta,rho,target_sampling_rate,neutral_ratio,max_weight,observe_neutral_ratio,observe_max_weight,outlier_ref_ratio,chi_buffer,e,n_files,mean_ari,std_ari,mean_nmi,std_nmi,mean_purity,std_purity,median_ari,min_ari,max_ari,median_nmi,min_nmi,max_nmi,median_purity,min_purity,max_purity,mean_ts,std_ts,median_ts,min_ts,max_ts,median_outlier_roc_auc,median_outlier_ap,mean_n_unassigned,elapsed_s,elapsed_min,elapsed_max,kpi_ari,kpi_nmi,kpi_purity,kpi_ts,kpi_outlier_roc_auc,kpi_outlier_ap,{}\n",
+        ExtraScores::header_suffix()
+    )
+}
 
 fn metric_detail_column(metric: RankMetric) -> &'static str {
-    match metric {
-        RankMetric::Ari => "ari",
-        RankMetric::Nmi => "nmi",
-        RankMetric::Purity => "purity",
-        RankMetric::Ts => "ts",
-        RankMetric::OutlierRocAuc => "outlier_roc_auc",
-        RankMetric::OutlierAp => "outlier_ap",
-    }
+    metric.csv_key()
 }
 
 /// One row per file and trial, plus `winners.csv` with the best trial of each file.
@@ -1397,7 +1839,7 @@ pub fn write_per_file_ranking(out_dir: &Path, metric: RankMetric) -> Result<()> 
     std::fs::write(out_dir.join("winners.csv"), winners)?;
     Ok(())
 }
-const SEARCH_DETAIL_HEADER: &str = "trial,seed,k,x,t,chi,zeta,rho,target_sampling_rate,neutral_ratio,max_weight,observe_neutral_ratio,observe_max_weight,outlier_ref_ratio,chi_buffer,e,file,n_rows,n_features,n_eval,n_noise_true,n_unassigned,n_true_clusters,n_pred_clusters,ari,nmi,purity,ts,outlier_roc_auc,outlier_ap,window_ari,window_nmi,window_purity,elapsed_s\n";
+const SEARCH_DETAIL_HEADER: &str = "trial,seed,k,x,t,chi,zeta,rho,target_sampling_rate,neutral_ratio,max_weight,observe_neutral_ratio,observe_max_weight,outlier_ref_ratio,chi_buffer,e,file,n_rows,n_features,n_eval,n_noise_true,n_unassigned,n_true_clusters,n_pred_clusters,ari,nmi,purity,ts,outlier_roc_auc,outlier_ap,window_ari,window_nmi,window_purity,elapsed_s,homogeneity,completeness,v_measure,macro_f1,ami,cmm,outlier_p_at_k,outlier_tpr_at_fpr,h_ari,h_nmi,h_purity,h_homogeneity,h_completeness,h_v_measure,h_macro_f1,h_ami,h_cmm,h_outlier_roc_auc,h_outlier_ap,h_outlier_p_at_k,h_outlier_tpr_at_fpr\n";
 
 /// KPI einzel run (`eN`) joins `search.csv` / `search_detail.csv` so the box plot can use the same rows.
 /// Visualization runs stay out: their elapsed time is not a KPI.
@@ -1489,7 +1931,7 @@ pub fn record_einzel_search(
         .copied()
         .fold(f64::NEG_INFINITY, f64::max);
     let summary = format!(
-        "{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{}\n",
+        "{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{}\n",
         trial,
         hparam_csv(hp, false),
         hp.e,
@@ -1526,13 +1968,14 @@ pub fn record_einzel_search(
         fmt_score(repeat_reduce(&seed_ts, repeat_agg, repeat_param)),
         fmt_score(repeat_reduce(&seed_roc, repeat_agg, repeat_param)),
         fmt_score(repeat_reduce(&seed_ap, repeat_agg, repeat_param)),
+        extra_scores(per_seed, repeat_agg, repeat_param).csv(),
     );
 
     let mut detail_lines = Vec::new();
     for (seed, files) in seeds.iter().zip(per_seed.iter()) {
         for ev in files {
             detail_lines.push(format!(
-                "{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{}\n",
+                "{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{}\n",
                 trial,
                 seed,
                 hparam_csv(hp, false),
@@ -1555,6 +1998,7 @@ pub fn record_einzel_search(
                 fmt_opt(ev.window, |s| s.nmi),
                 fmt_opt(ev.window, |s| s.purity),
                 format!("{:.4}", ev.elapsed_s),
+                point_tail(ev),
             ));
         }
     }
@@ -1562,7 +2006,8 @@ pub fn record_einzel_search(
     let mut rows = data_lines(&out_dir.join("search.csv"));
     rows.retain(|line| trial_field(line) != trial);
     rows.push(summary.trim_end().to_string());
-    write_csv(&out_dir.join("search.csv"), SEARCH_CSV_HEADER, &rows)?;
+    let header = search_csv_header();
+    write_csv(&out_dir.join("search.csv"), &header, &rows)?;
 
     let mut details = data_lines(&out_dir.join("search_detail.csv"));
     details.retain(|line| trial_field(line) != trial);
@@ -1740,6 +2185,7 @@ pub fn load_prior_trials(path: &Path) -> Result<Vec<SearchTrialRow>> {
             kpi_ts: at("kpi_ts"),
             kpi_outlier_roc_auc: at("kpi_outlier_roc_auc"),
             kpi_outlier_ap: at("kpi_outlier_ap"),
+            extra: ExtraScores::load(&at),
             mean_n_unassigned: at("mean_n_unassigned"),
             elapsed_s: at("elapsed_s"),
             elapsed_min: at("elapsed_min"),

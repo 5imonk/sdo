@@ -1,4 +1,4 @@
-import { barChart, boxChart, destroyChart, el } from "../charts.js";
+import { barChart, boxChart, destroyChart, el, lineChart } from "../charts.js";
 import { REPORT_MODES, viewTitle } from "../modes.js";
 import { CLUSTREAM_FIELDS, DBSTREAM_FIELDS, DENSTREAM_FIELDS, paramLine } from "../params.js";
 import { classifyReport, reportFilterBar } from "../report-path.js";
@@ -10,6 +10,7 @@ import { mountLogDock, unmountLogDock } from "../logdock.js";
 
 let chart = null;
 let outlierChart = null;
+let horizonChart = null;
 let searchChart = null;
 let searchView = "box";
 let searchMetrics = ["ari"];
@@ -28,6 +29,13 @@ const METRICS = [
   ["ts", "TS", "#6a8fd4"],
   ["outlier_roc_auc", "ROC", "#c47ad4"],
   ["outlier_ap", "AP", "#d46a6a"],
+  ["v_measure", "V", "#7a8fd4"],
+  ["macro_f1", "F1", "#d48a5b"],
+  ["ami", "AMI", "#5bbd9a"],
+  ["cmm", "CMM", "#d45b8a"],
+  ["h_ari", "h-ARI", "#3d7eae"],
+  ["outlier_p_at_k", "P@k", "#c45b8a"],
+  ["outlier_tpr_at_fpr", "TPR", "#8a5bd4"],
 ];
 
 const OUTLIER_METRICS = ["outlier_roc_auc", "outlier_ap"];
@@ -62,6 +70,7 @@ export async function mount(root) {
   unmount();
   destroyChart(chart);
   destroyChart(outlierChart);
+  destroyChart(horizonChart);
   destroyChart(searchChart);
   chart = null;
   outlierChart = null;
@@ -171,6 +180,13 @@ export async function mount(root) {
     ]),
   ]);
   root.appendChild(chartRow);
+  const horizonCanvas = el("canvas");
+  const horizonWrap = el("div", { className: "chart-wrap" }, [
+    el("div", { className: "chart-head" }, [el("h3", { text: "Horizon" })]),
+    el("div", { className: "plot" }, [horizonCanvas]),
+  ]);
+  horizonWrap.hidden = true;
+  root.appendChild(horizonWrap);
 
   const einzelHost = el("div", { className: "table-wrap" });
   root.appendChild(einzelHost);
@@ -357,16 +373,20 @@ export async function mount(root) {
     appendWrap.hidden = !(hasSearch && report.replay?.mode === "random" && !report.archived);
     destroyChart(chart);
     destroyChart(outlierChart);
+    destroyChart(horizonChart);
     destroyChart(searchChart);
     chart = null;
     outlierChart = null;
+    horizonChart = null;
     searchChart = null;
+    horizonWrap.hidden = true;
     searchPlot = null;
     activePlot = null;
     clearKpis();
 
     if (hasActive) {
       const { rows } = await loadCsv(`/${report.summary}`);
+      await paintHorizon(report.summary, horizonCanvas, horizonWrap);
       const labels = rows.map((row) => stem(String(row.file || "")));
       const emptyStats = {};
       const samples = {};
@@ -761,6 +781,13 @@ export async function mount(root) {
       ["TS", "num", "ts"],
       ["ROC", "num", "roc"],
       ["AP", "num", "ap"],
+      ["V", "num", "v_measure"],
+      ["F1", "num", "macro_f1"],
+      ["AMI", "num", "ami"],
+      ["CMM", "num", "cmm"],
+      ["h-ARI", "num", "h_ari"],
+      ["P@k", "num", "outlier_p_at_k"],
+      ["TPR", "num", "outlier_tpr_at_fpr"],
       ["Time", "num", "elapsed"],
       ["Viz", "run", ""],
     ];
@@ -786,6 +813,18 @@ export async function mount(root) {
       const ts = metricValue(row, "ts");
       const roc = metricValue(row, "outlier_roc_auc");
       const ap = metricValue(row, "outlier_ap");
+      const extraCells = [
+        "v_measure",
+        "macro_f1",
+        "ami",
+        "cmm",
+        "h_ari",
+        "outlier_p_at_k",
+        "outlier_tpr_at_fpr",
+      ].map((key) => {
+        const score = metricValue(row, key);
+        return el("td", { className: "num" }, [scoreNode(score.value, score.min, score.max)]);
+      });
       const detail = detailRow(row, report, colSpan);
       const toggle = el("button", {
         type: "button",
@@ -809,6 +848,7 @@ export async function mount(root) {
         el("td", { className: "num" }, [scoreNode(ts.value, ts.min, ts.max)]),
         el("td", { className: "num" }, [scoreNode(roc.value, roc.min, roc.max)]),
         el("td", { className: "num" }, [scoreNode(ap.value, ap.min, ap.max)]),
+        ...extraCells,
         el("td", { className: "num" }, [
           elapsedNode(elapsedForDisplay(row, row.elapsed_s), row.elapsed_min, row.elapsed_max),
         ]),
@@ -1286,6 +1326,44 @@ async function reloadReports(previous) {
   return (await res.json()).reports;
 }
 
+async function paintHorizon(summaryPath, canvas, wrap) {
+  destroyChart(horizonChart);
+  horizonChart = null;
+  wrap.hidden = true;
+  const path = String(summaryPath || "").replace(/summary\.csv$/, "horizon.csv");
+  if (!path.endsWith("horizon.csv")) return;
+  let rows = [];
+  try {
+    rows = (await loadCsv(`/${path}`)).rows;
+  } catch {
+    return;
+  }
+  if (!rows.length) return;
+  const byFile = new Map();
+  for (const row of rows) {
+    const file = stem(String(row.file || "stream"));
+    if (!byFile.has(file)) byFile.set(file, []);
+    byFile.get(file).push(row);
+  }
+  const ends = [...new Set(rows.map((row) => String(row.end)))];
+  const datasets = [];
+  for (const [file, points] of byFile) {
+    const byEnd = new Map(points.map((row) => [String(row.end), row]));
+    const ari = ends.map((end) => Number(byEnd.get(end)?.ari));
+    if (ari.some((value) => Number.isFinite(value))) datasets.push({ label: `${file} ARI`, data: ari });
+    const roc = ends.map((end) => Number(byEnd.get(end)?.outlier_roc_auc));
+    if (roc.some((value) => Number.isFinite(value))) datasets.push({ label: `${file} ROC`, data: roc });
+  }
+  if (!datasets.length) return;
+  wrap.hidden = false;
+  horizonChart = lineChart(canvas.getContext("2d"), {
+    labels: ends,
+    datasets,
+    yTitle: "Score",
+    xTitle: "End",
+  });
+}
+
 function stem(file) {
   const base = file.split("/").pop() || file;
   return base.replace(/\.arff$/, "");
@@ -1301,7 +1379,19 @@ function sortValue(row, key) {
   if (key === "elapsed") return Number(row.elapsed_s);
   if (key === "roc") return Number(metricValue(row, "outlier_roc_auc").value);
   if (key === "ap") return Number(metricValue(row, "outlier_ap").value);
-  if (key === "ari" || key === "nmi" || key === "purity" || key === "ts") {
+  if (
+    key === "ari" ||
+    key === "nmi" ||
+    key === "purity" ||
+    key === "ts" ||
+    key === "v_measure" ||
+    key === "macro_f1" ||
+    key === "ami" ||
+    key === "cmm" ||
+    key === "h_ari" ||
+    key === "outlier_p_at_k" ||
+    key === "outlier_tpr_at_fpr"
+  ) {
     return Number(metricValue(row, key).value);
   }
   return Number(row[key]);
@@ -1473,10 +1563,10 @@ function bucketsForTrial(rows, trial) {
     if (String(row.trial) !== String(trial)) continue;
     const file = String(row.file || "");
     if (!byFile.has(file)) {
-      byFile.set(file, { ari: [], nmi: [], purity: [], ts: [], outlier_roc_auc: [], outlier_ap: [] });
+      byFile.set(file, metricBucket());
     }
     const bucket = byFile.get(file);
-    for (const key of ["ari", "nmi", "purity", "ts", "outlier_roc_auc", "outlier_ap"]) {
+    for (const [key] of METRICS) {
       const n = Number(row[key]);
       if (Number.isFinite(n)) bucket[key].push(n);
     }
@@ -1484,8 +1574,14 @@ function bucketsForTrial(rows, trial) {
   return byFile;
 }
 
+function metricBucket() {
+  const bucket = {};
+  for (const [key] of METRICS) bucket[key] = [];
+  return bucket;
+}
+
 function medianOf(values) {
-  if (!values.length) return null;
+  if (!values || !values.length) return null;
   const xs = values.slice().sort((a, b) => a - b);
   const mid = Math.floor(xs.length / 2);
   return xs.length % 2 ? xs[mid] : (xs[mid - 1] + xs[mid]) / 2;
@@ -1519,7 +1615,7 @@ function atLeastMedian(values) {
 }
 
 function fiveNumber(values) {
-  if (values.length < 2) return null;
+  if (!values || values.length < 2) return null;
   const xs = values.slice().sort((a, b) => a - b);
   return {
     min: xs[0],
@@ -1538,30 +1634,27 @@ function boxStatsFromDetails(rows) {
     const seed = String(row.seed);
     if (!byTrial.has(trial)) byTrial.set(trial, new Map());
     const seeds = byTrial.get(trial);
-    if (!seeds.has(seed)) seeds.set(seed, { ari: [], nmi: [], purity: [], ts: [], outlier_roc_auc: [], outlier_ap: [] });
+    if (!seeds.has(seed)) seeds.set(seed, metricBucket());
     const bucket = seeds.get(seed);
-    for (const key of ["ari", "nmi", "purity", "ts", "outlier_roc_auc", "outlier_ap"]) {
+    for (const [key] of METRICS) {
       const n = Number(row[key]);
       if (Number.isFinite(n)) bucket[key].push(n);
     }
   }
   const out = new Map();
   for (const [trial, seeds] of byTrial) {
-    const means = { ari: [], nmi: [], purity: [], ts: [], outlier_roc_auc: [], outlier_ap: [] };
+    const means = metricBucket();
     for (const bucket of seeds.values()) {
-      for (const key of ["ari", "nmi", "purity", "ts", "outlier_roc_auc", "outlier_ap"]) {
+      for (const [key] of METRICS) {
         if (!bucket[key].length) continue;
         means[key].push(bucket[key].reduce((sum, value) => sum + value, 0) / bucket[key].length);
       }
     }
-    out.set(trial, {
-      ari: fiveNumber(means.ari),
-      nmi: fiveNumber(means.nmi),
-      purity: fiveNumber(means.purity),
-      ts: fiveNumber(means.ts),
-      outlier_roc_auc: atLeastMedian(means.outlier_roc_auc),
-      outlier_ap: atLeastMedian(means.outlier_ap),
-    });
+    const stats = {};
+    for (const [key] of METRICS) {
+      stats[key] = OUTLIER_METRICS.includes(key) ? atLeastMedian(means[key]) : fiveNumber(means[key]);
+    }
+    out.set(trial, stats);
   }
   return out;
 }

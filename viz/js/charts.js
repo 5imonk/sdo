@@ -13,6 +13,25 @@ const COLORS = [
   "#d47a5b",
 ];
 
+export function lineChart(ctx, { labels, datasets, yTitle, xTitle }) {
+  return new Chart(ctx, {
+    type: "line",
+    data: {
+      labels,
+      datasets: datasets.map((ds, i) => ({
+        label: ds.label,
+        data: ds.data,
+        borderColor: ds.color || colorAt(i),
+        backgroundColor: ds.color || colorAt(i),
+        pointRadius: 2,
+        tension: 0.15,
+        spanGaps: false,
+      })),
+    },
+    options: chartOptions(yTitle, { xTitle, suggestedMin: 0, suggestedMax: 1 }),
+  });
+}
+
 export function colorAt(i) {
   return COLORS[i % COLORS.length];
 }

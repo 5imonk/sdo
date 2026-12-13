@@ -24,7 +24,7 @@ Shell loops: `scripts/run_synthetic.sh` (every family under `synthetic/`) and `s
 
 ## What a run measures and writes
 
-External scores on points whose true class is not `−1`: **ARI**, **NMI**, **purity**, plus **temporal silhouette** (can be turned off). The same scores optionally on the last `--window` rows. `--score-offset` drops the first points only from ARI/NMI/purity; the model still sees them.
+External scores on points whose true class is not `−1`: **ARI**, **NMI**, **purity**, **homogeneity**, **completeness**, **V-measure**, **macro-F1**, **AMI**, plus **temporal silhouette** (can be turned off). **Point-level CMM** uses every point, with noise and unassigned predictions counted wrong and a half-life `--cmm-horizon` (default 1000). **Horizon means** (`h_*`) average the same scores over tumbling blocks of `--horizon` (default 1000); a single run also writes `horizon.csv`. The last `--window` rows still add ARI/NMI/purity only. `--score-offset` drops the first points from these scores; the model still sees them. Outlier ranking adds **precision at the true outlier count** and **TPR at `--outlier-fpr`** (default 0.01) next to ROC-AUC and average precision.
 
 | Artifact | When |
 |----------|------|

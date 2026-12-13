@@ -403,14 +403,31 @@ export async function mount(root, pageMode = "trial") {
   const nTrials = el("input", { type: "text", id: "f-trials", value: state.params.n_trials });
   const searchSeed = el("input", { type: "text", id: "f-search-seed", value: state.params.search_seed });
   const metricOptions = [
-    ["ari", "ari"],
-    ["nmi", "nmi"],
-    ["purity", "purity"],
-    ["ts", "ts"],
-    ["outlier-roc-auc", "ROC"],
+    ["ari", "ARI"],
+    ["nmi", "NMI"],
+    ["purity", "Purity"],
+    ["v-measure", "V-measure"],
+    ["macro-f1", "Macro-F1"],
+    ["ami", "AMI"],
+    ["cmm", "CMM"],
+    ["ts", "TS"],
+    ["h-ari", "Horizon ARI"],
+    ["h-nmi", "Horizon NMI"],
+    ["h-purity", "Horizon purity"],
+    ["h-v-measure", "Horizon V"],
+    ["h-macro-f1", "Horizon F1"],
+    ["h-ami", "Horizon AMI"],
+    ["h-cmm", "Horizon CMM"],
+    ["outlier-roc-auc", "ROC-AUC"],
     ["outlier-ap", "AP"],
+    ["outlier-p-at-k", "P@k"],
+    ["outlier-tpr-at-fpr", "TPR@FPR"],
+    ["h-outlier-roc-auc", "Horizon ROC"],
+    ["h-outlier-ap", "Horizon AP"],
+    ["h-outlier-p-at-k", "Horizon P@k"],
+    ["h-outlier-tpr-at-fpr", "Horizon TPR"],
   ];
-  const metric = radioValue("metric", metricOptions, state.params.metric, (value) => {
+  const metric = metricSelect(metricOptions, state.params.metric, (value) => {
     state.params.metric = value;
     if (valMetric) valMetric.value = value;
     syncTsPanel();
@@ -904,7 +921,7 @@ export async function mount(root, pageMode = "trial") {
   const valFraction = el("input", { type: "text", id: "f-val-fraction", value: state.params.val_fraction || "0.5" });
   const valOffset = el("input", { type: "text", id: "f-val-offset", value: state.params.score_offset });
   const testOffset = el("input", { type: "text", id: "f-test-offset", value: state.params.test_score_offset || state.params.score_offset });
-  const valMetric = radioValue("val-metric", metricOptions, state.params.metric || "ari", (value) => {
+  const valMetric = metricSelect(metricOptions, state.params.metric || "ari", (value) => {
     state.params.metric = value;
     metric.value = value;
     syncTsPanel();
@@ -1085,6 +1102,9 @@ export async function mount(root, pageMode = "trial") {
       el("summary", { text: "More" }),
       trialControls.seed,
       trialControls.window,
+      trialControls.horizon,
+      trialControls.cmm_horizon,
+      trialControls.outlier_fpr,
       el("div", { className: "control" }, [paramLabel("reverse-warmup", "reverse-warmup"), warmup.wrap]),
     ])
   );
@@ -1150,7 +1170,7 @@ export async function mount(root, pageMode = "trial") {
     outlierPanel.hidden = !stream;
     clusterPanel.hidden = !active.has("sdo");
     if (tsPanel) tsPanel.hidden = state.params.task === "outlier";
-    for (const token of ["ari", "nmi", "purity", "ts"]) {
+    for (const token of metricOptions.map(([value]) => value).filter((value) => !value.includes("outlier"))) {
       metric.setOptionDisabled(token, state.params.task === "outlier");
       if (valMetric) valMetric.setOptionDisabled(token, state.params.task === "outlier");
     }
@@ -2109,6 +2129,31 @@ function samplingChoice(params) {
   return params.weighted_sampling === false ? "off" : "weighted";
 }
 
+function metricSelect(options, current, onChange) {
+  const select = el("select");
+  for (const [value, label] of options) {
+    select.appendChild(el("option", { value, text: label }));
+  }
+  if ([...select.options].some((option) => option.value === current)) select.value = current;
+  select.addEventListener("change", () => onChange(select.value));
+  return {
+    wrap: select,
+    get value() {
+      return select.value;
+    },
+    set value(next) {
+      select.value = next;
+    },
+    setDisabled(disabled) {
+      select.disabled = disabled;
+    },
+    setOptionDisabled(value, disabled) {
+      const option = [...select.options].find((item) => item.value === value);
+      if (option) option.disabled = disabled;
+    },
+  };
+}
+
 function radioValue(name, options, current, onChange) {
   const inputs = [];
   const wrap = el("div", { className: "radio-row", role: "radiogroup" });
@@ -2251,6 +2296,9 @@ const TEXT_KEYS = [
   "seed",
   "n_repeats",
   "window",
+  "horizon",
+  "cmm_horizon",
+  "outlier_fpr",
   "score_offset",
   "chunk_size",
   "n_trials",
@@ -2455,16 +2503,32 @@ function sanitizeParams(raw) {
     base.outlier_score = raw.outlier_score;
   }
   if (raw.batch_mode === "parallel" || raw.batch_mode === "incremental") base.batch_mode = raw.batch_mode;
-  if (
-    raw.metric === "ari" ||
-    raw.metric === "nmi" ||
-    raw.metric === "purity" ||
-    raw.metric === "ts" ||
-    raw.metric === "outlier-roc-auc" ||
-    raw.metric === "outlier-ap"
-  ) {
-    base.metric = raw.metric;
-  }
+  const metricTokens = new Set([
+    "ari",
+    "nmi",
+    "purity",
+    "v-measure",
+    "macro-f1",
+    "ami",
+    "cmm",
+    "ts",
+    "h-ari",
+    "h-nmi",
+    "h-purity",
+    "h-v-measure",
+    "h-macro-f1",
+    "h-ami",
+    "h-cmm",
+    "outlier-roc-auc",
+    "outlier-ap",
+    "outlier-p-at-k",
+    "outlier-tpr-at-fpr",
+    "h-outlier-roc-auc",
+    "h-outlier-ap",
+    "h-outlier-p-at-k",
+    "h-outlier-tpr-at-fpr",
+  ]);
+  if (metricTokens.has(raw.metric)) base.metric = raw.metric;
   if (raw.task === "outlier" || raw.task === "cluster") base.task = raw.task;
   if (ALGORITHMS.some(([token]) => token === raw.algorithm)) base.algorithm = raw.algorithm;
   if (Array.isArray(raw.algorithms)) {

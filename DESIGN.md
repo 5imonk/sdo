@@ -13,7 +13,8 @@ A new control or a later redesign is recorded here first. The code follows this 
 | `icon-quiet` | A side action that does not leave the page. | Star (active trial), archive, eye |
 | `control` with a label | One parameter: text, number, or select. | Start forms, filters. Not paths. |
 | `path-row` | A directory path, wide enough to read, with Browse. | Settings |
-| `radio-row` | A small fixed choice. | on/off, metric, sampling, batch, algorithm |
+| `radio-row` | A small fixed choice. | on/off, sampling, batch, algorithm |
+| `select` in a `control` | A choice with too many options for a radio row. | Ranking metric |
 | `details` / `summary` | A collapsed group. Hide fields that do not belong to the task instead of building a second group beside it. | Stream, scores, experiment |
 | `summary.with-choice` | A choice on the right of a panel heading. | Clustering / Outliers on the Evaluation panel |
 | `spec-row` | Search space of one parameter: fixed, list, or range. | Analysis and Search |

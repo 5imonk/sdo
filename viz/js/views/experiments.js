@@ -8,9 +8,22 @@ const KPIS = [
   ["ari", "ARI"],
   ["nmi", "NMI"],
   ["purity", "Purity"],
+  ["v_measure", "V-measure"],
+  ["macro_f1", "Macro-F1"],
+  ["ami", "AMI"],
+  ["cmm", "CMM"],
   ["ts", "TS"],
+  ["h_ari", "Horizon ARI"],
+  ["h_v_measure", "Horizon V"],
+  ["h_macro_f1", "Horizon F1"],
+  ["h_ami", "Horizon AMI"],
+  ["h_cmm", "Horizon CMM"],
   ["outlier_roc_auc", "ROC-AUC"],
   ["outlier_ap", "AP"],
+  ["outlier_p_at_k", "P@k"],
+  ["outlier_tpr_at_fpr", "TPR@FPR"],
+  ["h_outlier_roc_auc", "Horizon ROC"],
+  ["h_outlier_ap", "Horizon AP"],
 ];
 
 const AGGS = [

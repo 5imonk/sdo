@@ -20,17 +20,19 @@ use arff::{
     scale_features_unit_box,
 };
 use grid::{
-    expand_grid, mean_std, median_min_max, pick_metric, repeat_reduce, sample_random, FloatSpec,
+    expand_grid, mean_std, median_min_max, repeat_reduce, sample_random, FloatSpec,
     HParams, RankMetric, RepeatAgg, SampleKind, SearchMode, SearchSpace, TpeInit, UsizeSpec,
 };
 use metrics::{
-    outlier_detection_after, scores_after, temporal_silhouette, unique_pred_over_time,
-    window_scores, ClusterScores, TsParams,
+    horizon_blocks, outlier_detection, point_cmm, scores_after, temporal_silhouette,
+    unique_pred_over_time, window_scores, ClusterScores, HorizonBlock, HorizonMeans,
+    OutlierDetection, TsParams,
 };
 use report::{
     load_prior_trials, plot_clusters_over_time, plot_label_hist, plot_scores_over_time,
     prior_detail_lines, record_einzel_search, write_predictions, write_search_reports,
-    write_summaries, FileResult, PointEval, ScoreSpan, SearchDetailRow, SearchMeta, SearchTrialRow,
+    extra_scores, write_summaries, FileResult, PointEval, ScoreSpan, SearchDetailRow, SearchMeta,
+    SearchTrialRow,
     SummaryFile, TrialKpi,
 };
 use scatter::write_scatter_html;
@@ -456,6 +458,15 @@ struct Args {
     /// Last-N window for extra ARI/NMI/purity (0 disables).
     #[arg(long, default_value_t = 1000)]
     window: usize,
+    /// Tumbling block length for horizon means (`h_*`). 0 uses one block over the evaluated slice.
+    #[arg(long, default_value_t = 1000)]
+    horizon: usize,
+    /// Half-life, in points, of the point-level CMM. 0 gives every point equal weight.
+    #[arg(long, default_value_t = 1000)]
+    cmm_horizon: usize,
+    /// False-positive rate at which outlier TPR is read.
+    #[arg(long, default_value_t = 0.01)]
+    outlier_fpr: f64,
     /// Leading points excluded from ARI / NMI / purity / TS. The model still sees them.
     #[arg(long, default_value_t = 0)]
     score_offset: usize,
@@ -868,6 +879,80 @@ fn reverse_row_major(features: &[f64], n_rows: usize, n_features: usize) -> Vec<
     out
 }
 
+struct StreamMetrics {
+    outlier: OutlierDetection,
+    horizon: HorizonMeans,
+    blocks: Vec<HorizonBlock>,
+}
+
+fn stream_metrics(
+    args: &Args,
+    y_true: &[i64],
+    y_pred: &[i64],
+    relative: Option<&[f64]>,
+    score_offset: usize,
+    unassigned: i64,
+    cluster: bool,
+    sc: &mut ClusterScores,
+) -> StreamMetrics {
+    let n = y_true.len().min(y_pred.len());
+    let start = score_offset.min(n);
+    let y_true = &y_true[start..n];
+    let y_pred = &y_pred[start..n];
+    let owned;
+    let relative: &[f64] = match relative {
+        Some(scores) => {
+            let n = n.min(scores.len());
+            let start = score_offset.min(n);
+            &scores[start..n]
+        }
+        None => {
+            owned = vec![f64::NAN; y_true.len()];
+            owned.as_slice()
+        }
+    };
+    if cluster {
+        sc.cmm = point_cmm(y_true, y_pred, args.cmm_horizon, unassigned);
+    }
+    let outlier = if relative.iter().any(|v| v.is_finite()) {
+        outlier_detection(y_true, relative, args.outlier_fpr)
+    } else {
+        OutlierDetection::nan()
+    };
+    let blocks = horizon_blocks(
+        y_true,
+        y_pred,
+        relative,
+        args.horizon,
+        args.cmm_horizon,
+        unassigned,
+        args.outlier_fpr,
+    );
+    let mut horizon = HorizonMeans::from_blocks(&blocks);
+    if !cluster {
+        horizon.ari = f64::NAN;
+        horizon.nmi = f64::NAN;
+        horizon.purity = f64::NAN;
+        horizon.homogeneity = f64::NAN;
+        horizon.completeness = f64::NAN;
+        horizon.v_measure = f64::NAN;
+        horizon.macro_f1 = f64::NAN;
+        horizon.ami = f64::NAN;
+        horizon.cmm = f64::NAN;
+    }
+    if outlier.roc_auc.is_nan() {
+        horizon.roc_auc = f64::NAN;
+        horizon.average_precision = f64::NAN;
+        horizon.precision_at_k = f64::NAN;
+        horizon.tpr_at_fpr = f64::NAN;
+    }
+    StreamMetrics {
+        outlier,
+        horizon,
+        blocks,
+    }
+}
+
 struct FileEval {
     eval: PointEval,
     /// Forward-pass only (metrics / SVGs / predictions).
@@ -880,6 +965,7 @@ struct FileEval {
     viz_y_pred: Vec<i64>,
     viz_frames: Option<Vec<Vec<ObserverScatterPoint>>>,
     warmup_n: usize,
+    horizon_blocks: Vec<HorizonBlock>,
 }
 
 struct BaselineFile {
@@ -887,6 +973,7 @@ struct BaselineFile {
     detail: Vec<f64>,
     y_true: Vec<i64>,
     y_pred: Vec<i64>,
+    horizon_blocks: Vec<HorizonBlock>,
 }
 
 enum TrialChoice<'a> {
@@ -1007,6 +1094,16 @@ fn eval_baseline_file(
     } else {
         None
     };
+    let metrics = stream_metrics(
+        args,
+        &table.labels,
+        &y_pred,
+        None,
+        score_offset,
+        UNASSIGNED_LABEL,
+        true,
+        &mut sc,
+    );
     Ok(BaselineFile {
         eval: PointEval {
             rel_path: rel_display(&args.data_dir, path),
@@ -1015,11 +1112,15 @@ fn eval_baseline_file(
             n_noise_true,
             n_unassigned: 0,
             scores: sc,
-            outlier_roc_auc: f64::NAN,
-            outlier_ap: f64::NAN,
+            outlier_roc_auc: metrics.outlier.roc_auc,
+            outlier_ap: metrics.outlier.average_precision,
+            outlier_p_at_k: metrics.outlier.precision_at_k,
+            outlier_tpr_at_fpr: metrics.outlier.tpr_at_fpr,
+            horizon: metrics.horizon,
             window: win,
             elapsed_s: elapsed.as_secs_f64(),
         },
+        horizon_blocks: metrics.blocks,
         detail,
         y_true: table.labels,
         y_pred,
@@ -1182,7 +1283,16 @@ fn eval_file_with_preds(
     } else {
         sc.ts = f64::NAN;
     }
-    let outliers = outlier_detection_after(&table.labels, &relative_scores, score_offset);
+    let metrics = stream_metrics(
+        args,
+        &table.labels,
+        &y_pred,
+        Some(&relative_scores),
+        score_offset,
+        UNASSIGNED_LABEL,
+        true,
+        &mut sc,
+    );
     let win = if args.window > 0 {
         window_scores(&table.labels, &y_pred, args.window)
     } else {
@@ -1220,8 +1330,11 @@ fn eval_file_with_preds(
             n_noise_true,
             n_unassigned,
             scores: sc,
-            outlier_roc_auc: outliers.roc_auc,
-            outlier_ap: outliers.average_precision,
+            outlier_roc_auc: metrics.outlier.roc_auc,
+            outlier_ap: metrics.outlier.average_precision,
+            outlier_p_at_k: metrics.outlier.precision_at_k,
+            outlier_tpr_at_fpr: metrics.outlier.tpr_at_fpr,
+            horizon: metrics.horizon,
             window: win,
             elapsed_s: elapsed.as_secs_f64(),
         },
@@ -1233,6 +1346,7 @@ fn eval_file_with_preds(
         viz_y_pred,
         viz_frames,
         warmup_n,
+        horizon_blocks: metrics.blocks,
     })
 }
 
@@ -1301,8 +1415,18 @@ fn eval_outlier_loaded(
         .collect();
     let n_noise_true = table.labels.iter().filter(|&&l| l == -1).count();
     let n_eval = table.labels.iter().filter(|&&l| l != -1).count();
-    let outliers = outlier_detection_after(&table.labels, &relative_scores, score_offset);
     let y_pred = vec![0_i64; n_rows];
+    let mut sc = ClusterScores::empty(n_eval, 0, 0);
+    let metrics = stream_metrics(
+        args,
+        &table.labels,
+        &y_pred,
+        Some(&relative_scores),
+        score_offset,
+        UNASSIGNED_LABEL,
+        false,
+        &mut sc,
+    );
     Ok(FileEval {
         eval: PointEval {
             rel_path: rel_display(&args.data_dir, path),
@@ -1310,17 +1434,12 @@ fn eval_outlier_loaded(
             n_features,
             n_noise_true,
             n_unassigned: 0,
-            scores: ClusterScores {
-                n_eval,
-                ari: f64::NAN,
-                nmi: f64::NAN,
-                purity: f64::NAN,
-                ts: f64::NAN,
-                n_pred_clusters: 0,
-                n_true_clusters: 0,
-            },
-            outlier_roc_auc: outliers.roc_auc,
-            outlier_ap: outliers.average_precision,
+            scores: sc,
+            outlier_roc_auc: metrics.outlier.roc_auc,
+            outlier_ap: metrics.outlier.average_precision,
+            outlier_p_at_k: metrics.outlier.precision_at_k,
+            outlier_tpr_at_fpr: metrics.outlier.tpr_at_fpr,
+            horizon: metrics.horizon,
             window: None,
             elapsed_s: elapsed.as_secs_f64(),
         },
@@ -1332,6 +1451,7 @@ fn eval_outlier_loaded(
         viz_y_pred: vec![0; n_rows],
         viz_frames: None,
         warmup_n: 0,
+        horizon_blocks: metrics.blocks,
     })
 }
 
@@ -1444,6 +1564,7 @@ fn write_file_artifacts(
         clusters_svg,
         scores_svg,
         scatter_html,
+        horizon_blocks: fe.horizon_blocks,
     })
 }
 
@@ -1572,8 +1693,30 @@ fn aggregate_file(
     base.scores.nmi = nmi.median;
     base.scores.purity = purity.median;
     base.scores.ts = ts.median;
-    base.outlier_roc_auc = span_from(&score_values(&evals, |e| e.outlier_roc_auc)).median;
-    base.outlier_ap = span_from(&score_values(&evals, |e| e.outlier_ap)).median;
+    let med = |pick: fn(&PointEval) -> f64| span_from(&score_values(&evals, pick)).median;
+    base.scores.homogeneity = med(|e| e.scores.homogeneity);
+    base.scores.completeness = med(|e| e.scores.completeness);
+    base.scores.v_measure = med(|e| e.scores.v_measure);
+    base.scores.macro_f1 = med(|e| e.scores.macro_f1);
+    base.scores.ami = med(|e| e.scores.ami);
+    base.scores.cmm = med(|e| e.scores.cmm);
+    base.outlier_roc_auc = med(|e| e.outlier_roc_auc);
+    base.outlier_ap = med(|e| e.outlier_ap);
+    base.outlier_p_at_k = med(|e| e.outlier_p_at_k);
+    base.outlier_tpr_at_fpr = med(|e| e.outlier_tpr_at_fpr);
+    base.horizon.ari = med(|e| e.horizon.ari);
+    base.horizon.nmi = med(|e| e.horizon.nmi);
+    base.horizon.purity = med(|e| e.horizon.purity);
+    base.horizon.homogeneity = med(|e| e.horizon.homogeneity);
+    base.horizon.completeness = med(|e| e.horizon.completeness);
+    base.horizon.v_measure = med(|e| e.horizon.v_measure);
+    base.horizon.macro_f1 = med(|e| e.horizon.macro_f1);
+    base.horizon.ami = med(|e| e.horizon.ami);
+    base.horizon.cmm = med(|e| e.horizon.cmm);
+    base.horizon.roc_auc = med(|e| e.horizon.roc_auc);
+    base.horizon.average_precision = med(|e| e.horizon.average_precision);
+    base.horizon.precision_at_k = med(|e| e.horizon.precision_at_k);
+    base.horizon.tpr_at_fpr = med(|e| e.horizon.tpr_at_fpr);
     base.n_unassigned = median_usize(&evals.iter().map(|e| e.n_unassigned).collect::<Vec<_>>());
     base.scores.n_pred_clusters = median_usize(
         &evals
@@ -1774,6 +1917,7 @@ fn eval_trial_across_files(
         kpi_ts: ts.kpi,
         kpi_outlier_roc_auc: roc.kpi,
         kpi_outlier_ap: ap.kpi,
+        extra: extra_scores(&per_seed, repeat_agg, repeat_param),
         mean_n_unassigned,
         elapsed_s,
         elapsed_min,
@@ -2116,6 +2260,7 @@ fn run_baseline_search_into(
             kpi_ts: ts.kpi,
             kpi_outlier_roc_auc: roc.kpi,
             kpi_outlier_ap: ap.kpi,
+            extra: extra_scores(&per_seed, repeat_agg, repeat_param),
             mean_n_unassigned: 0.0,
             elapsed_s,
             elapsed_min,
@@ -2198,15 +2343,7 @@ fn run_baseline_search_into(
                             &mut details,
                         ) {
                             Some(row) => {
-                                let score = pick_metric(
-                                    args.metric,
-                                    row.kpi_ari,
-                                    row.kpi_nmi,
-                                    row.kpi_purity,
-                                    row.kpi_ts,
-                                    row.kpi_outlier_roc_auc,
-                                    row.kpi_outlier_ap,
-                                );
+                                let score = row.rank_kpi(args.metric);
                                 scored.push((params.clone(), row));
                                 Ok(Some(score))
                             }
@@ -2239,15 +2376,7 @@ fn run_baseline_search_into(
                             &mut details,
                         ) {
                             Some(row) => {
-                                let score = pick_metric(
-                                    args.metric,
-                                    row.kpi_ari,
-                                    row.kpi_nmi,
-                                    row.kpi_purity,
-                                    row.kpi_ts,
-                                    row.kpi_outlier_roc_auc,
-                                    row.kpi_outlier_ap,
-                                );
+                                let score = row.rank_kpi(args.metric);
                                 scored.push((params.clone(), row));
                                 Ok(Some(score))
                             }
@@ -2268,24 +2397,8 @@ fn run_baseline_search_into(
     }
     let sequence: Vec<_> = scored.iter().map(|(params, _)| params.clone()).collect();
     scored.sort_by(|(_, a), (_, b)| {
-        let va = pick_metric(
-            args.metric,
-            a.kpi_ari,
-            a.kpi_nmi,
-            a.kpi_purity,
-            a.kpi_ts,
-            a.kpi_outlier_roc_auc,
-            a.kpi_outlier_ap,
-        );
-        let vb = pick_metric(
-            args.metric,
-            b.kpi_ari,
-            b.kpi_nmi,
-            b.kpi_purity,
-            b.kpi_ts,
-            b.kpi_outlier_roc_auc,
-            b.kpi_outlier_ap,
-        );
+        let va = a.rank_kpi(args.metric);
+        let vb = b.rank_kpi(args.metric);
         better_metric(va, vb)
     });
     let (weighted_sampling, weighted_observe) = args.ipw_flags();
@@ -2294,24 +2407,8 @@ fn run_baseline_search_into(
     let mut owned_rows: Vec<SearchTrialRow> = resume.prior_rows;
     owned_rows.extend(scored.iter().map(|(_, row)| clone_trial(row)));
     owned_rows.sort_by(|a, b| {
-        let va = pick_metric(
-            args.metric,
-            a.kpi_ari,
-            a.kpi_nmi,
-            a.kpi_purity,
-            a.kpi_ts,
-            a.kpi_outlier_roc_auc,
-            a.kpi_outlier_ap,
-        );
-        let vb = pick_metric(
-            args.metric,
-            b.kpi_ari,
-            b.kpi_nmi,
-            b.kpi_purity,
-            b.kpi_ts,
-            b.kpi_outlier_roc_auc,
-            b.kpi_outlier_ap,
-        );
+        let va = a.rank_kpi(args.metric);
+        let vb = b.rank_kpi(args.metric);
         better_metric(va, vb)
     });
     write_search_reports(
@@ -2334,6 +2431,9 @@ fn run_baseline_search_into(
             de_population: args.de_population.to_string(),
             log_scale: String::new(),
             window: args.window,
+            horizon: args.horizon,
+            cmm_horizon: args.cmm_horizon,
+            outlier_fpr: args.outlier_fpr,
             score_offset: args.score_offset,
             seed: args.seed,
             n_repeats: args.n_repeats,
@@ -2439,6 +2539,7 @@ fn clone_trial(row: &SearchTrialRow) -> SearchTrialRow {
         kpi_ts: row.kpi_ts,
         kpi_outlier_roc_auc: row.kpi_outlier_roc_auc,
         kpi_outlier_ap: row.kpi_outlier_ap,
+        extra: row.extra,
         mean_n_unassigned: row.mean_n_unassigned,
         elapsed_s: row.elapsed_s,
         elapsed_min: row.elapsed_min,
@@ -2595,15 +2696,7 @@ fn run_search_into(
                             holdout,
                         ) {
                             Some(row) => {
-                                let score = pick_metric(
-                                    args.metric,
-                                    row.kpi_ari,
-                                    row.kpi_nmi,
-                                    row.kpi_purity,
-                                    row.kpi_ts,
-                                    row.kpi_outlier_roc_auc,
-                                    row.kpi_outlier_ap,
-                                );
+                                let score = row.rank_kpi(args.metric);
                                 trial_rows.push(row);
                                 Ok(Some(score))
                             }
@@ -2639,15 +2732,7 @@ fn run_search_into(
                             holdout,
                         ) {
                             Some(row) => {
-                                let score = pick_metric(
-                                    args.metric,
-                                    row.kpi_ari,
-                                    row.kpi_nmi,
-                                    row.kpi_purity,
-                                    row.kpi_ts,
-                                    row.kpi_outlier_roc_auc,
-                                    row.kpi_outlier_ap,
-                                );
+                                let score = row.rank_kpi(args.metric);
                                 trial_rows.push(row);
                                 Ok(Some(score))
                             }
@@ -2671,24 +2756,8 @@ fn run_search_into(
     note_append(args, report_root, &resume)?;
     trial_rows.extend(resume.prior_rows);
     trial_rows.sort_by(|a, b| {
-        let va = pick_metric(
-            args.metric,
-            a.kpi_ari,
-            a.kpi_nmi,
-            a.kpi_purity,
-            a.kpi_ts,
-            a.kpi_outlier_roc_auc,
-            a.kpi_outlier_ap,
-        );
-        let vb = pick_metric(
-            args.metric,
-            b.kpi_ari,
-            b.kpi_nmi,
-            b.kpi_purity,
-            b.kpi_ts,
-            b.kpi_outlier_roc_auc,
-            b.kpi_outlier_ap,
-        );
+        let va = a.rank_kpi(args.metric);
+        let vb = b.rank_kpi(args.metric);
         better_metric(va, vb)
     });
 
@@ -2714,6 +2783,9 @@ fn run_search_into(
             de_population: args.de_population.to_string(),
             log_scale: space.log_scale_names().join(","),
             window: args.window,
+            horizon: args.horizon,
+            cmm_horizon: args.cmm_horizon,
+            outlier_fpr: args.outlier_fpr,
             score_offset: args.score_offset,
             seed: args.seed,
             n_repeats: args.n_repeats,
@@ -2776,15 +2848,7 @@ fn run_search_into(
         hp_brief(&best.hparams),
         repeat_agg.as_str(),
         args.metric.as_str(),
-        fmt_f(pick_metric(
-            args.metric,
-            best.kpi_ari,
-            best.kpi_nmi,
-            best.kpi_purity,
-            best.kpi_ts,
-            best.kpi_outlier_roc_auc,
-            best.kpi_outlier_ap,
-        )),
+        fmt_f(best.rank_kpi(args.metric)),
     );
     eprintln!(
         "wrote {} (search.csv, search_detail.csv, search.md, search.html)",
@@ -3447,6 +3511,7 @@ fn run_baseline_einzel(
             viz_y_pred: Vec::new(),
             viz_frames: None,
             warmup_n: 0,
+            horizon_blocks: run.horizon_blocks,
         };
         results.push(write_file_artifacts(
             args, fe, path, args.seed, write_root, true,
@@ -3539,11 +3604,8 @@ fn main() -> Result<()> {
         let metric_set = std::env::args().any(|arg| arg == "--metric" || arg.starts_with("--metric="));
         if !metric_set {
             args.metric = RankMetric::OutlierRocAuc;
-        } else if matches!(
-            args.metric,
-            RankMetric::Ari | RankMetric::Nmi | RankMetric::Purity | RankMetric::Ts
-        ) {
-            bail!("--task outlier ranks outlier-roc-auc or outlier-ap");
+        } else if !args.metric.is_outlier() {
+            bail!("--task outlier ranks an outlier metric");
         }
         args.compute_ts = false;
     }
@@ -3561,6 +3623,9 @@ fn main() -> Result<()> {
         || args.outlier_ref_prob >= 1.0
     {
         bail!("--outlier-ref-prob must lie in (0, 1)");
+    }
+    if !args.outlier_fpr.is_finite() || args.outlier_fpr < 0.0 || args.outlier_fpr > 1.0 {
+        bail!("--outlier-fpr must lie in [0, 1]");
     }
     if args.archive && args.overwrite {
         bail!("--archive and --overwrite cannot be combined");

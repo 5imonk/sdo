@@ -24,10 +24,42 @@ pub struct ClusterScores {
     pub ari: f64,
     pub nmi: f64,
     pub purity: f64,
+    /// 1 − H(true|pred) / H(true). `1` when the true labels carry no entropy.
+    pub homogeneity: f64,
+    /// 1 − H(pred|true) / H(pred). `1` when the predicted labels carry no entropy.
+    pub completeness: f64,
+    /// Harmonic mean of homogeneity and completeness.
+    pub v_measure: f64,
+    /// Macro-F1 after mapping each predicted cluster to its majority true class.
+    pub macro_f1: f64,
+    /// Chance-adjusted mutual information (arithmetic normalisation, sklearn AMI).
+    pub ami: f64,
+    /// Point-level CMM. `NaN` until filled; noise and age are not in the contingency.
+    pub cmm: f64,
     /// Temporal Silhouette of the predicted labels. `NaN` until filled.
     pub ts: f64,
     pub n_pred_clusters: usize,
     pub n_true_clusters: usize,
+}
+
+impl ClusterScores {
+    pub fn empty(n_eval: usize, n_pred_clusters: usize, n_true_clusters: usize) -> Self {
+        Self {
+            n_eval,
+            ari: f64::NAN,
+            nmi: f64::NAN,
+            purity: f64::NAN,
+            homogeneity: f64::NAN,
+            completeness: f64::NAN,
+            v_measure: f64::NAN,
+            macro_f1: f64::NAN,
+            ami: f64::NAN,
+            cmm: f64::NAN,
+            ts: f64::NAN,
+            n_pred_clusters,
+            n_true_clusters,
+        }
+    }
 }
 
 pub fn scores(y_true: &[i64], y_pred: &[i64]) -> ClusterScores {
@@ -42,23 +74,28 @@ pub fn scores(y_true: &[i64], y_pred: &[i64]) -> ClusterScores {
     let n_pred_clusters = unique_count(pairs.iter().map(|(_, p)| *p));
     let n_true_clusters = unique_count(pairs.iter().map(|(t, _)| *t));
     if n_eval == 0 {
-        return ClusterScores {
-            n_eval: 0,
-            ari: f64::NAN,
-            nmi: f64::NAN,
-            purity: f64::NAN,
-            ts: f64::NAN,
-            n_pred_clusters,
-            n_true_clusters,
-        };
+        return ClusterScores::empty(0, n_pred_clusters, n_true_clusters);
     }
     let true_labs: Vec<i64> = pairs.iter().map(|(t, _)| *t).collect();
     let pred_labs: Vec<i64> = pairs.iter().map(|(_, p)| *p).collect();
+    let (table, row, col) = contingency(&true_labs, &pred_labs);
+    let n = n_eval as f64;
+    let h_true = entropy(&row, n);
+    let h_pred = entropy(&col, n);
+    let mi = mutual_info(&table, &row, &col, n);
+    let homogeneity = one_minus_ratio(conditional_entropy(&table, &col, n, true), h_true);
+    let completeness = one_minus_ratio(conditional_entropy(&table, &row, n, false), h_pred);
     ClusterScores {
         n_eval,
-        ari: adjusted_rand_index(&true_labs, &pred_labs),
-        nmi: normalized_mutual_info(&true_labs, &pred_labs),
-        purity: purity(&true_labs, &pred_labs),
+        ari: adjusted_rand_from(&table, &row, &col, n_eval),
+        nmi: normalized_mi(mi, h_true, h_pred),
+        purity: purity_from(&table, n_eval),
+        homogeneity,
+        completeness,
+        v_measure: harmonic(homogeneity, completeness),
+        macro_f1: macro_f1_from(&table, &row, &col),
+        ami: adjusted_mi(mi, h_true, h_pred, &row, &col, n_eval),
+        cmm: f64::NAN,
         ts: f64::NAN,
         n_pred_clusters,
         n_true_clusters,
@@ -107,6 +144,18 @@ pub fn adjusted_rand_index(y_true: &[i64], y_pred: &[i64]) -> f64 {
         return 1.0;
     }
     let (table, row, col) = contingency(y_true, y_pred);
+    adjusted_rand_from(&table, &row, &col, n)
+}
+
+fn adjusted_rand_from(
+    table: &HashMap<(i64, i64), usize>,
+    row: &HashMap<i64, usize>,
+    col: &HashMap<i64, usize>,
+    n: usize,
+) -> f64 {
+    if n < 2 {
+        return 1.0;
+    }
     let sum_comb = table.values().map(|&c| comb2(c)).sum::<f64>();
     let sum_comb_c = row.values().map(|&c| comb2(c)).sum::<f64>();
     let sum_comb_k = col.values().map(|&c| comb2(c)).sum::<f64>();
@@ -130,8 +179,18 @@ pub fn normalized_mutual_info(y_true: &[i64], y_pred: &[i64]) -> f64 {
         return f64::NAN;
     }
     let (table, row, col) = contingency(y_true, y_pred);
+    let mi = mutual_info(&table, &row, &col, n);
+    normalized_mi(mi, entropy(&row, n), entropy(&col, n))
+}
+
+fn mutual_info(
+    table: &HashMap<(i64, i64), usize>,
+    row: &HashMap<i64, usize>,
+    col: &HashMap<i64, usize>,
+    n: f64,
+) -> f64 {
     let mut mi = 0.0;
-    for (&(t, p), &nij) in &table {
+    for (&(t, p), &nij) in table {
         if nij == 0 {
             continue;
         }
@@ -140,14 +199,162 @@ pub fn normalized_mutual_info(y_true: &[i64], y_pred: &[i64]) -> f64 {
         let nij = nij as f64;
         mi += (nij / n) * (n * nij / (ni * nj)).ln();
     }
-    let h_true = entropy(&row, n);
-    let h_pred = entropy(&col, n);
+    mi
+}
+
+fn normalized_mi(mi: f64, h_true: f64, h_pred: f64) -> f64 {
     let denom = 0.5 * (h_true + h_pred);
     if denom.abs() < 1e-15 {
         1.0
     } else {
         mi / denom
     }
+}
+
+/// H(true|pred) when `on_pred`, otherwise H(pred|true).
+fn conditional_entropy(
+    table: &HashMap<(i64, i64), usize>,
+    given: &HashMap<i64, usize>,
+    n: f64,
+    on_pred: bool,
+) -> f64 {
+    let mut h = 0.0;
+    for (&(t, p), &nij) in table {
+        if nij == 0 {
+            continue;
+        }
+        let key = if on_pred { p } else { t };
+        let n_given = *given.get(&key).unwrap() as f64;
+        let nij = nij as f64;
+        h -= (nij / n) * (nij / n_given).ln();
+    }
+    h
+}
+
+fn one_minus_ratio(conditional: f64, marginal: f64) -> f64 {
+    if marginal.abs() < 1e-15 {
+        1.0
+    } else {
+        1.0 - conditional / marginal
+    }
+}
+
+fn harmonic(a: f64, b: f64) -> f64 {
+    if a + b <= 0.0 {
+        0.0
+    } else {
+        2.0 * a * b / (a + b)
+    }
+}
+
+fn adjusted_mi(
+    mi: f64,
+    h_true: f64,
+    h_pred: f64,
+    row: &HashMap<i64, usize>,
+    col: &HashMap<i64, usize>,
+    n: usize,
+) -> f64 {
+    let emi = expected_mutual_info(row, col, n);
+    let denom = 0.5 * (h_true + h_pred) - emi;
+    if denom.abs() < 1e-15 {
+        1.0
+    } else {
+        (mi - emi) / denom
+    }
+}
+
+/// sklearn `expected_mutual_information` via the hypergeometric sum.
+fn expected_mutual_info(row: &HashMap<i64, usize>, col: &HashMap<i64, usize>, n: usize) -> f64 {
+    if n == 0 {
+        return 0.0;
+    }
+    let mut log_fact = vec![0.0; n + 1];
+    for i in 1..=n {
+        log_fact[i] = log_fact[i - 1] + (i as f64).ln();
+    }
+    let ln = |k: usize| log_fact[k];
+    let mut emi = 0.0;
+    let n_f = n as f64;
+    for &ai in row.values() {
+        for &bj in col.values() {
+            if ai == 0 || bj == 0 {
+                continue;
+            }
+            let start = (ai + bj).saturating_sub(n);
+            let end = ai.min(bj);
+            for nij in start..=end {
+                if nij == 0 {
+                    continue;
+                }
+                let log_p = ln(ai) - ln(nij) - ln(ai - nij) + ln(n - ai)
+                    - ln(bj - nij)
+                    - ln(n - ai - (bj - nij))
+                    - (ln(n) - ln(bj) - ln(n - bj));
+                let p = log_p.exp();
+                if !p.is_finite() || p == 0.0 {
+                    continue;
+                }
+                let nij_f = nij as f64;
+                emi += p * (nij_f / n_f) * (n_f * nij_f / (ai as f64 * bj as f64)).ln();
+            }
+        }
+    }
+    emi
+}
+
+fn macro_f1_from(
+    table: &HashMap<(i64, i64), usize>,
+    row: &HashMap<i64, usize>,
+    col: &HashMap<i64, usize>,
+) -> f64 {
+    if row.is_empty() {
+        return f64::NAN;
+    }
+    let mut best: HashMap<i64, (i64, usize)> = HashMap::new();
+    for (&(t, p), &nij) in table {
+        let slot = best.entry(p).or_insert((t, 0));
+        if nij > slot.1 || (nij == slot.1 && t < slot.0) {
+            *slot = (t, nij);
+        }
+    }
+    let mut tp: HashMap<i64, f64> = HashMap::new();
+    let mut mass: HashMap<i64, f64> = HashMap::new();
+    for (p, (t, _)) in &best {
+        let size = *col.get(p).unwrap_or(&0) as f64;
+        *mass.entry(*t).or_insert(0.0) += size;
+        let hit = *table.get(&(*t, *p)).unwrap_or(&0) as f64;
+        *tp.entry(*t).or_insert(0.0) += hit;
+    }
+    let mut sum = 0.0;
+    for (class, &support) in row {
+        let support = support as f64;
+        let tp = tp.get(class).copied().unwrap_or(0.0);
+        let mass = mass.get(class).copied().unwrap_or(0.0);
+        let precision = if mass == 0.0 { 0.0 } else { tp / mass };
+        let recall = if support == 0.0 { 0.0 } else { tp / support };
+        let f1 = if precision + recall == 0.0 {
+            0.0
+        } else {
+            2.0 * precision * recall / (precision + recall)
+        };
+        sum += f1;
+    }
+    sum / row.len() as f64
+}
+
+fn purity_from(table: &HashMap<(i64, i64), usize>, n: usize) -> f64 {
+    if n == 0 {
+        return f64::NAN;
+    }
+    let mut by_cluster: HashMap<i64, usize> = HashMap::new();
+    for (&(_t, p), &nij) in table {
+        let slot = by_cluster.entry(p).or_insert(0);
+        if nij > *slot {
+            *slot = nij;
+        }
+    }
+    by_cluster.values().sum::<usize>() as f64 / n as f64
 }
 
 fn entropy(counts: &HashMap<i64, usize>, n: f64) -> f64 {
@@ -184,11 +391,27 @@ pub fn purity(y_true: &[i64], y_pred: &[i64]) -> f64 {
 pub struct OutlierDetection {
     pub roc_auc: f64,
     pub average_precision: f64,
+    /// Precision among the `k` highest scores, `k` = number of finite noise labels.
+    pub precision_at_k: f64,
+    /// Highest true-positive rate among cutoffs whose false-positive rate is ≤ `fpr`.
+    pub tpr_at_fpr: f64,
 }
 
-/// ROC AUC (Mann–Whitney, ties count half) and non-interpolated average precision.
+impl OutlierDetection {
+    pub fn nan() -> Self {
+        Self {
+            roc_auc: f64::NAN,
+            average_precision: f64::NAN,
+            precision_at_k: f64::NAN,
+            tpr_at_fpr: f64::NAN,
+        }
+    }
+}
+
+/// ROC AUC (Mann–Whitney, ties count half), non-interpolated average precision,
+/// precision at the true outlier count, and TPR at a fixed FPR.
 /// Non-finite scores are dropped. Higher score means more outlier-like.
-pub fn outlier_detection(y_true: &[i64], relative: &[f64]) -> OutlierDetection {
+pub fn outlier_detection(y_true: &[i64], relative: &[f64], fpr: f64) -> OutlierDetection {
     assert_eq!(y_true.len(), relative.len());
     let mut pairs: Vec<(f64, bool)> = y_true
         .iter()
@@ -198,12 +421,35 @@ pub fn outlier_detection(y_true: &[i64], relative: &[f64]) -> OutlierDetection {
     let n_pos = pairs.iter().filter(|(_, noise)| *noise).count();
     let n_neg = pairs.len() - n_pos;
     if n_pos == 0 || n_neg == 0 {
-        return OutlierDetection {
-            roc_auc: f64::NAN,
-            average_precision: f64::NAN,
-        };
+        return OutlierDetection::nan();
     }
     pairs.sort_by(|a, b| cmp_f64(b.0, a.0));
+    let precision_at_k = {
+        let hits = pairs.iter().take(n_pos).filter(|(_, noise)| *noise).count();
+        hits as f64 / n_pos as f64
+    };
+    let fpr_cap = fpr.clamp(0.0, 1.0);
+    let mut tpr_at_fpr = 0.0;
+    let mut seen_pos = 0.0;
+    let mut seen_neg = 0.0;
+    let mut i = 0;
+    while i < pairs.len() {
+        let score = pairs[i].0;
+        let start = i;
+        while i < pairs.len() && pairs[i].0 == score {
+            if pairs[i].1 {
+                seen_pos += 1.0;
+            } else {
+                seen_neg += 1.0;
+            }
+            i += 1;
+        }
+        let fpr_now = seen_neg / n_neg as f64;
+        if fpr_now <= fpr_cap {
+            tpr_at_fpr = seen_pos / n_pos as f64;
+        }
+        let _ = start;
+    }
 
     let mut tp = 0.0;
     let mut ap = 0.0;
@@ -231,6 +477,8 @@ pub fn outlier_detection(y_true: &[i64], relative: &[f64]) -> OutlierDetection {
     OutlierDetection {
         roc_auc: auc / (n_pos as f64 * n_neg as f64),
         average_precision: ap / n_pos as f64,
+        precision_at_k,
+        tpr_at_fpr,
     }
 }
 
@@ -239,9 +487,196 @@ pub fn outlier_detection_after(
     y_true: &[i64],
     relative: &[f64],
     offset: usize,
+    fpr: f64,
 ) -> OutlierDetection {
     let start = offset.min(y_true.len()).min(relative.len());
-    outlier_detection(&y_true[start..], &relative[start..])
+    outlier_detection(&y_true[start..], &relative[start..], fpr)
+}
+
+/// Point-level CMM. Weight of a point `age` steps before the end is `2^(-age/horizon)`.
+/// `horizon == 0` gives every point weight 1. Noise (`−1`) and `unassigned` predictions
+/// are never correct. Each predicted cluster maps to the inlier class with the largest weight.
+pub fn point_cmm(y_true: &[i64], y_pred: &[i64], horizon: usize, unassigned: i64) -> f64 {
+    assert_eq!(y_true.len(), y_pred.len());
+    let n = y_true.len();
+    if n == 0 {
+        return f64::NAN;
+    }
+    let weight = |index: usize| -> f64 {
+        if horizon == 0 {
+            1.0
+        } else {
+            let age = (n - 1 - index) as f64;
+            2f64.powf(-age / horizon as f64)
+        }
+    };
+    let mut class_in_cluster: HashMap<(i64, i64), f64> = HashMap::new();
+    let mut total = 0.0;
+    let mut inlier = 0.0;
+    for (i, (&t, &p)) in y_true.iter().zip(y_pred).enumerate() {
+        let w = weight(i);
+        total += w;
+        if t != -1 {
+            inlier += w;
+            if p != unassigned {
+                *class_in_cluster.entry((p, t)).or_insert(0.0) += w;
+            }
+        }
+    }
+    if total == 0.0 || inlier == 0.0 {
+        return f64::NAN;
+    }
+    let mut mapped: HashMap<i64, i64> = HashMap::new();
+    let mut best_w: HashMap<i64, f64> = HashMap::new();
+    for ((p, t), w) in class_in_cluster {
+        let slot = best_w.entry(p).or_insert(f64::NEG_INFINITY);
+        if w > *slot || ((w - *slot).abs() <= 1e-15 && t < *mapped.get(&p).unwrap_or(&i64::MAX)) {
+            *slot = w;
+            mapped.insert(p, t);
+        }
+    }
+    let mut correct = 0.0;
+    for (i, (&t, &p)) in y_true.iter().zip(y_pred).enumerate() {
+        if t == -1 || p == unassigned {
+            continue;
+        }
+        if mapped.get(&p) == Some(&t) {
+            correct += weight(i);
+        }
+    }
+    (correct / total).clamp(0.0, 1.0)
+}
+
+/// One tumbling block, `end` is the exclusive index in the evaluated slice.
+#[derive(Debug, Clone, Copy)]
+pub struct HorizonBlock {
+    pub end: usize,
+    pub scores: ClusterScores,
+    pub outlier: OutlierDetection,
+}
+
+/// Mean of the block scores. Empty input is all `NaN`.
+#[derive(Debug, Clone, Copy)]
+pub struct HorizonMeans {
+    pub ari: f64,
+    pub nmi: f64,
+    pub purity: f64,
+    pub homogeneity: f64,
+    pub completeness: f64,
+    pub v_measure: f64,
+    pub macro_f1: f64,
+    pub ami: f64,
+    pub cmm: f64,
+    pub roc_auc: f64,
+    pub average_precision: f64,
+    pub precision_at_k: f64,
+    pub tpr_at_fpr: f64,
+}
+
+impl HorizonMeans {
+    pub fn nan() -> Self {
+        Self {
+            ari: f64::NAN,
+            nmi: f64::NAN,
+            purity: f64::NAN,
+            homogeneity: f64::NAN,
+            completeness: f64::NAN,
+            v_measure: f64::NAN,
+            macro_f1: f64::NAN,
+            ami: f64::NAN,
+            cmm: f64::NAN,
+            roc_auc: f64::NAN,
+            average_precision: f64::NAN,
+            precision_at_k: f64::NAN,
+            tpr_at_fpr: f64::NAN,
+        }
+    }
+
+    pub fn from_blocks(blocks: &[HorizonBlock]) -> Self {
+        if blocks.is_empty() {
+            return Self::nan();
+        }
+        Self {
+            ari: mean_of(blocks.iter().map(|b| b.scores.ari)),
+            nmi: mean_of(blocks.iter().map(|b| b.scores.nmi)),
+            purity: mean_of(blocks.iter().map(|b| b.scores.purity)),
+            homogeneity: mean_of(blocks.iter().map(|b| b.scores.homogeneity)),
+            completeness: mean_of(blocks.iter().map(|b| b.scores.completeness)),
+            v_measure: mean_of(blocks.iter().map(|b| b.scores.v_measure)),
+            macro_f1: mean_of(blocks.iter().map(|b| b.scores.macro_f1)),
+            ami: mean_of(blocks.iter().map(|b| b.scores.ami)),
+            cmm: mean_of(blocks.iter().map(|b| b.scores.cmm)),
+            roc_auc: mean_of(blocks.iter().map(|b| b.outlier.roc_auc)),
+            average_precision: mean_of(blocks.iter().map(|b| b.outlier.average_precision)),
+            precision_at_k: mean_of(blocks.iter().map(|b| b.outlier.precision_at_k)),
+            tpr_at_fpr: mean_of(blocks.iter().map(|b| b.outlier.tpr_at_fpr)),
+        }
+    }
+}
+
+fn mean_of(xs: impl Iterator<Item = f64>) -> f64 {
+    let mut sum = 0.0;
+    let mut n = 0.0;
+    for v in xs {
+        if v.is_finite() {
+            sum += v;
+            n += 1.0;
+        }
+    }
+    if n == 0.0 {
+        f64::NAN
+    } else {
+        sum / n
+    }
+}
+
+/// Tumbling blocks of `block` points. `block == 0` is one block over the whole slice.
+/// A trailing remainder is kept when it has at least two points, or when it is the only block.
+pub fn horizon_blocks(
+    y_true: &[i64],
+    y_pred: &[i64],
+    relative: &[f64],
+    block: usize,
+    cmm_horizon: usize,
+    unassigned: i64,
+    fpr: f64,
+) -> Vec<HorizonBlock> {
+    assert_eq!(y_true.len(), y_pred.len());
+    assert_eq!(y_true.len(), relative.len());
+    let n = y_true.len();
+    if n == 0 {
+        return Vec::new();
+    }
+    let width = if block == 0 { n } else { block.max(1) };
+    let mut ranges: Vec<(usize, usize)> = Vec::new();
+    let mut start = 0;
+    while start < n {
+        let end = (start + width).min(n);
+        let rest = end - start;
+        let last = end == n;
+        if !last || rest >= 2 || ranges.is_empty() {
+            ranges.push((start, end));
+        }
+        start = end;
+    }
+    ranges
+        .into_iter()
+        .map(|(start, end)| {
+            let mut scores = scores(&y_true[start..end], &y_pred[start..end]);
+            scores.cmm = point_cmm(
+                &y_true[start..end],
+                &y_pred[start..end],
+                cmm_horizon,
+                unassigned,
+            );
+            let outlier = outlier_detection(&y_true[start..end], &relative[start..end], fpr);
+            HorizonBlock {
+                end,
+                scores,
+                outlier,
+            }
+        })
+        .collect()
 }
 
 /// Scores on `y[offset..]`. The model may already have seen the prefix.
@@ -605,24 +1040,84 @@ mod tests {
     fn outlier_detection_ranks_noise_and_skips_non_finite_scores() {
         let y_true = [-1, 0, -1, 1, 0];
         let perfect = [0.9, 0.2, 0.8, 0.1, f64::NAN];
-        let hit = outlier_detection(&y_true, &perfect);
+        let hit = outlier_detection(&y_true, &perfect, 0.01);
         assert!((hit.roc_auc - 1.0).abs() < 1e-12);
         assert!((hit.average_precision - 1.0).abs() < 1e-12);
+        assert!((hit.precision_at_k - 1.0).abs() < 1e-12);
+        assert!((hit.tpr_at_fpr - 1.0).abs() < 1e-12);
 
         let inverted = [0.1, 0.9, 0.2, 0.8, 0.7];
-        let miss = outlier_detection(&y_true, &inverted);
+        let miss = outlier_detection(&y_true, &inverted, 0.5);
         assert!(miss.roc_auc < 0.5);
         assert!(miss.average_precision < hit.average_precision);
+        assert!(miss.precision_at_k < 1.0);
+        assert!((miss.tpr_at_fpr - 0.0).abs() < 1e-12);
 
-        let ties = outlier_detection(&[-1, 0], &[0.4, 0.4]);
+        let ties = outlier_detection(&[-1, 0], &[0.4, 0.4], 0.01);
         assert!((ties.roc_auc - 0.5).abs() < 1e-12);
 
-        let no_noise = outlier_detection(&[0, 1], &[0.2, 0.9]);
+        let no_noise = outlier_detection(&[0, 1], &[0.2, 0.9], 0.01);
         assert!(!no_noise.roc_auc.is_finite());
         assert!(!no_noise.average_precision.is_finite());
+        assert!(!no_noise.precision_at_k.is_finite());
 
-        let offset = outlier_detection_after(&y_true, &perfect, 2);
+        let offset = outlier_detection_after(&y_true, &perfect, 2, 0.01);
         assert!((offset.roc_auc - 1.0).abs() < 1e-12);
+    }
+
+    #[test]
+    fn partition_scores_reward_a_perfect_split_and_penalise_one_cluster() {
+        let perfect_t = [0, 0, 1, 1];
+        let perfect_p = [0, 0, 1, 1];
+        let hit = scores(&perfect_t, &perfect_p);
+        assert!((hit.homogeneity - 1.0).abs() < 1e-12);
+        assert!((hit.completeness - 1.0).abs() < 1e-12);
+        assert!((hit.v_measure - 1.0).abs() < 1e-12);
+        assert!((hit.macro_f1 - 1.0).abs() < 1e-12);
+        assert!((hit.ami - 1.0).abs() < 1e-9);
+
+        let merged = scores(&perfect_t, &[0, 0, 0, 0]);
+        assert!(merged.homogeneity.abs() < 1e-12);
+        assert!((merged.completeness - 1.0).abs() < 1e-12);
+        assert!(merged.v_measure.abs() < 1e-12);
+        assert!((merged.macro_f1 - (1.0 / 3.0)).abs() < 1e-12);
+
+        let crossed = scores(&perfect_t, &[0, 1, 0, 1]);
+        assert!(crossed.ami < 0.0);
+    }
+
+    #[test]
+    fn point_cmm_favours_the_recent_mapping_under_a_short_horizon() {
+        let y_true = [0, 0, 1, 1];
+        let y_pred = [0, 0, 0, 1];
+        let faded = point_cmm(&y_true, &y_pred, 1, i64::MIN);
+        assert!((faded - 0.8).abs() < 1e-9, "faded {faded}");
+        let flat = point_cmm(&y_true, &y_pred, 0, i64::MIN);
+        assert!((flat - 0.75).abs() < 1e-12);
+        assert!(faded > flat);
+        assert!((point_cmm(&y_true, &y_true, 4, i64::MIN) - 1.0).abs() < 1e-12);
+        let noise = point_cmm(&[-1, 0], &[5, 5], 0, i64::MIN);
+        assert!((noise - 0.5).abs() < 1e-12);
+        let dropped = point_cmm(&[0], &[i64::MIN], 0, i64::MIN);
+        assert!((dropped - 0.0).abs() < 1e-12);
+    }
+
+    #[test]
+    fn horizon_mean_matches_the_full_stream_when_the_block_covers_it() {
+        let y_true = [0, 0, 1, 1];
+        let y_pred = [0, 0, 1, 1];
+        let relative = [0.1, 0.2, 0.3, 0.9];
+        let blocks = horizon_blocks(&y_true, &y_pred, &relative, 1000, 1000, i64::MIN, 0.01);
+        assert_eq!(blocks.len(), 1);
+        assert_eq!(blocks[0].end, 4);
+        let means = HorizonMeans::from_blocks(&blocks);
+        let full = scores(&y_true, &y_pred);
+        assert!((means.ari - full.ari).abs() < 1e-12);
+        assert!((means.v_measure - full.v_measure).abs() < 1e-12);
+        let two = horizon_blocks(&y_true, &y_pred, &relative, 2, 1000, i64::MIN, 0.01);
+        assert_eq!(two.len(), 2);
+        assert_eq!(two[0].end, 2);
+        assert_eq!(two[1].end, 4);
     }
 
     #[test]

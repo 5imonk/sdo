@@ -323,6 +323,23 @@ def mean_summary_metrics(summary: Path) -> dict:
     for src, mean_key, median_key in (
         ("outlier_roc_auc", "mean_outlier_roc_auc", "median_outlier_roc_auc"),
         ("outlier_ap", "mean_outlier_ap", "median_outlier_ap"),
+        ("v_measure", "mean_v_measure", "median_v_measure"),
+        ("macro_f1", "mean_macro_f1", "median_macro_f1"),
+        ("ami", "mean_ami", "median_ami"),
+        ("cmm", "mean_cmm", "median_cmm"),
+        ("homogeneity", "mean_homogeneity", "median_homogeneity"),
+        ("completeness", "mean_completeness", "median_completeness"),
+        ("outlier_p_at_k", "mean_outlier_p_at_k", "median_outlier_p_at_k"),
+        ("outlier_tpr_at_fpr", "mean_outlier_tpr_at_fpr", "median_outlier_tpr_at_fpr"),
+        ("h_ari", "mean_h_ari", "median_h_ari"),
+        ("h_v_measure", "mean_h_v_measure", "median_h_v_measure"),
+        ("h_macro_f1", "mean_h_macro_f1", "median_h_macro_f1"),
+        ("h_ami", "mean_h_ami", "median_h_ami"),
+        ("h_cmm", "mean_h_cmm", "median_h_cmm"),
+        ("h_outlier_roc_auc", "mean_h_outlier_roc_auc", "median_h_outlier_roc_auc"),
+        ("h_outlier_ap", "mean_h_outlier_ap", "median_h_outlier_ap"),
+        ("h_outlier_p_at_k", "mean_h_outlier_p_at_k", "median_h_outlier_p_at_k"),
+        ("h_outlier_tpr_at_fpr", "mean_h_outlier_tpr_at_fpr", "median_h_outlier_tpr_at_fpr"),
     ):
         vals = []
         for row in rows:
