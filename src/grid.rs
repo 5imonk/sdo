@@ -213,6 +213,44 @@ impl RankMetric {
         }
     }
 
+    /// Contingency-table scores. One pass fills ARI, NMI, purity, V-measure, and the rest.
+    pub fn needs_contingency(self) -> bool {
+        matches!(
+            self,
+            Self::Ari
+                | Self::Nmi
+                | Self::Purity
+                | Self::VMeasure
+                | Self::MacroF1
+                | Self::Ami
+        )
+    }
+
+    pub fn needs_ts(self) -> bool {
+        matches!(self, Self::Ts)
+    }
+
+    pub fn needs_cmm(self) -> bool {
+        matches!(self, Self::Cmm)
+    }
+
+    pub fn needs_horizon(self) -> bool {
+        matches!(
+            self,
+            Self::HAri
+                | Self::HNmi
+                | Self::HPurity
+                | Self::HVMeasure
+                | Self::HMacroF1
+                | Self::HAmi
+                | Self::HCmm
+                | Self::HOutlierRocAuc
+                | Self::HOutlierAp
+                | Self::HOutlierPAtK
+                | Self::HOutlierTprAtFpr
+        )
+    }
+
     pub fn is_outlier(self) -> bool {
         matches!(
             self,

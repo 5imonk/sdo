@@ -1,4 +1,5 @@
 import { el } from "../charts.js";
+import { loadFavorites, searchMetrics } from "../kpis.js";
 import { EVAL_MODES, viewTitle } from "../modes.js";
 import { askSeedChoice, askSlotAction, askVizChoice, showGithubCommands, showJobLimit } from "../dialog.js";
 import { mountLogDock, unmountLogDock } from "../logdock.js";
@@ -44,7 +45,13 @@ export function unmount() {
   unmountLogDock();
 }
 
+let favoriteKpis = {
+  "sdostream-c": ["ari", "nmi", "purity", "v_measure", "ts"],
+  sdostream: ["outlier_roc_auc", "outlier_ap", "outlier_p_at_k"],
+};
+
 export async function mount(root, pageMode = "trial") {
+  favoriteKpis = await loadFavorites();
   algorithmUiReady = false;
   window.clearInterval(pollTimer);
   const [catalog, store] = await Promise.all([
@@ -185,7 +192,7 @@ export async function mount(root, pageMode = "trial") {
   placeLocal.classList.toggle("on", store.ui.place !== "github");
   placeRemote.classList.toggle("on", store.ui.place === "github");
   const taskCluster = el("button", { type: "button", className: "chip place-chip", text: "Clustering" });
-  const taskOutlier = el("button", { type: "button", className: "chip place-chip", text: "Outliers" });
+  const taskOutlier = el("button", { type: "button", className: "chip place-chip", text: "Outlier" });
   function paintTask() {
     const outlier = state.params.task === "outlier";
     taskCluster.classList.toggle("on", !outlier);
@@ -204,8 +211,8 @@ export async function mount(root, pageMode = "trial") {
       }
       state.params.compute_ts = false;
     } else if (state.params.algorithm === "sdostream") {
-      state.params.algorithm = "sdo";
-      state.params.algorithms = ["sdo"];
+      state.params.algorithm = "sdostream-c";
+      state.params.algorithms = ["sdostream-c"];
       state.params.metric = pageMode === "experiment" ? "ts" : "ari";
       state.params.compute_ts = true;
     }
@@ -360,8 +367,7 @@ export async function mount(root, pageMode = "trial") {
   }
 
   const searchBar = el("details", { className: "panel stack", open: "" });
-  const searchMode = radioValue(
-    "search-mode",
+  const searchMode = chipChoice(
     [
       ["tpe", "tpe"],
       ["de", "de"],
@@ -450,8 +456,7 @@ export async function mount(root, pageMode = "trial") {
   bindHelp(searchMode.wrap, "search");
   bindHelp(metric.wrap, "metric");
   const metricWrap = el("div", { className: "control" }, [paramLabel("metric", "metric"), metric.wrap]);
-  const computeTs = radioValue(
-    "compute-ts",
+  const computeTs = chipChoice(
     [
       ["on", "on"],
       ["off", "off"],
@@ -459,17 +464,12 @@ export async function mount(root, pageMode = "trial") {
     state.params.compute_ts !== false ? "on" : "off",
     (value) => {
       state.params.compute_ts = value === "on";
-      if (valComputeTs) valComputeTs.value = value;
       syncTsPanel();
       refreshPreview();
       persist(true);
     }
   );
   bindHelp(computeTs.wrap, "compute-ts");
-  const computeTsWrap = el("div", { className: "control" }, [
-    paramLabel("compute-ts", "compute-ts"),
-    computeTs.wrap,
-  ]);
   const tpeStartup = el("input", { type: "text", id: "f-tpe-startup", value: state.params.tpe_startup });
   const tpeGamma = el("input", { type: "text", id: "f-tpe-gamma", value: state.params.tpe_gamma });
   const tpeRandom = el("input", { type: "text", id: "f-tpe-random", value: state.params.tpe_random });
@@ -684,8 +684,7 @@ export async function mount(root, pageMode = "trial") {
   repeatHint.hidden = true;
   trialPanel.appendChild(repeatHint);
 
-  const batchMode = radioValue(
-    "batch",
+  const batchMode = chipChoice(
     [
       ["incremental", "incremental"],
       ["parallel", "parallel"],
@@ -697,8 +696,7 @@ export async function mount(root, pageMode = "trial") {
       persist(true);
     }
   );
-  const samplingMode = radioValue(
-    "sampling",
+  const samplingMode = chipChoice(
     [
       ["weighted", "on"],
       ["off", "off"],
@@ -724,8 +722,7 @@ export async function mount(root, pageMode = "trial") {
       persist(true);
     }
   );
-  const observeMode = radioValue(
-    "observe",
+  const observeMode = chipChoice(
     [
       ["on", "on"],
       ["off", "off"],
@@ -796,20 +793,7 @@ export async function mount(root, pageMode = "trial") {
     ["min", "min"],
     ["max", "max"],
   ];
-  const outlierScore = radioValue(
-    "outlier-score",
-    [
-      ["both", "both"],
-      ["absolute", "absolute"],
-      ["relative", "relative"],
-    ],
-    state.params.outlier_score || "both",
-    (value) => {
-      state.params.outlier_score = value;
-      refreshPreview();
-      persist(true);
-    }
-  );
+  const scoreNow = state.params.outlier_score || "both";
   const absoluteAgg = radioValue(
     "absolute-outlier-agg",
     aggOptions,
@@ -830,8 +814,7 @@ export async function mount(root, pageMode = "trial") {
       persist(true);
     }
   );
-  const labelOutliers = radioValue(
-    "label-outliers",
+  const labelOutliers = chipChoice(
     [
       ["on", "on"],
       ["off", "off"],
@@ -839,6 +822,7 @@ export async function mount(root, pageMode = "trial") {
     state.params.label_outliers ? "on" : "off",
     (value) => {
       state.params.label_outliers = value === "on";
+      syncAlgorithms();
       refreshPreview();
       persist(true);
     }
@@ -856,19 +840,29 @@ export async function mount(root, pageMode = "trial") {
       persist(true);
     }
   );
-  sdoPanel.appendChild(el("details", { className: "subpanel" }, [
-    el("summary", { text: "Complementarity" }),
-    el("div", { className: "spec-list", id: "sample-curve" }, byKey(SDO_FIELDS, ["neutral_ratio", "max_weight"])),
-    el("div", { className: "control", "data-field": "ratio-agg" }, [paramLabel("ratio-agg", "ratio-agg"), ratioAgg.wrap]),
-    el("div", { className: "spec-list", id: "observe-curve" }, byKey(SDO_FIELDS, ["observe_neutral_ratio", "observe_max_weight"])),
-    el("div", { className: "control", "data-field": "observe-ratio-agg" }, [
-      paramLabel("observe-ratio-agg", "observe-ratio-agg"),
-      observeRatioAgg.wrap,
-    ]),
-  ]));
-  const compBlock = sdoPanel.lastElementChild;
-  const chunkWrap = el("div", { className: "control", "data-field": "chunk_size" }, [paramLabel("chunk-size", "chunk-size", { for: "f-chunk" }), chunk]);
+  const sampleCurve = el("div", { className: "spec-list", id: "sample-curve" }, byKey(SDO_FIELDS, ["neutral_ratio", "max_weight"]));
+  const ratioWrap = el("div", { className: "control", "data-field": "ratio-agg" }, [paramLabel("ratio-agg", "ratio-agg"), ratioAgg.wrap]);
   const repairWrap = el("div", { className: "control" }, [paramLabel("sample-repair", "sample-repair"), repairMode.wrap]);
+  const observeCurve = el("div", { className: "spec-list", id: "observe-curve" }, byKey(SDO_FIELDS, ["observe_neutral_ratio", "observe_max_weight"]));
+  const observeRatioWrap = el("div", { className: "control", "data-field": "observe-ratio-agg" }, [
+    paramLabel("observe-ratio-agg", "observe-ratio-agg"),
+    observeRatioAgg.wrap,
+  ]);
+  const compPanel = el("details", { className: "panel stack", open: "" }, [
+    el("summary", { text: "Complementarity" }),
+    el("details", { className: "subpanel", open: "" }, [
+      heading("Sampling", samplingMode.wrap),
+      sampleCurve,
+      ratioWrap,
+      repairWrap,
+    ]),
+    el("details", { className: "subpanel", open: "" }, [
+      heading("Observing", observeMode.wrap),
+      observeCurve,
+      observeRatioWrap,
+    ]),
+  ]);
+  const chunkWrap = el("div", { className: "control", "data-field": "chunk_size" }, [paramLabel("chunk-size", "chunk-size", { for: "f-chunk" }), chunk]);
   const streamSub = el("details", { className: "subpanel" }, [
     el("summary", { text: "Batch details" }),
     chunkWrap,
@@ -876,12 +870,6 @@ export async function mount(root, pageMode = "trial") {
   const streamPanel = el("details", { className: "panel stack", open: "" }, [
     heading("Stream", bindHelp(batchMode.wrap, "batch-mode")),
     el("div", { className: "spec-list" }, STREAM_FIELDS.map(makeSpecRow)),
-    el("details", { className: "subpanel" }, [
-      el("summary", { text: "Weights" }),
-      el("div", { className: "control" }, [paramLabel("weighted-sampling", "weighted-sampling"), samplingMode.wrap]),
-      el("div", { className: "control" }, [paramLabel("weighted-observe", "weighted-observe"), observeMode.wrap]),
-      repairWrap,
-    ]),
     streamSub,
   ]);
   const refProb = el("input", { type: "text", id: "f-ref-prob", value: state.params.outlier_ref_prob });
@@ -890,21 +878,48 @@ export async function mount(root, pageMode = "trial") {
     refreshPreview();
     persist(true);
   });
-  const absBlock = el("details", { className: "subpanel" }, [
-    el("summary", { text: "Absolute" }),
-    el("div", { className: "control", "data-field": "absolute_outlier_agg" }, [paramLabel("absolute-outlier-agg", "absolute-outlier-agg"), absoluteAgg.wrap]),
-  ]);
-  const relSummary = el("summary", { text: "Relative" });
-  const relBlock = el("details", { className: "subpanel" }, [
-    relSummary,
+  const relativeChip = chipChoice(
+    [
+      ["on", "on"],
+      ["off", "off"],
+    ],
+    scoreNow === "absolute" ? "off" : "on",
+    () => applyScoreChips()
+  );
+  const absoluteChip = chipChoice(
+    [
+      ["on", "on"],
+      ["off", "off"],
+    ],
+    scoreNow === "relative" ? "off" : "on",
+    () => applyScoreChips()
+  );
+  function applyScoreChips() {
+    let rel = relativeChip.value === "on";
+    let abs = absoluteChip.value === "on";
+    if (!rel && !abs) {
+      absoluteChip.value = "on";
+      abs = true;
+    }
+    state.params.outlier_score = rel && abs ? "both" : rel ? "relative" : "absolute";
+    refreshPreview();
+    persist(true);
+  }
+  const relFields = el("div", {}, [
     el("div", { className: "spec-list" }, OUTLIER_FIELDS.map(makeSpecRow)),
     el("div", { className: "control", "data-field": "outlier-ref-prob" }, [paramLabel("outlier-ref-prob", "outlier-ref-prob", { for: "f-ref-prob" }), refProb]),
     el("div", { className: "control", "data-field": "relative_outlier_agg" }, [paramLabel("relative-outlier-agg", "relative-outlier-agg"), relativeAgg.wrap]),
   ]);
+  const absFields = el("div", { className: "control", "data-field": "absolute_outlier_agg" }, [
+    paramLabel("absolute-outlier-agg", "absolute-outlier-agg"),
+    absoluteAgg.wrap,
+  ]);
+  const relBlock = el("details", { className: "subpanel", open: "" }, [heading("Relative", relativeChip.wrap), relFields]);
+  const absBlock = el("details", { className: "subpanel", open: "" }, [heading("Absolute", absoluteChip.wrap), absFields]);
   const outlierPanel = el("details", { className: "panel stack", open: "" }, [
-    heading("Outlier score", bindHelp(outlierScore.wrap, "outlier-score")),
-    absBlock,
+    heading("Outlier score", labelOutliers.wrap),
     relBlock,
+    absBlock,
   ]);
   const fitWrap = el("div", { className: "control" }, [paramLabel("weight-labels-by-fit", "weight-labels-by-fit"), fitWeight.wrap]);
   const clusterPanel = el("details", { className: "panel stack", open: "" }, [
@@ -913,7 +928,6 @@ export async function mount(root, pageMode = "trial") {
     el("details", { className: "subpanel" }, [
       el("summary", { text: "More" }),
       el("div", { className: "spec-list" }, byKey(CLUSTER_FIELDS, ["e", "chi_buffer"])),
-      el("div", { className: "control" }, [paramLabel("label-outliers", "label-outliers"), labelOutliers.wrap]),
       fitWrap,
     ]),
   ]);
@@ -929,45 +943,6 @@ export async function mount(root, pageMode = "trial") {
     refreshPreview();
     persist(true);
   });
-  const valComputeTs = radioValue(
-    "val-compute-ts",
-    [
-      ["on", "on"],
-      ["off", "off"],
-    ],
-    state.params.compute_ts !== false ? "on" : "off",
-    (value) => {
-      state.params.compute_ts = value === "on";
-      computeTs.value = value;
-      syncTsPanel();
-      refreshPreview();
-      persist(true);
-    }
-  );
-  const testComputeTs = radioValue(
-    "test-compute-ts",
-    [
-      ["on", "on"],
-      ["off", "off"],
-    ],
-    state.params.test_compute_ts !== false ? "on" : "off",
-    (value) => {
-      state.params.test_compute_ts = value === "on";
-      syncTsPanel();
-      refreshPreview();
-      persist(true);
-    }
-  );
-  bindHelp(valComputeTs.wrap, "compute-ts");
-  bindHelp(testComputeTs.wrap, "test-compute-ts");
-  const valComputeTsWrap = el("div", { className: "control" }, [
-    paramLabel("compute-ts", "compute-ts"),
-    valComputeTs.wrap,
-  ]);
-  const testComputeTsWrap = el("div", { className: "control" }, [
-    paramLabel("test-compute-ts", "test-compute-ts"),
-    testComputeTs.wrap,
-  ]);
   const repeatAgg = radioValue(
     "repeat-agg",
     REPEAT_AGGS,
@@ -1061,7 +1036,7 @@ export async function mount(root, pageMode = "trial") {
     refreshPreview();
     persist(true);
   });
-  const algorithmMode = radioValue("algorithm", ALGORITHMS, state.params.algorithm || "sdo", (value) => {
+  const algorithmMode = radioValue("algorithm", ALGORITHMS, state.params.algorithm || "sdostream-c", (value) => {
     state.params.algorithm = value;
     syncAlgorithms();
     refreshPreview();
@@ -1072,7 +1047,7 @@ export async function mount(root, pageMode = "trial") {
   const algoBoxes = {};
   for (const [value, label] of ALGORITHMS) {
     const box = el("input", { type: "checkbox", value });
-    box.checked = (state.params.algorithms || ["sdo"]).includes(value);
+    box.checked = (state.params.algorithms || ["sdostream-c"]).includes(value);
     box.addEventListener("change", () => {
       const picked = ALGORITHMS.map(([token]) => token).filter((token) => algoBoxes[token].checked);
       if (!picked.length) {
@@ -1087,24 +1062,56 @@ export async function mount(root, pageMode = "trial") {
     algoBoxes[value] = box;
     algorithmChecks.appendChild(el("label", { className: "radio" }, [box, label]));
   }
+  const algoButtons = [];
+  const algoWrap = el("span", { className: "place-chips" });
+  function paintAlgos() {
+    const outlier = state.params.task === "outlier";
+    const selected = new Set(selectedAlgorithms(state.params));
+    for (const button of algoButtons) {
+      const token = button.dataset.value;
+      const allowed = outlier ? token === "sdostream" : token !== "sdostream";
+      button.hidden = !allowed;
+      button.classList.toggle("on", allowed && selected.has(token));
+    }
+  }
+  for (const [token, label] of ALGORITHMS) {
+    const button = el("button", { type: "button", className: "chip place-chip", text: label });
+    button.dataset.value = token;
+    button.addEventListener("click", () => {
+      if (state.params.task === "outlier") return;
+      if (state.params.experiment) {
+        const picked = new Set(selectedAlgorithms(state.params));
+        if (picked.has(token)) {
+          if (picked.size === 1) return;
+          picked.delete(token);
+        } else picked.add(token);
+        state.params.algorithms = [...picked];
+        state.params.algorithm = state.params.algorithms[0];
+      } else {
+        state.params.algorithm = token;
+        state.params.algorithms = [token];
+      }
+      paintAlgos();
+      syncAlgorithms();
+      refreshPreview();
+      persist(true);
+    });
+    algoButtons.push(button);
+    algoWrap.appendChild(button);
+  }
+  const algoPanel = el("div", { className: "panel stack" }, [
+    el("div", { className: "panel-head" }, [el("span", { text: "Algorithms" }), algoWrap]),
+  ]);
   trialPanel.append(
     heading("Evaluation", el("span", { className: "place-chips" }, [taskCluster, taskOutlier])),
-    algorithmMode.wrap,
-    algorithmChecks,
     trialControls.n_repeats,
-    trialControls.score_offset,
     metricWrap,
-    computeTsWrap,
     repeatAggWrap,
     repeatParamWrap,
     repeatHint,
     el("details", { className: "subpanel" }, [
       el("summary", { text: "More" }),
       trialControls.seed,
-      trialControls.window,
-      trialControls.horizon,
-      trialControls.cmm_horizon,
-      trialControls.outlier_fpr,
       el("div", { className: "control" }, [paramLabel("reverse-warmup", "reverse-warmup"), warmup.wrap]),
     ])
   );
@@ -1126,11 +1133,24 @@ export async function mount(root, pageMode = "trial") {
       input,
     ]);
   }
-  const tsPanel = el("details", { className: "panel stack", open: "" }, [
-    el("summary", { text: "Temporal Silhouette" }),
+  const tsBlock = el("details", { className: "subpanel", open: "" }, [
+    heading("Temporal Silhouette", computeTs.wrap),
     tsInputs.ts_window_wrap,
     tsInputs.ts_neighbors_wrap,
     tsInputs.ts_sigma_wrap,
+  ]);
+  const windowGroup = trialControls.window;
+  const cmmGroup = trialControls.cmm_horizon;
+  const outlierKpiGroup = trialControls.outlier_fpr;
+  const offsetGroup = trialControls.score_offset;
+  const kpiPanel = el("details", { className: "panel stack", open: "" }, [
+    el("summary", { text: "KPI" }),
+    offsetGroup,
+    trialControls.horizon,
+    windowGroup,
+    cmmGroup,
+    outlierKpiGroup,
+    tsBlock,
   ]);
   const dbPanel = el("details", { className: "panel", open: "" }, [
     el("summary", { text: "DBSTREAM" }),
@@ -1145,17 +1165,19 @@ export async function mount(root, pageMode = "trial") {
     el("div", { className: "spec-list" }, CLUSTREAM_FIELDS.map(makeSpecRow)),
   ]);
   root.append(
+    algoPanel,
     trialPanel,
     experimentPanel,
     searchBar,
     sdoPanel,
     streamPanel,
+    compPanel,
     outlierPanel,
     clusterPanel,
     dbPanel,
     denPanel,
     cluPanel,
-    tsPanel
+    kpiPanel
   );
 
   function syncAlgorithms() {
@@ -1164,15 +1186,26 @@ export async function mount(root, pageMode = "trial") {
     algorithmMode.wrap.hidden = experiment;
     algorithmChecks.hidden = !experiment || state.params.task === "outlier";
     const active = new Set(selectedAlgorithms(state.params));
-    const stream = active.has("sdo") || active.has("sdostream");
+    const stream = active.has("sdostream-c") || active.has("sdostream");
     sdoPanel.hidden = !stream;
     streamPanel.hidden = !stream;
+    compPanel.hidden = !stream;
     outlierPanel.hidden = !stream;
-    clusterPanel.hidden = !active.has("sdo");
-    if (tsPanel) tsPanel.hidden = state.params.task === "outlier";
-    for (const token of metricOptions.map(([value]) => value).filter((value) => !value.includes("outlier"))) {
-      metric.setOptionDisabled(token, state.params.task === "outlier");
-      if (valMetric) valMetric.setOptionDisabled(token, state.params.task === "outlier");
+    clusterPanel.hidden = !active.has("sdostream-c");
+    const clusterTask = state.params.task !== "outlier";
+    windowGroup.hidden = !clusterTask;
+    cmmGroup.hidden = !clusterTask;
+    tsBlock.hidden = !clusterTask;
+    outlierKpiGroup.hidden = clusterTask && state.params.label_outliers === false;
+    paintAlgos();
+    const family = state.params.task === "outlier" ? "sdostream" : "sdostream-c";
+    const allowed = new Set(
+      searchMetrics(favoriteKpis, family, { labelOutliers: state.params.label_outliers !== false }).map((item) => item.cli)
+    );
+    for (const [token] of metricOptions) {
+      const off = !allowed.has(token);
+      metric.setOptionDisabled(token, off);
+      if (valMetric) valMetric.setOptionDisabled(token, off);
     }
     if (algorithmMode) algorithmMode.wrap.hidden = experiment || state.params.task === "outlier";
     dbPanel.hidden = !active.has("dbstream");
@@ -1189,9 +1222,9 @@ export async function mount(root, pageMode = "trial") {
       }
     }
     for (const [token, box] of Object.entries(algoBoxes)) {
-      box.checked = (state.params.algorithms || ["sdo"]).includes(token);
+      box.checked = (state.params.algorithms || ["sdostream-c"]).includes(token);
     }
-    algorithmMode.value = state.params.algorithm || "sdo";
+    algorithmMode.value = state.params.algorithm || "sdostream-c";
     algorithmMode.setOptionDisabled("sdostream", state.params.task !== "outlier");
     for (const label of algorithmMode.wrap.querySelectorAll("label")) {
       const input = label.querySelector("input");
@@ -1284,29 +1317,32 @@ export async function mount(root, pageMode = "trial") {
     }
   }
 
+  function setGroupDisabled(node, disabled) {
+    if (!node) return;
+    for (const input of node.querySelectorAll("input, select, button")) input.disabled = disabled;
+  }
+
   function syncDeps() {
     const score = state.params.outlier_score || "both";
     const samplingOn = state.params.weighted_sampling !== false;
     const observeOn = state.params.weighted_observe === true;
-    const comp = samplingOn || observeOn;
-    const labels = state.params.label_outliers !== false;
-    const relative = score === "relative" || score === "both" || labels;
-    compBlock.hidden = !comp;
-    const sampleCurve = compBlock.querySelector("#sample-curve");
-    const observeCurve = compBlock.querySelector("#observe-curve");
-    const sampleAgg = compBlock.querySelector('[data-field="ratio-agg"]');
-    const observeAgg = compBlock.querySelector('[data-field="observe-ratio-agg"]');
-    if (sampleCurve) sampleCurve.hidden = !samplingOn;
-    if (observeCurve) observeCurve.hidden = !observeOn;
-    if (sampleAgg) sampleAgg.hidden = !samplingOn;
-    if (observeAgg) observeAgg.hidden = !observeOn;
+    const clusterTask = state.params.task !== "outlier";
+    const relativeOn = score === "relative" || score === "both";
+    const absoluteOn = score === "absolute" || score === "both";
+    labelOutliers.wrap.hidden = !clusterTask;
+    relativeChip.setDisabled(!clusterTask ? false : true);
+    if (clusterTask && relativeChip.value !== "on") relativeChip.value = "on";
+    setGroupDisabled(sampleCurve, !samplingOn);
+    setGroupDisabled(ratioWrap, !samplingOn);
+    setGroupDisabled(repairWrap, !samplingOn);
+    setGroupDisabled(observeCurve, !observeOn);
+    setGroupDisabled(observeRatioWrap, !observeOn);
     chunkWrap.hidden = state.params.batch_mode !== "parallel";
-    repairWrap.hidden = !samplingOn;
+    setGroupDisabled(chunkWrap, state.params.batch_mode !== "parallel");
     streamSub.hidden = chunkWrap.hidden;
-    absBlock.hidden = !(score === "absolute" || score === "both");
-    relBlock.hidden = !relative;
-    relSummary.textContent = score === "absolute" && labels ? "Relative (label outliers)" : "Relative";
-    fitWrap.hidden = score === "absolute";
+    setGroupDisabled(relFields, !relativeOn);
+    setGroupDisabled(absFields, !absoluteOn);
+    fitWrap.hidden = !absoluteOn && score === "relative";
   }
 
   function loadDatasetSlot(id) {
@@ -1325,26 +1361,13 @@ export async function mount(root, pageMode = "trial") {
   }
 
   function placeEvalRows(experiment) {
-    trialControls.score_offset.hidden = experiment;
+    offsetGroup.hidden = experiment;
     metricWrap.hidden = experiment;
-    computeTsWrap.hidden = experiment;
     if (experiment) {
-      valFields.replaceChildren(
-        valOffsetWrap,
-        valMetricWrap,
-        valComputeTsWrap,
-        repeatAggWrap,
-        repeatParamWrap
-      );
-      testFields.replaceChildren(testOffsetWrap, testComputeTsWrap);
+      valFields.replaceChildren(valOffsetWrap, valMetricWrap, repeatAggWrap, repeatParamWrap);
+      testFields.replaceChildren(testOffsetWrap);
     } else {
-      trialControls.n_repeats.after(
-        trialControls.score_offset,
-        metricWrap,
-        computeTsWrap,
-        repeatAggWrap,
-        repeatParamWrap
-      );
+      trialControls.n_repeats.after(metricWrap, repeatAggWrap, repeatParamWrap);
     }
     syncTsPanel();
   }
@@ -1352,20 +1375,18 @@ export async function mount(root, pageMode = "trial") {
   function ensureComputeTs(on) {
     state.params.compute_ts = on;
     computeTs.value = on ? "on" : "off";
-    valComputeTs.value = on ? "on" : "off";
   }
 
   function syncTsPanel() {
+    const experiment = state.params.experiment === true;
     const metricIsTs = state.params.metric === "ts";
-    if (metricIsTs && state.params.compute_ts === false) ensureComputeTs(true);
+    if (!experiment && metricIsTs && state.params.compute_ts === false) ensureComputeTs(true);
     const computeOn = state.params.compute_ts !== false;
-    const testComputeOn = state.params.test_compute_ts !== false;
-    metric.setOptionDisabled("ts", !computeOn);
-    valMetric.setOptionDisabled("ts", !computeOn);
-    computeTs.setOptionDisabled("off", metricIsTs);
-    valComputeTs.setOptionDisabled("off", metricIsTs);
-    const needed = computeOn || (state.params.experiment && testComputeOn);
-    tsPanel.classList.toggle("is-disabled", !needed);
+    metric.setOptionDisabled("ts", !experiment && !computeOn);
+    valMetric.setOptionDisabled("ts", false);
+    computeTs.setOptionDisabled("off", !experiment && metricIsTs);
+    const needed = computeOn || (experiment && metricIsTs);
+    tsBlock.classList.toggle("is-disabled", !needed);
     for (const key of ["ts_window", "ts_neighbors", "ts_sigma"]) {
       tsInputs[key].disabled = !needed;
     }
@@ -1790,8 +1811,6 @@ export async function mount(root, pageMode = "trial") {
     testContinue.value = next.test_continue ? "on" : "off";
     valMetric.value = next.metric || "ts";
     computeTs.value = next.compute_ts !== false ? "on" : "off";
-    valComputeTs.value = next.compute_ts !== false ? "on" : "off";
-    testComputeTs.value = next.test_compute_ts !== false ? "on" : "off";
     repeatAgg.value = next.repeat_agg || "penalized-median";
     repeatParam.value = next.repeat_agg_param || "";
     repeatParam.placeholder = REPEAT_AGG_DEFAULTS[repeatAgg.value] || "0";
@@ -1833,14 +1852,17 @@ export async function mount(root, pageMode = "trial") {
     repairMode.value = next.sample_repair || "full";
     ratioAgg.value = next.ratio_agg || "geometric-mean";
     observeRatioAgg.value = next.observe_ratio_agg || "geometric-mean";
-    outlierScore.value = next.outlier_score || "both";
+    const restoredScore = next.outlier_score || "both";
+    relativeChip.value = restoredScore === "absolute" ? "off" : "on";
+    absoluteChip.value = restoredScore === "relative" ? "off" : "on";
+    state.params.outlier_score = restoredScore;
     absoluteAgg.value = next.absolute_outlier_agg || "median";
     relativeAgg.value = next.relative_outlier_agg || "geometric-mean";
     refProb.value = next.outlier_ref_prob || "0.5";
     labelOutliers.value = next.label_outliers ? "on" : "off";
     fitWeight.value = next.weight_labels_by_fit ? "on" : "off";
-    if (!ALGORITHMS.some(([token]) => token === next.algorithm)) next.algorithm = "sdo";
-    if (!Array.isArray(next.algorithms) || !next.algorithms.length) next.algorithms = ["sdo"];
+    if (!ALGORITHMS.some(([token]) => token === next.algorithm)) next.algorithm = "sdostream-c";
+    if (!Array.isArray(next.algorithms) || !next.algorithms.length) next.algorithms = ["sdostream-c"];
     if (next.task === "outlier" && ["ari", "nmi", "purity", "ts"].includes(next.metric)) {
       next.metric = "outlier-roc-auc";
       metric.value = next.metric;
@@ -2041,7 +2063,7 @@ export async function mount(root, pageMode = "trial") {
         const searching = payload.search !== "off" && !payload.experiment;
         // Single runs land under trials/trial-eN — no eval-slot dialog.
         if (searching) {
-          const algo = payload.algorithm || "sdo";
+          const algo = payload.algorithm || "sdostream-c";
           const occupied = targets.some((id) => {
             const target = catalog.targets.find((item) => item.id === id);
             if (!target) return false;
@@ -2152,6 +2174,48 @@ function metricSelect(options, current, onChange) {
       if (option) option.disabled = disabled;
     },
   };
+}
+
+function chipChoice(options, current, onChange) {
+  const buttons = [];
+  const wrap = el("span", { className: "place-chips" });
+  let value = current;
+  const api = {
+    wrap,
+    get value() {
+      return value;
+    },
+    set value(next) {
+      value = next;
+      paint();
+    },
+    setDisabled(disabled) {
+      wrap.hidden = disabled;
+    },
+    setOptionDisabled(option, disabled) {
+      const button = buttons.find((item) => item.dataset.value === option);
+      if (button) button.disabled = disabled;
+    },
+  };
+  function paint() {
+    for (const button of buttons) button.classList.toggle("on", button.dataset.value === value);
+  }
+  for (const [option, label] of options) {
+    const button = el("button", { type: "button", className: "chip place-chip", text: label });
+    button.dataset.value = option;
+    button.addEventListener("click", (event) => {
+      event.preventDefault();
+      event.stopPropagation();
+      if (value === option) return;
+      value = option;
+      paint();
+      onChange(option);
+    });
+    buttons.push(button);
+    wrap.appendChild(button);
+  }
+  paint();
+  return api;
 }
 
 function radioValue(name, options, current, onChange) {
@@ -2334,7 +2398,6 @@ const BOOL_KEYS = [
   "experiment",
   "test_continue",
   "compute_ts",
-  "test_compute_ts",
 ];
 
 async function loadFormStore() {

@@ -1,5 +1,7 @@
 /** Client-side stats for search-space analysis (ports of Rust grid helpers). */
 
+import { KPI_CATALOG } from "./kpis.js";
+
 export const HP_KEYS = [
   "k",
   "x",
@@ -17,51 +19,13 @@ export const HP_KEYS = [
   "e",
 ];
 
-export const METRIC_KEYS = [
-  ["ari", "ARI"],
-  ["nmi", "NMI"],
-  ["purity", "Purity"],
-  ["v_measure", "V-measure"],
-  ["macro_f1", "Macro-F1"],
-  ["ami", "AMI"],
-  ["cmm", "CMM"],
-  ["ts", "TS"],
-  ["h_ari", "Horizon ARI"],
-  ["h_nmi", "Horizon NMI"],
-  ["h_purity", "Horizon purity"],
-  ["h_v_measure", "Horizon V"],
-  ["h_macro_f1", "Horizon F1"],
-  ["h_ami", "Horizon AMI"],
-  ["h_cmm", "Horizon CMM"],
-  ["outlier_roc_auc", "Outlier ROC-AUC"],
-  ["outlier_ap", "Outlier AP"],
-  ["outlier_p_at_k", "Outlier P@k"],
-  ["outlier_tpr_at_fpr", "Outlier TPR@FPR"],
-  ["h_outlier_roc_auc", "Horizon ROC"],
-  ["h_outlier_ap", "Horizon AP"],
-  ["h_outlier_p_at_k", "Horizon P@k"],
-  ["h_outlier_tpr_at_fpr", "Horizon TPR"],
-];
+export const METRIC_KEYS = KPI_CATALOG.map((item) => [item.key, item.label]);
 
 export const RATE_THRESHOLDS = [0.1, 0.15, 0.25, 0.35, 0.5];
 
-const DETAIL_METRIC = {
-  ari: "ari",
-  nmi: "nmi",
-  purity: "purity",
-  ts: "ts",
-  outlier_roc_auc: "outlier_roc_auc",
-  outlier_ap: "outlier_ap",
-};
+const DETAIL_METRIC = Object.fromEntries(KPI_CATALOG.map((item) => [item.key, item.key]));
 
-const FALLBACK_COLS = {
-  ari: ["kpi_ari", "median_ari", "mean_ari"],
-  nmi: ["kpi_nmi", "median_nmi", "mean_nmi"],
-  purity: ["kpi_purity", "median_purity", "mean_purity"],
-  ts: ["kpi_ts", "median_ts", "mean_ts"],
-  outlier_roc_auc: ["kpi_outlier_roc_auc", "median_outlier_roc_auc"],
-  outlier_ap: ["kpi_outlier_ap", "median_outlier_ap"],
-};
+const FALLBACK_COLS = Object.fromEntries(KPI_CATALOG.map((item) => [item.key, item.columns]));
 
 export function meanStd(xs) {
   const finite = xs.filter(Number.isFinite);

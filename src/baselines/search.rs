@@ -37,20 +37,20 @@ pub enum Algorithm {
 impl Algorithm {
     pub fn parse(text: &str) -> Result<Self> {
         match text {
-            "sdo" => Ok(Self::Sdo),
+            "sdo" | "sdostream-c" => Ok(Self::Sdo),
             "sdostream" => Ok(Self::Sdostream),
             "dbstream" => Ok(Self::Dbstream),
             "denstream" => Ok(Self::Denstream),
             "clustream" => Ok(Self::Clustream),
             other => bail!(
-                "algorithm `{other}` is not implemented (sdo, sdostream, dbstream, denstream, clustream)"
+                "algorithm `{other}` is not implemented (sdostream-c, sdostream, dbstream, denstream, clustream)"
             ),
         }
     }
 
     pub fn as_str(self) -> &'static str {
         match self {
-            Self::Sdo => "sdo",
+            Self::Sdo => "sdostream-c",
             Self::Sdostream => "sdostream",
             Self::Dbstream => "dbstream",
             Self::Denstream => "denstream",

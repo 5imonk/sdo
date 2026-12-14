@@ -45,6 +45,8 @@ Typical couplings that hit more than the named file:
 
 After the diff, check that the flag name, default, and unit are the same thing in the CLI, the GUI, and the report. A view that only displays the value counts.
 
+A new or changed dashboard parameter gets a `param-tip` in the same session (`HELP` in `viz/js/params.js`, bound with `paramLabel` / `bindHelp`). The tip states what the value does, its default, and how it differs from a flag that sounds alike (for example `window`, `horizon`, `cmm-horizon`, and `ts-window`). [DESIGN.md](DESIGN.md) records the control. A label whose flag name does not carry the effect is a gap until it has a tip.
+
 ## Keep the docs current
 
 When a change is visible to the user (flags, defaults, report files, dashboard behavior, data layout), update [README.md](README.md) to the current state **in the same session** (tables, examples, dashboard section). Doc-only is fine when the code is already ahead.

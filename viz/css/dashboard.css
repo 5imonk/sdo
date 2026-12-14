@@ -826,8 +826,25 @@ button.star.on svg {
   stroke: currentColor;
 }
 
-button.star:hover {
+button.star:hover:not(:disabled) {
   color: #e2b341;
+}
+
+.favorite-list {
+  display: flex;
+  flex-direction: column;
+  gap: 0.1rem;
+}
+
+.favorite-row {
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+  min-height: 1.6rem;
+}
+
+.favorite-row .name {
+  font-size: 0.9rem;
 }
 
 .spec-controls {
@@ -903,11 +920,13 @@ details.panel > summary {
   margin-bottom: 0.65rem;
 }
 
-details.panel > summary.with-choice {
+details.panel > summary.with-choice,
+details.subpanel > summary.with-choice,
+.panel-head {
   display: flex;
   align-items: center;
-  justify-content: space-between;
-  gap: 0.75rem;
+  justify-content: flex-start;
+  gap: 0.65rem;
 }
 
 details.panel > summary.with-choice .summary-label::before {
@@ -922,9 +941,17 @@ details.panel[open] > summary.with-choice .summary-label::before {
 }
 
 details.panel > summary.with-choice .radio-row,
-details.panel > summary.with-choice .place-chips {
+details.panel > summary.with-choice .place-chips,
+details.subpanel > summary.with-choice .place-chips,
+.panel-head .place-chips {
   font-weight: 500;
   font-size: 0.82rem;
+}
+
+.panel-head {
+  font-weight: 600;
+  font-size: 0.95rem;
+  margin-bottom: 0.65rem;
 }
 
 details.panel:not([open]) > summary {

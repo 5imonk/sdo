@@ -3,28 +3,7 @@ import { REPORT_MODES, viewTitle } from "../modes.js";
 import { loadCsv } from "../csv.js";
 import { askDelete, askRestore } from "../dialog.js";
 import { eyeToggle, iconButton } from "../icons.js";
-
-const KPIS = [
-  ["ari", "ARI"],
-  ["nmi", "NMI"],
-  ["purity", "Purity"],
-  ["v_measure", "V-measure"],
-  ["macro_f1", "Macro-F1"],
-  ["ami", "AMI"],
-  ["cmm", "CMM"],
-  ["ts", "TS"],
-  ["h_ari", "Horizon ARI"],
-  ["h_v_measure", "Horizon V"],
-  ["h_macro_f1", "Horizon F1"],
-  ["h_ami", "Horizon AMI"],
-  ["h_cmm", "Horizon CMM"],
-  ["outlier_roc_auc", "ROC-AUC"],
-  ["outlier_ap", "AP"],
-  ["outlier_p_at_k", "P@k"],
-  ["outlier_tpr_at_fpr", "TPR@FPR"],
-  ["h_outlier_roc_auc", "Horizon ROC"],
-  ["h_outlier_ap", "Horizon AP"],
-];
+import { favoriteEntries, loadFavorites } from "../kpis.js";
 
 const AGGS = [
   ["penalized-median", "penalized-median"],
@@ -103,6 +82,10 @@ export async function mount(root) {
   const folder = el("select");
   const phase = el("select");
   phase.append(el("option", { value: "test", text: "Test" }), el("option", { value: "validation", text: "Validation" }));
+  const favorites = await loadFavorites();
+  const KPIS = ["sdostream-c", "sdostream"].flatMap((family) =>
+    favoriteEntries(favorites, family).map((item) => [item.key, `${item.label} · ${family}`])
+  );
   const kpi = el("select");
   for (const [value, label] of KPIS) kpi.appendChild(el("option", { value, text: label }));
   const agg = el("select");

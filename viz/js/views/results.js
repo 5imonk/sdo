@@ -6,6 +6,7 @@ import { rememberViz } from "./viz.js";
 import { loadCsv } from "../csv.js";
 import { askDelete, askRestore } from "../dialog.js";
 import { iconButton } from "../icons.js";
+import { KPI_CATALOG, favoriteEntries, kpiByKey, loadFavorites } from "../kpis.js";
 import { mountLogDock, unmountLogDock } from "../logdock.js";
 
 let chart = null;
@@ -22,23 +23,26 @@ let logDock = null;
 
 const PAGE_SIZE = 40;
 
-const METRICS = [
-  ["ari", "ARI", "#5b9fd4"],
-  ["nmi", "NMI", "#5cad7a"],
-  ["purity", "Purity", "#d4a05b"],
-  ["ts", "TS", "#6a8fd4"],
-  ["outlier_roc_auc", "ROC", "#c47ad4"],
-  ["outlier_ap", "AP", "#d46a6a"],
-  ["v_measure", "V", "#7a8fd4"],
-  ["macro_f1", "F1", "#d48a5b"],
-  ["ami", "AMI", "#5bbd9a"],
-  ["cmm", "CMM", "#d45b8a"],
-  ["h_ari", "h-ARI", "#3d7eae"],
-  ["outlier_p_at_k", "P@k", "#c45b8a"],
-  ["outlier_tpr_at_fpr", "TPR", "#8a5bd4"],
+const PALETTE = [
+  "#5b9fd4",
+  "#5cad7a",
+  "#d4a05b",
+  "#6a8fd4",
+  "#c47ad4",
+  "#d46a6a",
+  "#7a8fd4",
+  "#d48a5b",
+  "#5bbd9a",
+  "#d45b8a",
+  "#3d7eae",
+  "#c45b8a",
+  "#8a5bd4",
+  "#8a9a4a",
+  "#b56b4a",
+  "#4a8a9a",
 ];
 
-const OUTLIER_METRICS = ["outlier_roc_auc", "outlier_ap"];
+const METRICS = KPI_CATALOG.map((item, index) => [item.key, item.label, PALETTE[index % PALETTE.length]]);
 
 export function unmount() {
   if (pollTimer != null) {
@@ -107,6 +111,9 @@ export async function mount(root) {
   picker.headTools.appendChild(disposeRow);
   picker.bar.querySelector(".report-select").appendChild(fileNote);
   const linkHost = el("div", { className: "kpi-links" });
+  const favorites = await loadFavorites();
+  const clusterFavorites = favoriteEntries(favorites, "sdostream-c");
+  const outlierFavorites = favoriteEntries(favorites, "sdostream");
   root.appendChild(el("div", { className: "controls" }, [picker.bar]));
 
   function fillReports(preferred) {
@@ -138,21 +145,15 @@ export async function mount(root) {
     statNodes[key] = value;
     laufStats.appendChild(el("div", { className: "stat" }, [el("div", { className: "label", text: label }), value]));
   }
+  const clusterGroup = statGroup("Cluster / Label", [], 1);
+  const outlierGroup = statGroup("Outlier", [], 1);
   stats.append(
-    statGroup("Cluster / Label", [
-      ["ari", "ARI"],
-      ["nmi", "NMI"],
-      ["purity", "Purity"],
-      ["ts", "TS"],
-    ], 5),
+    clusterGroup,
     el("div", { className: "stat-group", style: "--share: 4" }, [
       el("div", { className: "group-label", text: "Run" }),
       el("div", { className: "lauf-body" }, [laufStats, linkHost]),
     ]),
-    statGroup("Outlier", [
-      ["roc", "ROC AUC"],
-      ["ap", "AP"],
-    ], 3)
+    outlierGroup
   );
   root.appendChild(stats);
 
@@ -163,22 +164,21 @@ export async function mount(root) {
   const activeBoxBtn = el("button", { type: "button", className: "chart-toggle", text: "Boxplot" });
   const outlierBarBtn = el("button", { type: "button", className: "chart-toggle", text: "Bars" });
   const outlierBoxBtn = el("button", { type: "button", className: "chart-toggle", text: "Boxplot" });
-  const chartRow = el("div", { className: "chart-row" }, [
-    el("div", { className: "chart-wrap cluster" }, [
-      el("div", { className: "chart-head" }, [
-        activeTitle,
-        el("div", { className: "chart-toggle-row" }, [activeBarBtn, activeBoxBtn]),
-      ]),
-      el("div", { className: "plot" }, [canvas]),
+  const clusterWrap = el("div", { className: "chart-wrap cluster" }, [
+    el("div", { className: "chart-head" }, [
+      activeTitle,
+      el("div", { className: "chart-toggle-row" }, [activeBarBtn, activeBoxBtn]),
     ]),
-    el("div", { className: "chart-wrap outlier" }, [
-      el("div", { className: "chart-head" }, [
-        el("h3", { text: "Outlier" }),
-        el("div", { className: "chart-toggle-row" }, [outlierBarBtn, outlierBoxBtn]),
-      ]),
-      el("div", { className: "plot" }, [outlierCanvas]),
-    ]),
+    el("div", { className: "plot" }, [canvas]),
   ]);
+  const outlierWrap = el("div", { className: "chart-wrap outlier" }, [
+    el("div", { className: "chart-head" }, [
+      el("h3", { text: "Outlier" }),
+      el("div", { className: "chart-toggle-row" }, [outlierBarBtn, outlierBoxBtn]),
+    ]),
+    el("div", { className: "plot" }, [outlierCanvas]),
+  ]);
+  const chartRow = el("div", { className: "chart-row" }, [clusterWrap, outlierWrap]);
   root.appendChild(chartRow);
   const horizonCanvas = el("canvas");
   const horizonWrap = el("div", { className: "chart-wrap" }, [
@@ -200,10 +200,38 @@ export async function mount(root) {
     return btn;
   });
   let searchFile = "";
+  let searchFamily = "sdostream-c";
+  let searchReportId = "";
+  let rankKey = "";
+  const familyCluster = el("button", { type: "button", className: "chip place-chip on", text: "sdostream-c" });
+  const familyOutlier = el("button", { type: "button", className: "chip place-chip", text: "sdostream" });
+  function paintSearchFamily() {
+    familyCluster.classList.toggle("on", searchFamily === "sdostream-c");
+    familyOutlier.classList.toggle("on", searchFamily === "sdostream");
+    const keys = new Set(favoriteEntries(favorites, searchFamily).map((item) => item.key));
+    for (const btn of searchMetricBtns) btn.hidden = !keys.has(btn.dataset.metric);
+    const kept = searchMetrics.filter((key) => keys.has(key));
+    if (kept.length) searchMetrics = kept;
+    else {
+      const first = favoriteEntries(favorites, searchFamily)[0];
+      if (first) searchMetrics = [first.key];
+    }
+  }
+  familyCluster.addEventListener("click", () => {
+    searchFamily = "sdostream-c";
+    paintSearchFamily();
+    paintSearch();
+  });
+  familyOutlier.addEventListener("click", () => {
+    searchFamily = "sdostream";
+    paintSearchFamily();
+    paintSearch();
+  });
+  paintSearchFamily();
   const searchTitle = el("h3", { text: "Search" });
   const searchWrap = el("div", { className: "chart-wrap" }, [
     el("div", { className: "chart-head" }, [
-      searchTitle,
+      el("span", { className: "panel-head" }, [searchTitle, el("span", { className: "place-chips" }, [familyCluster, familyOutlier])]),
       el("div", { className: "chart-toggle-row" }, [
         el("div", { className: "chart-toggle-group" }, searchMetricBtns),
         el("div", { className: "chart-toggle-group" }, [searchBarBtn, searchBoxBtn]),
@@ -247,8 +275,8 @@ export async function mount(root) {
       if (activeView === "box") return boxChart(ctx, { labels: activePlot.labels, datasets: boxes, yTitle: "Score" });
       return barChart(ctx, { labels: activePlot.labels, datasets: bars, yTitle: "Score" });
     };
-    chart = draw(canvas, ["ari", "nmi", "purity", "ts"]);
-    outlierChart = draw(outlierCanvas, ["outlier_roc_auc", "outlier_ap"]);
+    chart = draw(canvas, clusterFavorites.map((item) => item.key));
+    outlierChart = draw(outlierCanvas, outlierFavorites.map((item) => item.key));
   }
   for (const btn of [activeBarBtn, outlierBarBtn]) {
     btn.addEventListener("click", () => {
@@ -278,7 +306,7 @@ export async function mount(root) {
       btn.classList.toggle("active", searchMetrics.includes(btn.dataset.metric));
     }
     if (!searchPlot) return;
-    const view = searchSlice(searchPlot, searchMetrics);
+    const view = searchSlice(searchPlot, searchMetrics, rankKey);
     const limited = searchMetrics.length > 1 && searchPlot.labels.length > 40;
     searchTitle.textContent = limited ? "Search — best 40" : "Search";
     const ctx = searchCanvas.getContext("2d");
@@ -314,14 +342,13 @@ export async function mount(root) {
     statNodes.trial.textContent = trial == null || trial === "" ? "–" : String(trial);
   }
 
-  function setKpis({ ari, nmi, purity, ts, roc, ap, elapsed, elapsedMin, elapsedMax, trial, spans, vizSeed }) {
+  function setKpis({ scores, elapsed, elapsedMin, elapsedMax, trial, spans, vizSeed }) {
     const span = spans || {};
-    fillScore(statNodes.ari, ari, span.ari?.min, span.ari?.max);
-    fillScore(statNodes.nmi, nmi, span.nmi?.min, span.nmi?.max);
-    fillScore(statNodes.purity, purity, span.purity?.min, span.purity?.max);
-    fillScore(statNodes.ts, ts, span.ts?.min, span.ts?.max);
-    fillScore(statNodes.roc, roc, span.roc?.min, span.roc?.max);
-    fillScore(statNodes.ap, ap, span.ap?.min, span.ap?.max);
+    const values = scores || {};
+    for (const [key, node] of Object.entries(statNodes)) {
+      if (key === "elapsed" || key === "trial") continue;
+      fillScore(node, values[key], span[key]?.min, span[key]?.max);
+    }
     const showElapsed = elapsed != null && Number.isFinite(Number(elapsed));
     if (showElapsed) {
       statNodes.elapsed.replaceChildren(elapsedNode(elapsed, elapsedMin, elapsedMax));
@@ -346,6 +373,55 @@ export async function mount(root) {
     return trialIndex.get(String(trial)) || null;
   }
 
+  function isOutlierReport(report) {
+    return classifyReport(report.id).algorithm === "sdostream";
+  }
+
+  function outlierScoresOn(report) {
+    if (isOutlierReport(report)) return true;
+    return report.replay?.label_outliers !== false;
+  }
+
+  function fillGroup(group, items) {
+    const values = group.querySelector(".group-stats");
+    values.replaceChildren();
+    for (const item of items) {
+      if (!statNodes[item.key]) statNodes[item.key] = el("div", { className: "value", text: "–" });
+      values.appendChild(
+        el("div", { className: "stat" }, [el("div", { className: "label", text: item.label }), statNodes[item.key]])
+      );
+    }
+    group.hidden = items.length === 0;
+    group.style.setProperty("--share", String(Math.max(items.length, 1)));
+  }
+
+  function tableMetrics(report) {
+    const items = [];
+    if (!isOutlierReport(report)) items.push(...clusterFavorites);
+    if (outlierScoresOn(report)) items.push(...outlierFavorites);
+    const primary = kpiByKey(report.replay?.metric || "");
+    if (primary && !items.some((item) => item.key === primary.key)) items.unshift(primary);
+    return items;
+  }
+
+  function layoutFor(report) {
+    const primary = kpiByKey(report?.replay?.metric || "");
+    const clusterOn = Boolean(report) && !isOutlierReport(report);
+    const outlierOn = Boolean(report) && outlierScoresOn(report);
+    fillGroup(clusterGroup, clusterOn ? clusterFavorites : []);
+    fillGroup(outlierGroup, outlierOn ? outlierFavorites : []);
+    clusterWrap.hidden = !clusterOn;
+    outlierWrap.hidden = !outlierOn;
+    if (!report || searchReportId === report.id) return;
+    searchReportId = report.id;
+    searchFamily = isOutlierReport(report) ? "sdostream" : "sdostream-c";
+    rankKey = primary?.key || "";
+    const familyItems = favoriteEntries(favorites, searchFamily);
+    const start = primary && primary.family === searchFamily ? primary.key : familyItems[0]?.key;
+    searchMetrics = start ? [start] : [];
+    paintSearchFamily();
+  }
+
   async function show(id) {
     const report = reports.find((r) => r.id === id);
     if (!report) {
@@ -358,6 +434,7 @@ export async function mount(root) {
       preview.textContent = "No report for these filters.";
       return;
     }
+    layoutFor(report);
     indexTrials(report);
     disposeRow.sync();
     fillReportLinks(linkHost, fileNote, report, null);
@@ -400,52 +477,25 @@ export async function mount(root) {
       fillReportLinks(linkHost, fileNote, report, fileCount);
       const kpi = await loadTrialKpi(report.summary);
       const vizOnly = kpi && Number(kpi.n_repeats) === 0;
-      const outlierNow = outlierHeadline(rows);
-      if (kpi && !vizOnly) {
+      if (!vizOnly) {
+        const headline = headlineScores(rows, tableMetrics(report), kpi);
+        const elapsedVals = rows.map((row) => Number(row.elapsed_s)).filter((n) => Number.isFinite(n));
         setKpis({
-          ari: kpi.median_ari,
-          nmi: kpi.median_nmi,
-          purity: kpi.median_purity,
-          ts: kpi.median_ts,
-          roc: outlierNow.roc,
-          ap: outlierNow.ap,
-          spans: {
-            ari: { min: kpi.min_ari, max: kpi.max_ari },
-            nmi: { min: kpi.min_nmi, max: kpi.max_nmi },
-            purity: { min: kpi.min_purity, max: kpi.max_purity },
-            ts: { min: kpi.min_ts, max: kpi.max_ts },
-          },
-          elapsed: kpi.elapsed_s,
-          elapsedMin: kpi.elapsed_min,
-          elapsedMax: kpi.elapsed_max,
+          scores: headline.scores,
+          spans: headline.spans,
+          elapsed: kpi?.elapsed_s ?? (elapsedVals.length ? elapsedVals.reduce((a, b) => a + b, 0) / elapsedVals.length : null),
+          elapsedMin: kpi?.elapsed_min ?? (elapsedVals.length ? Math.min(...elapsedVals) : null),
+          elapsedMax: kpi?.elapsed_max ?? (elapsedVals.length ? Math.max(...elapsedVals) : null),
           trial: report.active_trial,
-          vizSeed: kpi.viz_seed,
-        });
-      } else if (!vizOnly) {
-        const mean = (key) =>
-          rows.length ? rows.reduce((sum, row) => sum + Number(row[key] || 0), 0) / rows.length : 0;
-        const elapsedVals = rows
-          .map((row) => Number(row.elapsed_s))
-          .filter((n) => Number.isFinite(n));
-        setKpis({
-          ari: mean("ari"),
-          nmi: mean("nmi"),
-          purity: mean("purity"),
-          ts: mean("ts"),
-          roc: outlierNow.roc,
-          ap: outlierNow.ap,
-          elapsed: elapsedVals.length
-            ? elapsedVals.reduce((a, b) => a + b, 0) / elapsedVals.length
-            : null,
-          elapsedMin: elapsedVals.length ? Math.min(...elapsedVals) : null,
-          elapsedMax: elapsedVals.length ? Math.max(...elapsedVals) : null,
-          trial: report.active_trial,
+          vizSeed: kpi?.viz_seed,
         });
       }
     }
 
     einzelHost.hidden = einzelRows.length === 0;
-    einzelHost.replaceChildren(einzelRows.length ? pagedTrials(einzelRows, report, { kind: "einzel" }) : []);
+    einzelHost.replaceChildren(
+      einzelRows.length ? pagedTrials(einzelRows, report, { kind: "einzel", sort: sortFor(report), metrics: tableMetrics(report) }) : []
+    );
 
     if (hasSearch) {
       const loaded = await loadCsv(`/${report.search}`);
@@ -459,16 +509,13 @@ export async function mount(root) {
         searchTitle.textContent = "Search";
       }
       const labels = rows.map((row) => String(row.trial));
-      const scoreOf = (row, medianKey, meanKey) => {
-        const median = row[medianKey];
-        return Number(median != null && median !== "" ? median : row[meanKey]);
-      };
       const detailRows = await loadSearchDetail(report.search);
       const boxes = boxStatsFromDetails(detailRows);
       const metricPoint = (row, name) => {
         const stat = boxes.get(String(row.trial))?.[name];
-        if (OUTLIER_METRICS.includes(name)) return stat ? stat.median : null;
-        return stat ? scoreOf(row, `median_${name}`, `mean_${name}`) : scoreOf(row, `median_${name}`, `mean_${name}`);
+        if (stat && Number.isFinite(stat.median)) return stat.median;
+        const score = finiteMetric(metricValue(row, name).value);
+        return Number.isFinite(score) ? score : null;
       };
       searchPlot = {
         labels,
@@ -485,8 +532,8 @@ export async function mount(root) {
           data: rows.map((row) => {
             const stat = boxes.get(String(row.trial))?.[name];
             if (stat) return stat.max;
-            if (OUTLIER_METRICS.includes(name)) return null;
-            return scoreOf(row, `median_${name}`, `mean_${name}`);
+            const score = finiteMetric(metricValue(row, name).value);
+            return Number.isFinite(score) ? score : null;
           }),
           box: rows.map((row) => boxes.get(String(row.trial))?.[name] || null),
         })),
@@ -571,7 +618,7 @@ export async function mount(root) {
           }
         }
         const trialBoxes = boxes.get(String(row.trial));
-        for (const name of OUTLIER_METRICS) {
+        for (const [name] of METRICS) {
           const stat = trialBoxes?.[name];
           if (!stat) continue;
           row[`median_${name}`] = stat.median;
@@ -579,28 +626,20 @@ export async function mount(root) {
           row[`max_${name}`] = stat.max;
         }
       }
-      searchTable.replaceChildren(pagedTrials(merged, report, { kind: "search" }));
+      searchTable.replaceChildren(
+        pagedTrials(merged, report, { kind: "search", sort: sortFor(report), metrics: tableMetrics(report) })
+      );
       if (report.active_trial) {
         const active = merged.find((row) => String(row.trial) === String(report.active_trial));
         if (active) {
-          const ari = metricValue(active, "ari");
-          const nmi = metricValue(active, "nmi");
-          const purity = metricValue(active, "purity");
-          const ts = metricValue(active, "ts");
-          const roc = metricValue(active, "outlier_roc_auc");
-          const ap = metricValue(active, "outlier_ap");
           const folderKpi = active.summary ? await loadTrialKpi(active.summary) : null;
+          const headline = headlineScores([active], tableMetrics(report), folderKpi);
           if (!report.summary && active.n_files != null && active.n_files !== "") {
             fillReportLinks(linkHost, fileNote, report, Number(active.n_files));
           }
           setKpis({
-            ari: ari.value,
-            nmi: nmi.value,
-            purity: purity.value,
-            ts: ts.value,
-            roc: roc.value,
-            ap: ap.value,
-            spans: { ari, nmi, purity, ts, roc, ap },
+            scores: headline.scores,
+            spans: headline.spans,
             elapsed: elapsedForDisplay(active, active.elapsed_s),
             elapsedMin: active.elapsed_min,
             elapsedMax: active.elapsed_max,
@@ -770,24 +809,15 @@ export async function mount(root) {
     const table = el("table", { className: "data" });
     const head = el("tr");
     const hp = hpColumns(rows[0]);
+    const metrics = (opts.metrics || []).filter((item) =>
+      rows.some((row) => Number.isFinite(finiteMetric(metricValue(row, item.key).value)))
+    );
     const cols = [
       ["", "star", ""],
       ["", "toggle", ""],
       ["trial", "num", "trial"],
       ...hp.map(([key, label]) => [label, "num", key]),
-      ["ARI", "num", "ari"],
-      ["NMI", "num", "nmi"],
-      ["purity", "num", "purity"],
-      ["TS", "num", "ts"],
-      ["ROC", "num", "roc"],
-      ["AP", "num", "ap"],
-      ["V", "num", "v_measure"],
-      ["F1", "num", "macro_f1"],
-      ["AMI", "num", "ami"],
-      ["CMM", "num", "cmm"],
-      ["h-ARI", "num", "h_ari"],
-      ["P@k", "num", "outlier_p_at_k"],
-      ["TPR", "num", "outlier_tpr_at_fpr"],
+      ...metrics.map((item) => [item.label, "num", item.key]),
       ["Time", "num", "elapsed"],
       ["Viz", "run", ""],
     ];
@@ -807,22 +837,8 @@ export async function mount(root) {
     const body = el("tbody");
     const colSpan = cols.length;
     for (const row of rows) {
-      const ari = metricValue(row, "ari");
-      const nmi = metricValue(row, "nmi");
-      const purity = metricValue(row, "purity");
-      const ts = metricValue(row, "ts");
-      const roc = metricValue(row, "outlier_roc_auc");
-      const ap = metricValue(row, "outlier_ap");
-      const extraCells = [
-        "v_measure",
-        "macro_f1",
-        "ami",
-        "cmm",
-        "h_ari",
-        "outlier_p_at_k",
-        "outlier_tpr_at_fpr",
-      ].map((key) => {
-        const score = metricValue(row, key);
+      const metricCells = metrics.map((item) => {
+        const score = metricValue(row, item.key);
         return el("td", { className: "num" }, [scoreNode(score.value, score.min, score.max)]);
       });
       const detail = detailRow(row, report, colSpan);
@@ -842,13 +858,7 @@ export async function mount(root) {
             text: digits == null ? String(row[key] ?? "") : fmtParam(row[key], digits),
           })
         ),
-        el("td", { className: "num" }, [scoreNode(ari.value, ari.min, ari.max)]),
-        el("td", { className: "num" }, [scoreNode(nmi.value, nmi.min, nmi.max)]),
-        el("td", { className: "num" }, [scoreNode(purity.value, purity.min, purity.max)]),
-        el("td", { className: "num" }, [scoreNode(ts.value, ts.min, ts.max)]),
-        el("td", { className: "num" }, [scoreNode(roc.value, roc.min, roc.max)]),
-        el("td", { className: "num" }, [scoreNode(ap.value, ap.min, ap.max)]),
-        ...extraCells,
+        ...metricCells,
         el("td", { className: "num" }, [
           elapsedNode(elapsedForDisplay(row, row.elapsed_s), row.elapsed_min, row.elapsed_max),
         ]),
@@ -870,7 +880,7 @@ export async function mount(root) {
   function pagedTrials(rows, report, opts) {
     const host = el("div");
     let page = 0;
-    const sort = { key: "", dir: -1 };
+    const sort = opts.sort || { key: "", dir: -1 };
     function ordered() {
       if (!sort.key) return rows;
       const dir = sort.dir;
@@ -1241,6 +1251,7 @@ function replayBody(report, row, targetId, opts) {
     out_dir: "out",
     seed: String(meta.seed ?? "0"),
     n_repeats: "1",
+    n_experiments: "1",
     viz_only: true,
     window: String(meta.window ?? "1000"),
     score_offset: String(meta.score_offset ?? "0"),
@@ -1369,6 +1380,15 @@ function stem(file) {
   return base.replace(/\.arff$/, "");
 }
 
+const trialSorts = new Map();
+
+function sortFor(report) {
+  if (!trialSorts.has(report.id)) {
+    trialSorts.set(report.id, { key: kpiByKey(report.replay?.metric || "")?.key || "", dir: -1 });
+  }
+  return trialSorts.get(report.id);
+}
+
 function sortValue(row, key) {
   if (key === "trial") {
     const text = String(row.trial);
@@ -1377,24 +1397,27 @@ function sortValue(row, key) {
     return Number.isFinite(n) ? n : NaN;
   }
   if (key === "elapsed") return Number(row.elapsed_s);
-  if (key === "roc") return Number(metricValue(row, "outlier_roc_auc").value);
-  if (key === "ap") return Number(metricValue(row, "outlier_ap").value);
-  if (
-    key === "ari" ||
-    key === "nmi" ||
-    key === "purity" ||
-    key === "ts" ||
-    key === "v_measure" ||
-    key === "macro_f1" ||
-    key === "ami" ||
-    key === "cmm" ||
-    key === "h_ari" ||
-    key === "outlier_p_at_k" ||
-    key === "outlier_tpr_at_fpr"
-  ) {
-    return Number(metricValue(row, key).value);
-  }
+  if (kpiByKey(key)) return finiteMetric(metricValue(row, key).value);
   return Number(row[key]);
+}
+
+function headlineScores(rows, items, kpi) {
+  const scores = {};
+  const spans = {};
+  for (const item of items) {
+    const fromKpi = kpi && kpi[`median_${item.key}`] != null && kpi[`median_${item.key}`] !== "";
+    if (fromKpi) {
+      scores[item.key] = kpi[`median_${item.key}`];
+      spans[item.key] = { min: kpi[`min_${item.key}`], max: kpi[`max_${item.key}`] };
+      continue;
+    }
+    const values = rows
+      .map((row) => finiteMetric(metricValue(row, item.key).value))
+      .filter((n) => Number.isFinite(n));
+    scores[item.key] = values.length ? values.reduce((sum, value) => sum + value, 0) / values.length : null;
+    spans[item.key] = {};
+  }
+  return { scores, spans };
 }
 
 function liveSearchId(archivedId) {
@@ -1480,11 +1503,21 @@ function searchIcons(currentId, reportList) {
   return row;
 }
 
+function firstFilled(...values) {
+  for (const value of values) {
+    if (value != null && value !== "") return value;
+  }
+  return null;
+}
+
+function finiteMetric(raw) {
+  if (raw == null || raw === "") return NaN;
+  const n = Number(raw);
+  return Number.isFinite(n) ? n : NaN;
+}
+
 function metricValue(row, name) {
-  const median = row[`median_${name}`];
-  const mean = row[`mean_${name}`];
-  const plain = row[name];
-  const value = median != null && median !== "" ? median : mean != null && mean !== "" ? mean : plain;
+  const value = firstFilled(row[`median_${name}`], row[`mean_${name}`], row[`kpi_${name}`], row[name]);
   const minKey = row[`min_${name}`];
   const maxKey = row[`max_${name}`];
   const min = minKey != null && minKey !== "" ? minKey : row[`${name}_min`];
@@ -1506,15 +1539,15 @@ function elapsedNode(value, min, max) {
   return wrap;
 }
 
-function searchSlice(plot, keys) {
+function searchSlice(plot, keys, primaryKey) {
   let indexes = plot.labels.map((_, index) => index);
-  if (keys.length > 1) {
-    const primary = plot.bars.find((ds) => ds.key === keys[0]);
-    indexes.sort((a, b) => {
-      const left = Number(primary?.data[a]);
-      const right = Number(primary?.data[b]);
-      return (Number.isFinite(right) ? right : -Infinity) - (Number.isFinite(left) ? left : -Infinity);
-    });
+  const primary = plot.bars.find((ds) => ds.key === primaryKey) || plot.bars.find((ds) => ds.key === keys[0]);
+  indexes.sort((a, b) => {
+    const left = Number(primary?.data[a]);
+    const right = Number(primary?.data[b]);
+    return (Number.isFinite(right) ? right : -Infinity) - (Number.isFinite(left) ? left : -Infinity);
+  });
+  if (keys.length > 1 && plot.labels.length > 40) {
     indexes = indexes.slice(0, 40);
   }
   const pick = (values) => indexes.map((index) => values[index]);
@@ -1546,13 +1579,6 @@ function scorePlot(labels, samples, stats) {
       }),
       box: stats[name] || [],
     })),
-  };
-}
-
-function outlierHeadline(rows) {
-  return {
-    roc: medianOf(rows.map((row) => Number(row.outlier_roc_auc)).filter((n) => Number.isFinite(n))),
-    ap: medianOf(rows.map((row) => Number(row.outlier_ap)).filter((n) => Number.isFinite(n))),
   };
 }
 
@@ -1652,7 +1678,7 @@ function boxStatsFromDetails(rows) {
     }
     const stats = {};
     for (const [key] of METRICS) {
-      stats[key] = OUTLIER_METRICS.includes(key) ? atLeastMedian(means[key]) : fiveNumber(means[key]);
+      stats[key] = atLeastMedian(means[key]);
     }
     out.set(trial, stats);
   }

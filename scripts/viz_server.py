@@ -45,8 +45,16 @@ def form_state_path() -> Path:
     return out_dir() / ".form-state.json"
 
 
+_FAVORITES = {
+    "sdostream-c": ["ari", "nmi", "purity", "v_measure", "ts"],
+    "sdostream": ["outlier_roc_auc", "outlier_ap", "outlier_p_at_k"],
+}
+_CLUSTER_KPI_CAP = 5
+_OUTLIER_KPI_CAP = 3
+
+
 def load_settings() -> None:
-    global _DATA, _OUT
+    global _DATA, _OUT, _FAVORITES
     if not SETTINGS_PATH.is_file():
         return
     try:
@@ -61,16 +69,47 @@ def load_settings() -> None:
         _DATA = Path(data).expanduser().resolve()
     if isinstance(out, str) and out.strip():
         _OUT = Path(out).expanduser().resolve()
+    favorites = raw.get("kpi_favorites")
+    if isinstance(favorites, dict):
+        _FAVORITES = normalize_favorites(favorites)
 
 
-def save_settings(data: Path, out: Path) -> None:
-    global _DATA, _OUT
+def normalize_favorites(raw: dict) -> dict:
+    cluster = _cap(raw.get("sdostream-c") or raw.get("cluster"), _CLUSTER_KPI_CAP, _FAVORITES["sdostream-c"])
+    outlier = _cap(raw.get("sdostream") or raw.get("outlier"), _OUTLIER_KPI_CAP, _FAVORITES["sdostream"])
+    return {"sdostream-c": cluster, "sdostream": outlier}
+
+
+def _cap(value, limit: int, fallback: list) -> list:
+    if not isinstance(value, list):
+        return list(fallback)
+    chosen = []
+    for item in value:
+        if isinstance(item, str) and item not in chosen:
+            chosen.append(item)
+        if len(chosen) >= limit:
+            break
+    return chosen or list(fallback)
+
+
+def save_settings(data: Path, out: Path, favorites: dict | None = None) -> None:
+    global _DATA, _OUT, _FAVORITES
     _DATA = data
     _OUT = out
+    if favorites is not None:
+        _FAVORITES = normalize_favorites(favorites)
     SETTINGS_PATH.write_text(
-        json.dumps({"data_dir": str(data), "out_dir": str(out)}, indent=2) + "\n",
+        json.dumps(
+            {"data_dir": str(data), "out_dir": str(out), "kpi_favorites": _FAVORITES},
+            indent=2,
+        )
+        + "\n",
         encoding="utf-8",
     )
+
+
+def settings_payload() -> dict:
+    return {"data_dir": str(data_dir()), "out_dir": str(out_dir()), "kpi_favorites": _FAVORITES}
 
 
 def browse_dirs(raw: str) -> dict:
@@ -135,7 +174,6 @@ BOOL_FIELDS = (
     "label_outliers",
     "weight_labels_by_fit",
     "compute_ts",
-    "test_compute_ts",
     "no_viz",
     "viz",
     "overwrite",
@@ -358,9 +396,15 @@ def mean_summary_metrics(summary: Path) -> dict:
         out[median_key] = (
             ordered[mid] if len(ordered) % 2 else (ordered[mid - 1] + ordered[mid]) / 2
         )
-    elapsed_vals = [
-        float(r["elapsed_s"]) for r in rows if r.get("elapsed_s") not in (None, "")
-    ]
+    elapsed_vals = []
+    for row in rows:
+        raw = row.get("elapsed_s")
+        if raw in (None, ""):
+            continue
+        try:
+            elapsed_vals.append(float(raw))
+        except ValueError:
+            continue
     if elapsed_vals:
         out["elapsed_s"] = sum(elapsed_vals) / len(elapsed_vals)
     first = rows[0]
@@ -774,12 +818,18 @@ def search_replay(folder: Path) -> dict | None:
         return None
     text = page.read_text(encoding="utf-8", errors="replace")[:4000]
     head = text.lstrip().splitlines()[0].lower() if text.strip() else ""
-    algorithm = "sdo"
-    for name in ("dbstream", "denstream", "clustream"):
-        if name in head:
-            algorithm = name
-            break
-    sdo = algorithm == "sdo"
+    algorithm = "sdostream-c"
+    if "dbstream" in head:
+        algorithm = "dbstream"
+    elif "denstream" in head:
+        algorithm = "denstream"
+    elif "clustream" in head:
+        algorithm = "clustream"
+    elif "sdostream-c" in head or "sdostream-clust" in head:
+        algorithm = "sdostream-c"
+    elif "sdostream evaluation" in head:
+        algorithm = "sdostream"
+    sdo = algorithm == "sdostream-c"
     argv = _argv_flags(folder)
 
     def num(name: str, default: str | None) -> str | None:
@@ -1407,10 +1457,8 @@ def validate_params(body: dict) -> dict:
             body.get("search_seed"), "search-seed", integer=True, bounds=INT_FIELDS["search_seed"]
         )
         metric = body.get("metric", "ari")
-        if metric not in ("ari", "nmi", "purity", "ts", "outlier-roc-auc", "outlier-ap"):
-            raise ValueError("metric must be ari, nmi, purity, ts, outlier-roc-auc, or outlier-ap")
-        if body.get("task") == "outlier" and metric in ("ari", "nmi", "purity", "ts"):
-            raise ValueError("Outliers rank outlier-roc-auc or outlier-ap")
+        if metric not in RANK_METRICS:
+            raise ValueError("metric is not a ranking KPI")
         params["metric"] = metric
     if experiment and search == "off":
         raise ValueError("an experiment needs a search")
@@ -1418,6 +1466,13 @@ def validate_params(body: dict) -> dict:
     params["task"] = "outlier" if algorithms == ["sdostream"] else "cluster"
     params["algorithm"] = algorithms[0]
     params["algorithms"] = algorithms
+    if search != "off":
+        metric = params.get("metric", "ari")
+        outlier_metric = metric.startswith("outlier-") or metric.startswith("h-outlier-")
+        if params["task"] == "outlier" and not outlier_metric:
+            raise ValueError("sdostream ranks an outlier metric")
+        if params["task"] != "outlier" and outlier_metric and body.get("label_outliers") is False:
+            raise ValueError("outlier metrics need label-outliers")
     params["experiment"] = experiment
     fraction = parse_number(body.get("val_fraction", "0.5"), "val-fraction")
     if experiment and not 0.0 < float(fraction) < 1.0:
@@ -1439,9 +1494,9 @@ def validate_params(body: dict) -> dict:
     if not isinstance(specs, dict):
         raise ValueError("specs is missing")
     parsed = []
-    if "sdo" in algorithms or "sdostream" in algorithms:
+    if "sdostream-c" in algorithms or "sdostream" in algorithms:
         for key, flag, integer, core in SPEC_FIELDS:
-            if key in CLUSTER_SPEC_KEYS and "sdo" not in algorithms:
+            if key in CLUSTER_SPEC_KEYS and "sdostream-c" not in algorithms:
                 continue
             parsed.append(
                 parse_spec(
@@ -1480,7 +1535,7 @@ def validate_params(body: dict) -> dict:
     sdo_flags = {flag for _key, flag, _integer, _core in SPEC_FIELDS}
     params["log_scale"] = [item["flag"] for item in parsed if item["log"] and item["flag"] in sdo_flags]
     for name, bounds in INT_FIELDS.items():
-        if name in ("n_trials", "search_seed", "n_repeats", "tpe_startup", "de_population"):
+        if name in ("n_trials", "search_seed", "n_repeats", "n_experiments", "tpe_startup", "de_population"):
             continue
         default = {"ts_window": "100", "ts_neighbors": "1000"}.get(name)
         raw = body.get(name, default) if default is not None else body.get(name)
@@ -1542,7 +1597,6 @@ def validate_params(body: dict) -> dict:
             "label_outliers",
             "weight_labels_by_fit",
             "compute_ts",
-            "test_compute_ts",
         )
         value = body.get(name, default)
         if not isinstance(value, bool):
@@ -1552,7 +1606,7 @@ def validate_params(body: dict) -> dict:
     if float(ts_sigma) < 0.0:
         raise ValueError("ts-sigma must be >= 0")
     params["ts_sigma"] = ts_sigma
-    if params.get("metric") == "ts" and not params["compute_ts"]:
+    if not experiment and params.get("metric") == "ts" and not params["compute_ts"]:
         raise ValueError("metric ts needs compute-ts")
     if params["overwrite"] and params["archive"]:
         raise ValueError("overwrite and archive cannot be combined")
@@ -1566,7 +1620,19 @@ def validate_params(body: dict) -> dict:
     return params
 
 
-ALGORITHMS = ("sdo", "sdostream", "dbstream", "denstream", "clustream")
+ALGORITHMS = ("sdostream-c", "sdostream", "dbstream", "denstream", "clustream")
+RANK_METRICS = (
+    "ari", "nmi", "purity", "v-measure", "macro-f1", "ami", "cmm", "ts",
+    "h-ari", "h-nmi", "h-purity", "h-v-measure", "h-macro-f1", "h-ami", "h-cmm",
+    "outlier-roc-auc", "outlier-ap", "outlier-p-at-k", "outlier-tpr-at-fpr",
+    "h-outlier-roc-auc", "h-outlier-ap", "h-outlier-p-at-k", "h-outlier-tpr-at-fpr",
+)
+
+
+def canonical_algorithm(token: str) -> str:
+    if token == "sdo":
+        return "sdostream-c"
+    return token
 CLUSTER_SPEC_KEYS = {"chi", "zeta", "e", "chi_buffer"}
 
 BASELINE_SPEC_FIELDS = (
@@ -1617,12 +1683,12 @@ def active_algorithms(body: dict, experiment: bool) -> list[str]:
     if experiment:
         raw = body.get("algorithms")
         if not isinstance(raw, list):
-            return ["sdo"]
-        picked = [token for token in raw if token in ALGORITHMS]
-        return picked or ["sdo"]
-    token = body.get("algorithm") or "sdo"
+            return ["sdostream-c"]
+        picked = [canonical_algorithm(token) for token in raw if canonical_algorithm(token) in ALGORITHMS]
+        return picked or ["sdostream-c"]
+    token = canonical_algorithm(body.get("algorithm") or "sdostream-c")
     if token not in ALGORITHMS:
-        raise ValueError("algorithm must be sdo, sdostream, dbstream, denstream, or clustream")
+        raise ValueError("algorithm must be sdostream-c, sdostream, dbstream, denstream, or clustream")
     return [token]
 
 
@@ -1643,7 +1709,7 @@ def _sdo_arms(flags) -> list[dict]:
         elif len(tokens) == 1:
             fixed[key] = (tokens[0] == "true" if is_bool else tokens[0])
     if not factors:
-        arm = {"name": "sdo", "algorithm": "sdo"}
+        arm = {"name": "sdostream-c", "algorithm": "sdostream-c"}
         arm.update(fixed)
         return [arm]
     combos: list[dict] = [{}]
@@ -1658,24 +1724,24 @@ def _sdo_arms(flags) -> list[dict]:
                 nxt.append(arm)
         combos = nxt
     for arm in combos:
-        arm["algorithm"] = "sdo"
+        arm["algorithm"] = "sdostream-c"
         for key, value in fixed.items():
             arm.setdefault(key, value)
     return combos
 
 
 def expand_arms(flags, algorithms: list[str] | None = None) -> list[dict]:
-    chosen = [token for token in (algorithms or ["sdo"]) if token in ALGORITHMS] or ["sdo"]
-    baselines = [token for token in chosen if token != "sdo"]
-    arms = _sdo_arms(flags) if "sdo" in chosen else []
+    chosen = [token for token in (algorithms or ["sdostream-c"]) if token in ALGORITHMS] or ["sdostream-c"]
+    baselines = [token for token in chosen if token != "sdostream-c"]
+    arms = _sdo_arms(flags) if "sdostream-c" in chosen else []
     if baselines:
         for arm in arms:
-            if arm.get("name") != "sdo":
-                arm["name"] = f"sdo_{arm['name']}"
+            if arm.get("name") != "sdostream-c":
+                arm["name"] = f"sdostream-c_{arm['name']}"
         for token in baselines:
             arms.append({"name": token, "algorithm": token})
     if not arms:
-        arms = [{"name": "sdo", "algorithm": "sdo"}]
+        arms = [{"name": "sdostream-c", "algorithm": "sdostream-c"}]
     return arms
 
 
@@ -1710,9 +1776,9 @@ def parse_arms(raw) -> list[dict]:
         name = str(item.get("name") or "").strip()
         if not name:
             raise ValueError("an arm needs a name")
-        algorithm = item.get("algorithm") or "sdo"
+        algorithm = canonical_algorithm(item.get("algorithm") or "sdostream-c")
         if algorithm not in ALGORITHMS:
-            raise ValueError("algorithm must be sdo, sdostream, dbstream, denstream, or clustream")
+            raise ValueError("algorithm must be sdostream-c, sdostream, dbstream, denstream, or clustream")
         arm = {"name": name, "algorithm": algorithm}
         for key, (levels, is_bool) in allowed.items():
             if key not in item or item[key] is None:
@@ -1741,16 +1807,13 @@ def flag_args(params: dict) -> list[str]:
             args.append("--test-continue")
         if params.get("test_score_offset") not in (None, ""):
             args.extend(["--test-score-offset", str(params["test_score_offset"])])
-        args.extend(
-            ["--test-compute-ts", "true" if params.get("test_compute_ts", True) else "false"]
-        )
         arms = params.get("arms") or []
         custom = len(arms) > 1 or any(
-            arm.get("algorithm", "sdo") != "sdo" or len(arm) > 2 for arm in arms
+            arm.get("algorithm", "sdostream-c") != "sdostream-c" or len(arm) > 2 for arm in arms
         )
         if custom:
             args.extend(["--experiment-spec", "out/.experiment-spec.json"])
-    elif params.get("algorithm") not in (None, "sdo", "sdostream"):
+    elif params.get("algorithm") not in (None, "sdo", "sdostream-c", "sdostream"):
         args.extend(["--baseline", params["algorithm"]])
     if params["search"] != "off":
         args.extend(
@@ -1822,7 +1885,7 @@ def flag_args(params: dict) -> list[str]:
         args.extend(["--repeat-agg-param", str(params["repeat_agg_param"])])
     compute_ts = params.get("compute_ts", True)
     args.extend(["--compute-ts", "true" if compute_ts else "false"])
-    if compute_ts or (params.get("experiment") and params.get("test_compute_ts", True)):
+    if compute_ts or (params.get("experiment") and params.get("metric") == "ts"):
         args.extend(["--ts-window", str(params.get("ts_window", "100"))])
         args.extend(["--ts-neighbors", str(params.get("ts_neighbors", "1000"))])
         args.extend(["--ts-sigma", str(params.get("ts_sigma", "1"))])
@@ -2314,7 +2377,7 @@ class Handler(SimpleHTTPRequestHandler):
             )
             return
         if path == "/api/settings":
-            self.end_json(200, {"data_dir": str(data_dir()), "out_dir": str(out_dir())})
+            self.end_json(200, settings_payload())
             return
         if path == "/api/browse":
             query = parse_qs(urlparse(self.path).query)
@@ -2548,8 +2611,9 @@ class Handler(SimpleHTTPRequestHandler):
                     if not data.is_dir():
                         raise ValueError("data path is not a directory")
                     out.mkdir(parents=True, exist_ok=True)
-                    save_settings(data, out)
-                    self.end_json(200, {"data_dir": str(data), "out_dir": str(out)})
+                    favorites = body.get("kpi_favorites")
+                    save_settings(data, out, favorites if isinstance(favorites, dict) else None)
+                    self.end_json(200, settings_payload())
                     return
                 if path == "/api/report/archive":
                     report_id = body.get("report_id")

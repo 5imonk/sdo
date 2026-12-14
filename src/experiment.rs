@@ -33,11 +33,10 @@ pub struct ArmSpec {
     pub test_chunk_size: Option<usize>,
     pub test_ts_window: Option<usize>,
     pub compute_ts: Option<bool>,
-    pub test_compute_ts: Option<bool>,
 }
 
 fn sdo_name() -> String {
-    "sdo".to_string()
+    "sdostream-c".to_string()
 }
 
 #[derive(Debug, Deserialize)]

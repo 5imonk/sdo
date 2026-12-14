@@ -826,10 +826,11 @@ pub fn write_summaries(
         None => "none".to_string(),
     };
     let outlier = algorithm == "sdostream";
+    let show_outlier = outlier || label_outliers;
     let title = if outlier {
-        "SDOstream evaluation"
+        "sdostream evaluation"
     } else {
-        "SDOstream-clust evaluation"
+        "sdostream-c evaluation"
     };
     let mut md = format!("# {title}\n\n");
     md.push_str(&format!(
@@ -839,8 +840,16 @@ pub fn write_summaries(
         hp.e
     ));
     md.push_str(&format!("{hp}\n\n"));
-    md.push_str("| file | n | ARI | NMI | purity | TS | ROC AUC | AP | window ARI |\n");
-    md.push_str("|---|---:|---:|---:|---:|---:|---:|---:|---:|\n");
+    if outlier {
+        md.push_str("| file | n | ROC AUC | AP | P@k |\n");
+        md.push_str("|---|---:|---:|---:|---:|\n");
+    } else if show_outlier {
+        md.push_str("| file | n | ARI | NMI | purity | V | TS |\n");
+        md.push_str("|---|---:|---:|---:|---:|---:|---:|\n");
+    } else {
+        md.push_str("| file | n | ARI | NMI | purity | V | TS |\n");
+        md.push_str("|---|---:|---:|---:|---:|---:|---:|\n");
+    }
 
     let mut html = String::from(
         r#"<!DOCTYPE html>
@@ -871,7 +880,11 @@ h2 { margin-top: 2rem; }
         escape(relative_outlier_agg)
     ));
     html.push_str(&format!("<p><code>{}</code></p>", escape(&hp.to_string())));
-    html.push_str("<table><thead><tr><th>file</th><th>n</th><th>ARI</th><th>NMI</th><th>purity</th><th>TS</th><th>ROC AUC</th><th>AP</th><th>window ARI</th></tr></thead><tbody>");
+    if outlier {
+        html.push_str("<table><thead><tr><th>file</th><th>n</th><th>ROC AUC</th><th>AP</th><th>P@k</th></tr></thead><tbody>");
+    } else {
+        html.push_str("<table><thead><tr><th>file</th><th>n</th><th>ARI</th><th>NMI</th><th>purity</th><th>V</th><th>TS</th></tr></thead><tbody>");
+    }
 
     for row in results {
         let r = &row.result;
@@ -932,30 +945,45 @@ h2 { margin-top: 2rem; }
             algorithm,
             point_tail(ev),
         ));
-        md.push_str(&format!(
-            "| {} | {} | {} | {} | {} | {} | {} | {} | {} |\n",
-            ev.rel_path,
-            ev.n_rows,
-            fmt_span_text(row.ari),
-            fmt_span_text(row.nmi),
-            fmt_span_text(row.purity),
-            fmt_span_text(row.ts),
-            fmt_score(ev.outlier_roc_auc),
-            fmt_score(ev.outlier_ap),
-            fmt_opt(ev.window, |s| s.ari),
-        ));
-        html.push_str(&format!(
-            "<tr><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td></tr>",
-            escape(&ev.rel_path),
-            ev.n_rows,
-            fmt_span_html(row.ari),
-            fmt_span_html(row.nmi),
-            fmt_span_html(row.purity),
-            fmt_span_html(row.ts),
-            fmt_score(ev.outlier_roc_auc),
-            fmt_score(ev.outlier_ap),
-            fmt_opt(ev.window, |s| s.ari),
-        ));
+        if outlier {
+            md.push_str(&format!(
+                "| {} | {} | {} | {} | {} |\n",
+                ev.rel_path,
+                ev.n_rows,
+                fmt_score(ev.outlier_roc_auc),
+                fmt_score(ev.outlier_ap),
+                fmt_score(ev.outlier_p_at_k),
+            ));
+            html.push_str(&format!(
+                "<tr><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td></tr>",
+                escape(&ev.rel_path),
+                ev.n_rows,
+                fmt_score(ev.outlier_roc_auc),
+                fmt_score(ev.outlier_ap),
+                fmt_score(ev.outlier_p_at_k),
+            ));
+        } else {
+            md.push_str(&format!(
+                "| {} | {} | {} | {} | {} | {} | {} |\n",
+                ev.rel_path,
+                ev.n_rows,
+                fmt_span_text(row.ari),
+                fmt_span_text(row.nmi),
+                fmt_span_text(row.purity),
+                fmt_score(ev.scores.v_measure),
+                fmt_span_text(row.ts),
+            ));
+            html.push_str(&format!(
+                "<tr><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td></tr>",
+                escape(&ev.rel_path),
+                ev.n_rows,
+                fmt_span_html(row.ari),
+                fmt_span_html(row.nmi),
+                fmt_span_html(row.purity),
+                fmt_score(ev.scores.v_measure),
+                fmt_span_html(row.ts),
+            ));
+        }
     }
     html.push_str("</tbody></table>");
 

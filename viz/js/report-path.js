@@ -1,6 +1,6 @@
 import { eyeToggle } from "./icons.js";
 
-const ALGORITHMS = new Set(["sdo", "dbstream", "denstream", "clustream"]);
+const ALGORITHMS = new Set(["sdo", "sdostream-c", "sdostream", "dbstream", "denstream", "clustream"]);
 const MODES = new Set(["random", "tpe", "de", "grid"]);
 const ARCHIVE_KEY = "sdo-show-archive";
 
@@ -14,7 +14,8 @@ export function classifyReport(id) {
         .slice(0, i)
         .filter((part) => part !== "archive")
         .join("/");
-      return { dataset, algorithm: parts[i], mode: parts[i + 1] };
+      const algorithm = parts[i] === "sdo" ? "sdostream-c" : parts[i];
+      return { dataset, algorithm, mode: parts[i + 1] };
     }
   }
   return {

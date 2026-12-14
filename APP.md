@@ -39,7 +39,7 @@ Scatter (SDO observer pipeline only): two canvases (ground truth vs prediction),
 
 ## Dashboard
 
-Static dashboard, English, no npm. Server: `python3 scripts/viz_server.py` → `http://127.0.0.1:8766/viz/`. One run at a time. Controls: [DESIGN.md](DESIGN.md). Form state in `out/.form-state.json`, per start mode and per Local/Remote. Clustering | Outliers sits on the right of the Evaluation panel heading. The other modes are chips in the title row.
+Static dashboard, English, no npm. Server: `python3 scripts/viz_server.py` → `http://127.0.0.1:8766/viz/`. One run at a time. Controls: [DESIGN.md](DESIGN.md). Form state in `out/.form-state.json`, per start mode and per Local/Remote. Clustering | Outlier sits beside the Evaluation panel heading. Algorithms follows that choice: Outlier offers only sdostream, Clustering every algorithm except sdostream. The other modes are chips in the title row.
 
 | View | Task |
 |------|------|
@@ -47,11 +47,11 @@ Static dashboard, English, no npm. Server: `python3 scripts/viz_server.py` → `
 | `#random` | Parameter analysis (`--search random`) |
 | `#optimizer` | Hyperparameter search with TPE or DE |
 | `#experiment` | Start an experiment: validation, test, and arms |
-| `#results` | Single runs and search trials; the star sets the active trial; columns are sortable. Archive, restore, or delete a search |
+| `#results` | Single runs and search trials. The list and the search chart stay sorted by the ranking metric; the star does not clear that sort. KPI blocks and columns are the favorite KPIs and follow Clustering or Outlier. Archive, restore, or delete a search |
 | `#experiments` | KPI table, runtime, and the distribution of trials until the winner. Folder and dataset filter the tables and charts. Repeats of one run stay in the file. Datasets from one start stay one experiment. Archive, restore, or delete an experiment |
 | `#searchspace` | `search.csv`: importance, runtime, comparison by dataset or algorithm |
 | `#viz` | Scatter player of a finished trial |
-| `#settings` | Paths for data and reports, with a folder listing |
+| `#settings` | Paths for data and reports. KPI favorites are their own section: a star per Clustering KPI (at most 5) and per Outlier KPI (at most 3) |
 
 The navigation has four links: Evaluation, Reports, Visualization, Settings. The hashes above stay as modes of those four surfaces.
 

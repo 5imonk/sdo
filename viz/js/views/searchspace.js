@@ -18,6 +18,7 @@ import {
   REPEAT_AGG_HELP,
   REPEAT_AGGS,
 } from "../params.js";
+import { favoriteEntries, loadFavorites } from "../kpis.js";
 import { classifyReport, reportFilterBar } from "../report-path.js";
 import {
   hpColumns,
@@ -114,6 +115,7 @@ function evalState(stored) {
 
 export async function mount(root) {
   unmount();
+  const favorites = await loadFavorites();
   root.classList.add("searchspace-page");
   root.appendChild(
     el("div", { className: "view-header" }, [
@@ -252,6 +254,11 @@ export async function mount(root) {
     const maxRate = maxRateRaw === "" ? Infinity : Number(maxRateRaw);
     const topRaw = String(spec.topFrac ?? "").trim();
     const topFrac = Number(topRaw === "" ? "0.8" : topRaw);
+    const family = classifyReport(ui.primary).algorithm === "sdostream" ? "sdostream" : "sdostream-c";
+    const allowed = favoriteEntries(favorites, family);
+    if (allowed.length && !allowed.some((item) => item.key === spec.metric)) {
+      spec.metric = allowed[0].key;
+    }
     return {
       ...spec,
       aggParamValue: defaultAggParam(spec.agg, spec.aggParam),
@@ -565,9 +572,35 @@ export async function mount(root) {
       ...(key === base ? {} : ui.eval[key] || {}),
     };
     const metricSelect = el("select");
-    for (const [metricKey, label] of METRIC_KEYS) {
-      metricSelect.appendChild(el("option", { value: metricKey, text: label }));
+    let metricFamily = classifyReport(ui.primary).algorithm === "sdostream" ? "sdostream" : "sdostream-c";
+    function fillMetrics() {
+      metricSelect.replaceChildren();
+      for (const item of favoriteEntries(favorites, metricFamily)) {
+        metricSelect.appendChild(el("option", { value: item.key, text: item.label }));
+      }
+      if (![...metricSelect.options].some((option) => option.value === spec.metric)) {
+        spec.metric = metricSelect.value;
+      } else {
+        metricSelect.value = spec.metric;
+      }
     }
+    const clusterChip = el("button", { type: "button", className: "chip place-chip on", text: "sdostream-c" });
+    const outlierChip = el("button", { type: "button", className: "chip place-chip", text: "sdostream" });
+    function paintFamily() {
+      clusterChip.classList.toggle("on", metricFamily === "sdostream-c");
+      outlierChip.classList.toggle("on", metricFamily === "sdostream");
+      fillMetrics();
+    }
+    clusterChip.addEventListener("click", () => {
+      metricFamily = "sdostream-c";
+      paintFamily();
+    });
+    outlierChip.addEventListener("click", () => {
+      metricFamily = "sdostream";
+      paintFamily();
+    });
+    paintFamily();
+    const familyChips = el("span", { className: "place-chips" }, [clusterChip, outlierChip]);
     metricSelect.value = spec.metric;
 
     const aggSelect = el("select");
@@ -649,6 +682,7 @@ export async function mount(root) {
 
     const fields = [
       fieldLabel("Kennzahl", "metric"),
+      familyChips,
       metricSelect,
       fieldLabel("Repeat-Agg", "agg", aggHelp),
       aggSelect,

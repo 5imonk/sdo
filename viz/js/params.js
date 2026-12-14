@@ -69,10 +69,9 @@ export const DEFAULTS = {
   val_fraction: "0.5",
   test_continue: false,
   test_score_offset: "",
-  test_compute_ts: true,
   arm_flags: {},
-  algorithm: "sdo",
-  algorithms: ["sdo"],
+  algorithm: "sdostream-c",
+  algorithms: ["sdostream-c"],
   task: "cluster",
 };
 
@@ -115,8 +114,8 @@ export const SEARCH_FIELDS = [
 ];
 
 export const ALGORITHMS = [
-  ["sdo", "SDO"],
-  ["sdostream", "SDOstream"],
+  ["sdostream-c", "sdostream-c"],
+  ["sdostream", "sdostream"],
   ["dbstream", "DBSTREAM"],
   ["denstream", "DenStream"],
   ["clustream", "CluStream"],
@@ -211,15 +210,21 @@ const BASELINE_PRESET = {
   n_macro_clusters: { value: "" },
 };
 
+export function canonicalAlgorithm(token) {
+  return token === "sdo" ? "sdostream-c" : token;
+}
+
 export function selectedAlgorithms(params) {
   if (params.task === "outlier") return ["sdostream"];
   const known = new Set(ALGORITHMS.map(([token]) => token));
   if (params.experiment) {
-    const picked = (Array.isArray(params.algorithms) ? params.algorithms : ["sdo"]).filter((token) => known.has(token));
-    return picked.length ? picked : ["sdo"];
+    const picked = (Array.isArray(params.algorithms) ? params.algorithms : ["sdostream-c"])
+      .map(canonicalAlgorithm)
+      .filter((token) => known.has(token));
+    return picked.length ? picked : ["sdostream-c"];
   }
-  const one = params.algorithm || "sdo";
-  return known.has(one) ? [one] : ["sdo"];
+  const one = canonicalAlgorithm(params.algorithm || "sdostream-c");
+  return known.has(one) ? [one] : ["sdostream-c"];
 }
 
 export const CORE = SEARCH_FIELDS.filter((item) => item.core);
@@ -284,7 +289,7 @@ export function paramLine(trial, replay, sep = " · ") {
     return val != null && val !== "";
   });
   const shown = new Set(baseline.map(([key]) => key));
-  const dropSdo = source.algorithm && source.algorithm !== "sdo";
+  const dropSdo = source.algorithm && canonicalAlgorithm(source.algorithm) !== "sdostream-c";
   const bits = [];
   for (const [key, label] of baseline) bits.push(`${label}=${source[key]}`);
   for (const [key, label] of PARAM_DISPLAY) {
@@ -325,14 +330,13 @@ export const HELP = {
   "chi-buffer": "Extra ranks above chi, only as edge candidates. (0, 1) is a fraction of chi; an integer ≥ 0 is a count. Unused at zeta = 1. Search uses only the fraction.",
   seed: "Model seed of the first run. Further repeats use seed+1, seed+2, …",
   "n-repeats": "How often the same parameters run. The trial figure is the median.",
-  window: "Last this many scored points for the extra ARI, NMI, and purity and for the tail in the scatter. 0 turns the window off.",
-  "score-offset": "This many points at the start are left out of ARI, NMI, purity, and TS. The model still sees them.",
-  horizon: "Tumbling block length for the horizon means. 0 scores the whole slice as one block. Default 1000.",
-  "cmm-horizon": "Half-life, in points, of the point-level CMM. 0 gives every point the same weight. Default 1000.",
-  "outlier-fpr": "False-positive rate at which the outlier TPR is read. Default 0.01.",
-  "compute-ts": "Computes the temporal silhouette after each run. Off often saves a lot of time; TS stays empty. Required when the metric is ts.",
-  "test-compute-ts": "Temporal silhouette in the test step. Off leaves the TS column empty.",
-  "ts-window": "Window of the moving temporal center for the temporal silhouette. Default 100.",
+  window: "Last this many scored points for window ARI, NMI, and purity, and for the tail in the scatter. Default 1000. 0 turns that tail off. Not the horizon means (horizon) and not the temporal-silhouette window (ts-window).",
+  "score-offset": "This many points at the start are left out of the scores and of the temporal silhouette. Default 0. The model still sees them. Not the last-window (window) and not the horizon block (horizon).",
+  horizon: "Tumbling block length for every horizon mean (h-*). 0 scores the whole slice as one block. Default 1000. Not the last-window (window), not the CMM half-life (cmm-horizon), and not ts-window.",
+  "cmm-horizon": "Half-life, in points, of the point-level CMM. 0 gives every point the same weight. Default 1000. The horizon mean h-cmm uses horizon, not this value.",
+  "outlier-fpr": "False-positive rate at which TPR@FPR is read. Default 0.01. Does not change ROC-AUC, AP, or P@k.",
+  "compute-ts": "Computes the temporal silhouette. Off leaves TS empty. A single run or search needs it on when the metric is ts. In an experiment this switch is the test step; validation computes TS only when the validation metric is ts.",
+  "ts-window": "Window of the moving temporal center for the temporal silhouette. Default 100. Not the last-score window (window) and not the horizon block (horizon).",
   "ts-neighbors": "Temporally nearest points of other clusters for the temporal silhouette. Default 1000. Larger values get expensive quickly.",
   "ts-sigma": "Weight of the arrival penalty in the temporal silhouette. Default 1.",
   "chunk-size": "Points per step when batch-mode is parallel. The first query of a chunk sees the model at the start of the chunk.",
@@ -477,7 +481,7 @@ function sdoArms(params) {
     else if (tokens.length === 1) fixed[field.key] = { field, token: tokens[0] };
   }
   if (!factors.length) {
-    const only = { name: "sdo", algorithm: "sdo" };
+    const only = { name: "sdostream-c", algorithm: "sdostream-c" };
     for (const key of Object.keys(fixed)) only[key] = armValue(fixed[key].field, fixed[key].token);
     return [only];
   }
@@ -499,7 +503,7 @@ function sdoArms(params) {
   return combos.map((combo) => {
     const name = combo.__name;
     delete combo.__name;
-    const arm = { name, algorithm: "sdo", ...combo };
+    const arm = { name, algorithm: "sdostream-c", ...combo };
     for (const key of Object.keys(fixed)) {
       if (!(key in arm)) arm[key] = armValue(fixed[key].field, fixed[key].token);
     }
@@ -510,13 +514,13 @@ function sdoArms(params) {
 /** SDO forks, plus one arm per selected baseline. Forks do not multiply baselines. */
 export function expandArms(params) {
   const chosen = selectedAlgorithms(params);
-  const baselines = chosen.filter((token) => token !== "sdo");
-  let arms = chosen.includes("sdo") ? sdoArms(params) : [];
+  const baselines = chosen.filter((token) => token !== "sdostream-c");
+  let arms = chosen.includes("sdostream-c") ? sdoArms(params) : [];
   if (baselines.length) {
-    arms = arms.map((arm) => (arm.name === "sdo" ? arm : { ...arm, name: `sdo_${arm.name}` }));
+    arms = arms.map((arm) => (arm.name === "sdostream-c" ? arm : { ...arm, name: `sdostream-c_${arm.name}` }));
     for (const token of baselines) arms.push({ name: token, algorithm: token });
   }
-  if (!arms.length) arms = [{ name: "sdo", algorithm: "sdo" }];
+  if (!arms.length) arms = [{ name: "sdostream-c", algorithm: "sdostream-c" }];
   return arms.map((arm) => stampRepeat(params, arm));
 }
 
@@ -531,10 +535,11 @@ export function fieldActive(params, key) {
   const sampling = params.weighted_sampling !== false;
   const observe = params.weighted_observe === true;
   const score = params.outlier_score || "both";
-  const labels = params.label_outliers !== false;
-  if (key === "neutral_ratio" || key === "max_weight") return sampling;
-  if (key === "observe_neutral_ratio" || key === "observe_max_weight") return observe;
-  if (key === "outlier_ref_ratio") return score === "relative" || score === "both" || labels;
+  if (key === "neutral_ratio" || key === "max_weight" || key === "ratio_agg") return sampling;
+  if (key === "observe_neutral_ratio" || key === "observe_max_weight" || key === "observe_ratio_agg") return observe;
+  if (key === "sample_repair") return sampling;
+  const relative = score === "relative" || score === "both";
+  if (key === "outlier_ref_ratio") return relative;
   return true;
 }
 
@@ -563,13 +568,12 @@ export function flagArgs(params) {
     if (String(params.test_score_offset || "").trim()) {
       args.push("--test-score-offset", String(params.test_score_offset).trim());
     }
-    args.push("--test-compute-ts", params.test_compute_ts !== false ? "true" : "false");
     const arms = expandArms(params);
-    const custom = arms.length > 1 || arms.some((arm) => arm.algorithm !== "sdo" || Object.keys(arm).length > 2);
+    const custom = arms.length > 1 || arms.some((arm) => arm.algorithm !== "sdostream-c" || Object.keys(arm).length > 2);
     if (custom) args.push("--experiment-spec", "out/.experiment-spec.json");
   }
   const algorithms = selectedAlgorithms(params);
-  if (!params.experiment && algorithms[0] !== "sdo" && algorithms[0] !== "sdostream") {
+  if (!params.experiment && algorithms[0] !== "sdostream-c" && algorithms[0] !== "sdostream") {
     args.push("--baseline", algorithms[0]);
   }
   if (searchOn) {
@@ -614,7 +618,7 @@ export function flagArgs(params) {
     }
   }
   const logNames = [];
-  if (algorithms.includes("sdo") || algorithms.includes("sdostream")) {
+  if (algorithms.includes("sdostream-c") || algorithms.includes("sdostream")) {
     const fields =
       params.task === "outlier"
         ? SEARCH_FIELDS.filter((field) => !CLUSTER_FIELDS.some((item) => item.key === field.key))
@@ -673,7 +677,7 @@ export function flagArgs(params) {
   }
   const computeTs = params.compute_ts !== false;
   args.push("--compute-ts", computeTs ? "true" : "false");
-  if (computeTs || (params.experiment && params.test_compute_ts !== false)) {
+  if (computeTs || (params.experiment && params.metric === "ts")) {
     if (String(params.ts_window || "").trim()) args.push("--ts-window", String(params.ts_window).trim());
     if (String(params.ts_neighbors || "").trim()) {
       args.push("--ts-neighbors", String(params.ts_neighbors).trim());

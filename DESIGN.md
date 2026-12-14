@@ -13,20 +13,21 @@ A new control or a later redesign is recorded here first. The code follows this 
 | `icon-quiet` | A side action that does not leave the page. | Star (active trial), archive, eye |
 | `control` with a label | One parameter: text, number, or select. | Start forms, filters. Not paths. |
 | `path-row` | A directory path, wide enough to read, with Browse. | Settings |
+| `button.star` | Include or favorite one item. A favorite group stops at its cap and keeps at least one. | Search fields; KPI favorites in Settings |
 | `radio-row` | A small fixed choice. | on/off, sampling, batch, algorithm |
 | `select` in a `control` | A choice with too many options for a radio row. | Ranking metric |
 | `details` / `summary` | A collapsed group. Hide fields that do not belong to the task instead of building a second group beside it. | Stream, scores, experiment |
-| `summary.with-choice` | A choice on the right of a panel heading. | Clustering / Outliers on the Evaluation panel |
+| `summary.with-choice` | Chips directly beside the heading text. | Task, search, stream, outlier score, complementarity, KPI |
 | `spec-row` | Search space of one parameter: fixed, list, or range. | Analysis and Search |
 | `fork` | One parameter becomes an arm of an experiment. | Experiment form |
 | `dataset-columns` | Dataset choice, grouped. | Start forms |
 | `dice` in `seed-field` | Roll a new seed. | Seed fields |
 | `meta` | Side information, not an input. | Data path, trial count |
-| `param-tip` | Short help on a label. | Parameter labels |
+| `param-tip` | Short help on a label: what it does, the default, and how it differs from a similarly named flag. A label whose flag name does not carry the effect needs one. | Parameter labels (`HELP` in `viz/js/params.js`) |
 | `log-dock` | Status of the one running job. | Start forms |
 | `panel`, `stats`, `chart-row` | A figure, a distribution, a plot. | Runs, Experiments, Search space |
 | `table-wrap` | A sortable table. | Runs, Experiments, Search space |
 | `filter-cluster` | Filters that narrow a report table. | Runs, Experiments, Search space |
 | `eyeToggle` | Show or hide the archive. | Report views |
 
-Clustering / Outliers is a `chip` on the right of the Evaluation panel heading, not in the title row. The score scatter stays the existing player; observer elements are absent in that mode instead of building a second player.
+Clustering / Outlier is a `chip` directly beside the Evaluation heading. Algorithms is its own panel after Datasets, chips beside that heading. Outlier shows only sdostream. Clustering shows every algorithm except sdostream. The score scatter stays the existing player; observer elements are absent for sdostream.

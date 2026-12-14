@@ -11,6 +11,7 @@ use sdostream_clust::{
 use sdostream_clust_eval::{
     arff, baselines, experiment, grid, metrics, report, scatter, slots, stop, tpe_search,
 };
+use std::cell::{Cell, RefCell};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
@@ -467,7 +468,7 @@ struct Args {
     /// False-positive rate at which outlier TPR is read.
     #[arg(long, default_value_t = 0.01)]
     outlier_fpr: f64,
-    /// Leading points excluded from ARI / NMI / purity / TS. The model still sees them.
+    /// Leading points left out of the scores and the temporal silhouette. The model still sees them.
     #[arg(long, default_value_t = 0)]
     score_offset: usize,
     /// Temporal-centroid window of the Temporal Silhouette.
@@ -574,9 +575,6 @@ struct Args {
     test_chunk_size: Option<usize>,
     #[arg(long)]
     test_ts_window: Option<usize>,
-    /// Temporal Silhouette on the test step. Omitted values reuse `--compute-ts`.
-    #[arg(long, action = ArgAction::Set)]
-    test_compute_ts: Option<bool>,
     /// JSON list of arms. Each arm overrides fixed setup flags; the search sequence stays shared.
     #[arg(long)]
     experiment_spec: Option<PathBuf>,
@@ -858,6 +856,197 @@ fn initial_spec(
         t0,
         counts: InitialCounts::Random,
     })
+}
+
+fn is_cluster_stream(algorithm: &str) -> bool {
+    algorithm == "sdo" || algorithm == "sdostream-c"
+}
+
+struct PendingScore {
+    trial: usize,
+    seed: u64,
+    rel_path: String,
+    y_true: Vec<i64>,
+    y_pred: Vec<i64>,
+    ranking: Vec<f64>,
+    features: Vec<f64>,
+    n_features: usize,
+    cluster: bool,
+    outlier: bool,
+}
+
+thread_local! {
+    static EAGER_METRIC: Cell<Option<RankMetric>> = const { Cell::new(None) };
+    static PENDING_KEY: Cell<(usize, u64)> = const { Cell::new((0, 0)) };
+    static PENDING: RefCell<Vec<PendingScore>> = RefCell::new(Vec::new());
+}
+
+fn eager_metric() -> Option<RankMetric> {
+    EAGER_METRIC.with(|cell| cell.get())
+}
+
+fn want_now(pred: impl Fn(RankMetric) -> bool) -> bool {
+    match eager_metric() {
+        None => true,
+        Some(metric) => pred(metric),
+    }
+}
+
+fn ranking_series(args: &Args, relative: &[f64], absolute: &[f64]) -> Vec<f64> {
+    match args.outlier_score {
+        OutlierScoreArg::Absolute => absolute.to_vec(),
+        OutlierScoreArg::Both | OutlierScoreArg::Relative => relative.to_vec(),
+    }
+}
+
+fn begin_search_metrics(metric: RankMetric) {
+    EAGER_METRIC.with(|cell| cell.set(Some(metric)));
+    PENDING.with(|pending| pending.borrow_mut().clear());
+}
+
+fn note_pending(item: PendingScore) {
+    if eager_metric().is_none() {
+        return;
+    }
+    PENDING.with(|pending| pending.borrow_mut().push(item));
+}
+
+fn fill_pending_eval(args: &Args, eval: &mut PointEval, item: &PendingScore) {
+    let start = args.score_offset.min(item.y_true.len().min(item.y_pred.len()));
+    if item.cluster && eval.scores.ari.is_nan() {
+        eval.scores = scores_after(&item.y_true, &item.y_pred, args.score_offset);
+    }
+    if item.cluster && args.compute_ts && eval.scores.ts.is_nan() && !item.features.is_empty() {
+        let n = item.y_true.len().min(item.y_pred.len());
+        let ts_times: Vec<f64> = (1..=n - start).map(|i| i as f64).collect();
+        eval.scores.ts = temporal_silhouette(
+            &item.features[start * item.n_features..],
+            item.n_features,
+            &ts_times,
+            &item.y_pred[start..],
+            UNASSIGNED_LABEL,
+            TsParams {
+                window: args.ts_window,
+                neighbors: args.ts_neighbors,
+                sigma: args.ts_sigma,
+            },
+        );
+    }
+    if item.cluster && eval.scores.cmm.is_nan() {
+        let n = item.y_true.len().min(item.y_pred.len());
+        eval.scores.cmm = point_cmm(
+            &item.y_true[start..n],
+            &item.y_pred[start..n],
+            args.cmm_horizon,
+            UNASSIGNED_LABEL,
+        );
+    }
+    if item.outlier && eval.outlier_roc_auc.is_nan() {
+        let n = item.y_true.len().min(item.ranking.len());
+        let start = args.score_offset.min(n);
+        let detected = outlier_detection(&item.y_true[start..n], &item.ranking[start..n], args.outlier_fpr);
+        eval.outlier_roc_auc = detected.roc_auc;
+        eval.outlier_ap = detected.average_precision;
+        eval.outlier_p_at_k = detected.precision_at_k;
+        eval.outlier_tpr_at_fpr = detected.tpr_at_fpr;
+    }
+    if eval.horizon.ari.is_nan() || (item.outlier && eval.horizon.roc_auc.is_nan()) {
+        let n = item.y_true.len().min(item.y_pred.len());
+        let start = args.score_offset.min(n);
+        let blocks = horizon_blocks(
+            &item.y_true[start..n],
+            &item.y_pred[start..n],
+            &item.ranking[start..n.min(item.ranking.len())],
+            args.horizon,
+            args.cmm_horizon,
+            UNASSIGNED_LABEL,
+            args.outlier_fpr,
+        );
+        eval.horizon = HorizonMeans::from_blocks(&blocks);
+        if !item.cluster {
+            eval.horizon.ari = f64::NAN;
+            eval.horizon.nmi = f64::NAN;
+            eval.horizon.purity = f64::NAN;
+            eval.horizon.homogeneity = f64::NAN;
+            eval.horizon.completeness = f64::NAN;
+            eval.horizon.v_measure = f64::NAN;
+            eval.horizon.macro_f1 = f64::NAN;
+            eval.horizon.ami = f64::NAN;
+            eval.horizon.cmm = f64::NAN;
+        }
+        if !item.outlier {
+            eval.horizon.roc_auc = f64::NAN;
+            eval.horizon.average_precision = f64::NAN;
+            eval.horizon.precision_at_k = f64::NAN;
+            eval.horizon.tpr_at_fpr = f64::NAN;
+        }
+    }
+    if eval.window.is_none() && args.window > 0 && item.cluster {
+        eval.window = window_scores(&item.y_true, &item.y_pred, args.window);
+    }
+}
+
+fn finish_deferred_scores(args: &Args, details: &mut [SearchDetailRow], rows: &mut [SearchTrialRow]) {
+    let pending = PENDING.with(|pending| std::mem::take(&mut *pending.borrow_mut()));
+    EAGER_METRIC.with(|cell| cell.set(None));
+    if pending.is_empty() {
+        return;
+    }
+    for item in &pending {
+        if let Some(detail) = details.iter_mut().find(|detail| {
+            detail.trial == item.trial && detail.seed == item.seed && detail.eval.rel_path == item.rel_path
+        }) {
+            fill_pending_eval(args, &mut detail.eval, item);
+        }
+    }
+    let (agg, param) = validation_repeat(args);
+    for row in rows.iter_mut() {
+        let mut seeds: Vec<u64> = Vec::new();
+        for detail in details.iter().filter(|detail| detail.trial == row.trial) {
+            if !seeds.contains(&detail.seed) {
+                seeds.push(detail.seed);
+            }
+        }
+        if seeds.is_empty() {
+            continue;
+        }
+        let per_seed: Vec<Vec<PointEval>> = seeds
+            .iter()
+            .map(|seed| {
+                details
+                    .iter()
+                    .filter(|detail| detail.trial == row.trial && detail.seed == *seed)
+                    .map(|detail| detail.eval.clone())
+                    .collect()
+            })
+            .collect();
+        let (ari, nmi, purity, ts, roc, ap, elapsed_s, elapsed_min, elapsed_max) =
+            trial_spans(&per_seed, agg, param);
+        row.median_ari = ari.median;
+        row.min_ari = ari.min;
+        row.max_ari = ari.max;
+        row.median_nmi = nmi.median;
+        row.min_nmi = nmi.min;
+        row.max_nmi = nmi.max;
+        row.median_purity = purity.median;
+        row.min_purity = purity.min;
+        row.max_purity = purity.max;
+        row.median_ts = ts.median;
+        row.min_ts = ts.min;
+        row.max_ts = ts.max;
+        row.median_outlier_roc_auc = roc.median;
+        row.median_outlier_ap = ap.median;
+        row.kpi_ari = ari.kpi;
+        row.kpi_nmi = nmi.kpi;
+        row.kpi_purity = purity.kpi;
+        row.kpi_ts = ts.kpi;
+        row.kpi_outlier_roc_auc = roc.kpi;
+        row.kpi_outlier_ap = ap.kpi;
+        row.extra = extra_scores(&per_seed, agg, param);
+        row.elapsed_s = elapsed_s;
+        row.elapsed_min = elapsed_min;
+        row.elapsed_max = elapsed_max;
+    }
 }
 
 fn batch_mode(args: &Args) -> Result<Option<StreamBatchMode>> {
@@ -1264,9 +1453,15 @@ fn eval_file_with_preds(
         .collect();
     let n_unassigned = y_pred.iter().filter(|&&l| l == UNASSIGNED_LABEL).count();
     let n_noise_true = table.labels.iter().filter(|&&l| l == -1).count();
-    let mut sc = scores_after(&table.labels, &y_pred, score_offset);
+    let ranking = ranking_series(args, &relative_scores, &scores_vec);
+    let mut sc = if want_now(|metric| metric.needs_contingency()) {
+        scores_after(&table.labels, &y_pred, score_offset)
+    } else {
+        let n_eval = table.labels.iter().filter(|&&label| label != -1).count();
+        ClusterScores::empty(n_eval, 0, 0)
+    };
     let start = score_offset.min(n_rows);
-    if args.compute_ts {
+    if args.compute_ts && want_now(|metric| metric.needs_ts()) {
         let ts_times: Vec<f64> = (1..=n_rows - start).map(|i| i as f64).collect();
         sc.ts = temporal_silhouette(
             &table.features[start * n_features..],
@@ -1283,17 +1478,44 @@ fn eval_file_with_preds(
     } else {
         sc.ts = f64::NAN;
     }
-    let metrics = stream_metrics(
-        args,
-        &table.labels,
-        &y_pred,
-        Some(&relative_scores),
-        score_offset,
-        UNASSIGNED_LABEL,
-        true,
-        &mut sc,
-    );
-    let win = if args.window > 0 {
+    let metrics = if want_now(|metric| metric.needs_cmm() || metric.is_outlier() || metric.needs_horizon()) {
+        stream_metrics(
+            args,
+            &table.labels,
+            &y_pred,
+            Some(ranking.as_slice()),
+            score_offset,
+            UNASSIGNED_LABEL,
+            true,
+            &mut sc,
+        )
+    } else {
+        StreamMetrics {
+            outlier: OutlierDetection::nan(),
+            horizon: HorizonMeans::nan(),
+            blocks: Vec::new(),
+        }
+    };
+    if eager_metric().is_some() {
+        let (trial, seed) = PENDING_KEY.with(|cell| cell.get());
+        note_pending(PendingScore {
+            trial,
+            seed,
+            rel_path: rel_display(&args.data_dir, path),
+            y_true: table.labels.clone(),
+            y_pred: y_pred.clone(),
+            ranking: ranking.clone(),
+            features: if args.compute_ts && !want_now(|metric| metric.needs_ts()) {
+                table.features.clone()
+            } else {
+                Vec::new()
+            },
+            n_features,
+            cluster: true,
+            outlier: args.label_outliers,
+        });
+    }
+    let win = if args.window > 0 && eager_metric().is_none() {
         window_scores(&table.labels, &y_pred, args.window)
     } else {
         None
@@ -1417,16 +1639,40 @@ fn eval_outlier_loaded(
     let n_eval = table.labels.iter().filter(|&&l| l != -1).count();
     let y_pred = vec![0_i64; n_rows];
     let mut sc = ClusterScores::empty(n_eval, 0, 0);
-    let metrics = stream_metrics(
-        args,
-        &table.labels,
-        &y_pred,
-        Some(&relative_scores),
-        score_offset,
-        UNASSIGNED_LABEL,
-        false,
-        &mut sc,
-    );
+    let ranking = ranking_series(args, &relative_scores, &scores_vec);
+    let metrics = if want_now(|metric| metric.is_outlier() || metric.needs_horizon()) {
+        stream_metrics(
+            args,
+            &table.labels,
+            &y_pred,
+            Some(ranking.as_slice()),
+            score_offset,
+            UNASSIGNED_LABEL,
+            false,
+            &mut sc,
+        )
+    } else {
+        StreamMetrics {
+            outlier: OutlierDetection::nan(),
+            horizon: HorizonMeans::nan(),
+            blocks: Vec::new(),
+        }
+    };
+    if eager_metric().is_some() {
+        let (trial, seed) = PENDING_KEY.with(|cell| cell.get());
+        note_pending(PendingScore {
+            trial,
+            seed,
+            rel_path: rel_display(&args.data_dir, path),
+            y_true: table.labels.clone(),
+            y_pred: y_pred.clone(),
+            ranking,
+            features: Vec::new(),
+            n_features,
+            cluster: false,
+            outlier: true,
+        });
+    }
     Ok(FileEval {
         eval: PointEval {
             rel_path: rel_display(&args.data_dir, path),
@@ -1816,6 +2062,7 @@ fn eval_trial_across_files(
                 hp,
                 rel_display(&args.data_dir, path)
             );
+            PENDING_KEY.with(|cell| cell.set((trial_no, seed)));
             match eval_file(args, TrialChoice::Sdo(hp), path, seed, holdout) {
                 Ok(ev) => {
                     eprintln!(
@@ -1928,13 +2175,13 @@ fn eval_trial_across_files(
 fn run_search(args: &Args, files: &[PathBuf], report_root: &Path) -> Result<()> {
     let mode = args.search.context("search mode")?;
     let algo = if args.algorithm.is_empty() {
-        "sdo"
+        "sdostream-c"
     } else {
         args.algorithm.as_str()
     };
     let nested = report_root.join(algo).join(mode.as_str());
     fs::create_dir_all(&nested).with_context(|| format!("mkdir {}", nested.display()))?;
-    if args.algorithm == "sdo" || args.algorithm == "sdostream" {
+    if is_cluster_stream(&args.algorithm) || args.algorithm == "sdostream" {
         run_search_into(args, files, &nested, None, None).map(|_| ())
     } else {
         run_baseline_search_into(args, files, &nested, None, None).map(|_| ())
@@ -2134,6 +2381,7 @@ fn run_baseline_search_into(
         }
     }
     let policy = stop_policy(args)?;
+    begin_search_metrics(args.metric);
     let only_file: std::cell::Cell<Option<usize>> = std::cell::Cell::new(None);
     let mut details = Vec::new();
     let mut scored: Vec<(baselines::search::BaselineParams, SearchTrialRow)> = Vec::new();
@@ -2162,6 +2410,7 @@ fn run_baseline_search_into(
                     params.brief(),
                     rel_display(&args.data_dir, path)
                 );
+                PENDING_KEY.with(|cell| cell.set((trial_no, seed)));
                 match eval_baseline_file(args, params, path, seed, holdout) {
                     Ok(run) => {
                         let ev = run.eval;
@@ -2404,6 +2653,11 @@ fn run_baseline_search_into(
     let (weighted_sampling, weighted_observe) = args.ipw_flags();
     let (repeat_agg, repeat_param) = validation_repeat(args);
     note_append(args, report_root, &resume)?;
+    let mut bare: Vec<SearchTrialRow> = scored.iter().map(|(_, row)| clone_trial(row)).collect();
+    finish_deferred_scores(args, &mut details, &mut bare);
+    for ((_, row), updated) in scored.iter_mut().zip(bare) {
+        *row = updated;
+    }
     let mut owned_rows: Vec<SearchTrialRow> = resume.prior_rows;
     owned_rows.extend(scored.iter().map(|(_, row)| clone_trial(row)));
     owned_rows.sort_by(|a, b| {
@@ -2600,6 +2854,7 @@ fn run_search_into(
     }
 
     let policy = stop_policy(args)?;
+    begin_search_metrics(args.metric);
     let mut trial_rows = Vec::new();
     let mut details = Vec::new();
     let n_hp;
@@ -2753,6 +3008,7 @@ fn run_search_into(
     }
 
     let ordered: Vec<HParams> = trial_rows.iter().map(|row| row.hparams).collect();
+    finish_deferred_scores(args, &mut details, &mut trial_rows);
     note_append(args, report_root, &resume)?;
     trial_rows.extend(resume.prior_rows);
     trial_rows.sort_by(|a, b| {
@@ -2937,7 +3193,11 @@ fn apply_arm(args: &Args, arm: &experiment::ArmSpec) -> Result<Args> {
         bail!("sdostream belongs to --task outlier");
     }
     let mut out = args.clone();
-    out.algorithm = arm.algorithm.clone();
+    out.algorithm = if is_cluster_stream(&arm.algorithm) {
+        "sdostream-c".to_string()
+    } else {
+        arm.algorithm.clone()
+    };
     if let Some(v) = arm.weighted_sampling {
         out.weighted_sampling = v;
     }
@@ -3003,9 +3263,6 @@ fn apply_arm(args: &Args, arm: &experiment::ArmSpec) -> Result<Args> {
     }
     if let Some(v) = arm.test_ts_window {
         out.test_ts_window = Some(v);
-    }
-    if let Some(v) = arm.test_compute_ts {
-        out.test_compute_ts = Some(v);
     }
     if let Some(v) = arm.compute_ts {
         out.compute_ts = v;
@@ -3084,9 +3341,6 @@ fn test_args(args: &Args) -> Args {
     if let Some(v) = args.test_ts_window {
         out.ts_window = v;
     }
-    if let Some(v) = args.test_compute_ts {
-        out.compute_ts = v;
-    }
     out
 }
 
@@ -3129,7 +3383,6 @@ fn run_experiment(args: &Args, files: &[PathBuf], report_root: &Path) -> Result<
             test_chunk_size: None,
             test_ts_window: None,
             compute_ts: None,
-            test_compute_ts: None,
         }]
     };
     let dataset_rel = report_root
@@ -3196,24 +3449,26 @@ fn run_experiment_once(
             continue;
         }
         let arm_args = apply_arm(args, arm)?;
+        let mut val_args = arm_args.clone();
+        val_args.compute_ts = val_args.metric == RankMetric::Ts;
         let dir = run_dir.join(experiment::arm_slug(&arm.name));
         fs::create_dir_all(&dir)?;
         ran_arm = true;
         let holdout = Holdout::Validation {
             fraction,
-            score_offset: arm_args.score_offset,
+            score_offset: val_args.score_offset,
         };
         eprintln!("experiment arm {} validation", arm.name);
-        let best_model = if arm_args.algorithm == "sdo" {
+        let best_model = if is_cluster_stream(&val_args.algorithm) {
             let drawn = run_search_into(
-                &arm_args,
+                &val_args,
                 files,
                 &dir,
                 Some(holdout),
                 sdo_sequence.as_deref(),
             )?;
             if sdo_sequence.is_none()
-                && !matches!(arm_args.search, Some(SearchMode::Tpe | SearchMode::De))
+                && !matches!(val_args.search, Some(SearchMode::Tpe | SearchMode::De))
             {
                 sdo_sequence = Some(drawn.sequence);
             }
@@ -3227,12 +3482,12 @@ fn run_experiment_once(
                 .find(|(name, _)| name == &arm_args.algorithm)
                 .map(|(_, sequence)| sequence.clone());
             let outcome =
-                run_baseline_search_into(&arm_args, files, &dir, Some(holdout), replay.as_deref())?;
+                run_baseline_search_into(&val_args, files, &dir, Some(holdout), replay.as_deref())?;
             if replay.is_none() {
                 if sampled.is_none() {
                     sampled = Some((outcome.trials_done, outcome.stop));
                 }
-                baseline_sequences.push((arm_args.algorithm.clone(), outcome.sequence));
+                baseline_sequences.push((val_args.algorithm.clone(), outcome.sequence));
             }
             ExperimentBest::Baseline(outcome.best)
         };
@@ -3594,8 +3849,11 @@ fn main() -> Result<()> {
         } else {
             args.baseline
                 .map(|kind| kind.as_str().to_string())
-                .unwrap_or_else(|| "sdo".to_string())
+                .unwrap_or_else(|| "sdostream-c".to_string())
         };
+    }
+    if is_cluster_stream(&args.algorithm) {
+        args.algorithm = "sdostream-c".to_string();
     }
     if args.task == TaskArg::Outlier {
         if args.baseline.is_some() || args.algorithm != "sdostream" {
@@ -3613,7 +3871,10 @@ fn main() -> Result<()> {
         bail!("--n-repeats must be > 0");
     }
     clamp_deterministic_repeats(&mut args);
-    if args.metric == RankMetric::Ts && !args.compute_ts {
+    if is_cluster_stream(&args.algorithm) && !args.label_outliers && args.metric.is_outlier() {
+        bail!("outlier metrics need --label-outliers true");
+    }
+    if !args.experiment && args.metric == RankMetric::Ts && !args.compute_ts {
         bail!("--metric ts requires --compute-ts true");
     }
     let (repeat_agg, repeat_param) = validation_repeat(&args);
@@ -3672,7 +3933,7 @@ fn main() -> Result<()> {
     prepare_trial_folder(&write_root, true)?;
     fs::create_dir_all(&write_root).with_context(|| format!("mkdir {}", write_root.display()))?;
 
-    if args.algorithm != "sdo" {
+    if !is_cluster_stream(&args.algorithm) {
         return run_baseline_einzel(&args, &files, &report_root, &trial, &write_root);
     }
 
