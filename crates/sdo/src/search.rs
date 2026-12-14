@@ -11,7 +11,7 @@ pub fn active_fraction(model: &SdoModel) -> f64 {
 
 /// Score uses the m-th nearest active distance, m = ceil(x / 2).
 pub fn median_active_count(x: usize) -> usize {
-    (x + 1) / 2
+    x.div_ceil(2)
 }
 
 /// Score one point: filtered live kNN for `m` active neighbors, take m-th distance.

@@ -24,6 +24,7 @@ pub fn learn_point(
 /// Learn a row-major batch in chunks.
 ///
 /// With `--features profile`, optionally accumulate a [`ProfileReport`].
+#[allow(clippy::too_many_arguments)]
 pub fn learn(
     model: &mut SdoStreamModel,
     config: &SdoStreamConfig,

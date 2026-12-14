@@ -32,5 +32,11 @@ jobs:
           workspaces: sdo -> target
       - name: Build
         run: cargo build --workspace --verbose --locked
+      - name: Format check
+        run: cargo fmt -p sdo -p sdostream -p sdostream-clust --check
+      - name: Clippy
+        run: cargo clippy --workspace --all-targets
       - name: Run tests
         run: cargo test --workspace --verbose --locked
+      - name: Run tests (all features)
+        run: cargo test --workspace --all-features --verbose --locked

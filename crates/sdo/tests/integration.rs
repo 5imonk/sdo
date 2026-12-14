@@ -23,9 +23,7 @@ fn cluster_with_outlier(n_cluster: usize, dim: usize) -> (Vec<f64>, usize, usize
             data.push(rng.gen::<f64>());
         }
     }
-    for _ in 0..dim {
-        data.push(50.0);
-    }
+    data.extend(std::iter::repeat(50.0).take(dim));
     (data, n_cluster + 1, dim)
 }
 

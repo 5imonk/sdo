@@ -52,8 +52,7 @@ impl StreamSession {
 /// New observers are not pushed back onto `worst_q`, so they cannot be re-replaced in this chunk.
 /// Returns `None` when no replaceable observer remains in the queue (at most `k` replacements
 /// per chunk; large `chunk_size` × `target_sampling_rate` can request more).
-#[doc(hidden)]
-pub fn replace(
+pub(crate) fn replace(
     model: &mut SdoStreamModel,
     point: &[f64],
     now: f64,
@@ -76,8 +75,7 @@ pub fn replace(
 }
 
 /// Query kNN for each point.
-#[doc(hidden)]
-pub fn query(
+pub(crate) fn query(
     model: &SdoStreamModel,
     points: &[&[f64]],
     fit_only: bool,
@@ -115,8 +113,8 @@ pub fn query(
 }
 
 /// Sample/replace mask: `true` if row should be sampled/replaced.
-#[doc(hidden)]
-pub fn mask(
+#[allow(dead_code)]
+pub(crate) fn mask(
     config: &SdoStreamConfig,
     timestamps: &[f64],
     last_batch_end_time: f64,
@@ -140,8 +138,7 @@ pub fn mask(
 }
 
 /// Up to `limit` live observers, worst-first (normalized by `obs_count/age`) at `now` (batch replace queue).
-#[doc(hidden)]
-pub fn queue(
+pub(crate) fn queue(
     model: &SdoStreamModel,
     chunk_end_time: f64,
     limit: usize,
@@ -159,8 +156,8 @@ pub fn queue(
 }
 
 /// sample/replace each row with the next worst observer from `queue`.
-#[doc(hidden)]
-pub fn sample_replace(
+#[allow(dead_code)]
+pub(crate) fn sample_replace(
     model: &mut SdoStreamModel,
     points: &[&[f64]],
     timestamps: &[f64],
@@ -183,26 +180,6 @@ pub fn sample_replace(
         }
     }
     sampled
-}
-
-/// Whether `inserted` should enter a live `nearest` list (len < x or d ≤ k-th).
-fn inserted_should_enter_nearest(
-    model: &SdoStreamModel,
-    point: &[f64],
-    nearest: &[(ObserverIndex, f64)],
-    inserted: ObserverIndex,
-) -> bool {
-    let x = model.x();
-    if nearest.len() < x {
-        return true;
-    }
-    let Some(d) = model.distance_point_to_observer(point, inserted) else {
-        return true; // treat as structural update / force patch path
-    };
-    nearest
-        .get(x.saturating_sub(1))
-        .map(|(_, kd)| d <= *kd)
-        .unwrap_or(true)
 }
 
 fn nearest_contains(nearest: &[(ObserverIndex, f64)], obs: ObserverIndex) -> bool {
@@ -233,7 +210,7 @@ fn apply_event_to_nearest_w(
     ev: &ReplaceEvent,
 ) -> bool {
     let had_removed = nearest_contains(nearest, ev.removed);
-    let should_enter = inserted_should_enter_nearest(model, point, nearest, ev.inserted);
+    let should_enter = inserted_would_enter_start(model, point, nearest, ev.inserted);
     if !had_removed && !should_enter {
         return false;
     }
@@ -306,6 +283,7 @@ fn w_after_replaces(
 /// Returns `(sampled_flags, replaces, nearest_w)`. For [`SampleRepair::Full`] the lists are
 /// live and ready for observe. Otherwise they are the chunk-start query; [`process_core`]
 /// runs one `requery` before observe.
+#[allow(clippy::type_complexity)]
 pub fn sample(
     model: &mut SdoStreamModel,
     config: &SdoStreamConfig,

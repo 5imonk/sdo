@@ -15,7 +15,7 @@ type ObserverTree = MTree<Point, f64, f64, DescendantCounter, EuclideanDistance>
 
 thread_local! {
     /// Reused needle buffer for point→kNN (avoids `Point(point.to_vec())` per query).
-    static QUERY_NEEDLE: RefCell<Point> = RefCell::new(Point(Vec::new()));
+    static QUERY_NEEDLE: RefCell<Point> = const { RefCell::new(Point(Vec::new())) };
 }
 
 /// Fill the TLS needle from `coords` and run `f`. Not re-entrant on the same thread.

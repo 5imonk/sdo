@@ -739,32 +739,6 @@ impl SdoStreamModel {
             meta.age_at = t_end;
         }
     }
-
-    #[cfg(test)]
-    pub(crate) fn worst_index_uncached(&self, now: f64) -> Option<ObserverIndex> {
-        use crate::observer::observer_is_worse;
-
-        let mut worst: Option<ObserverIndex> = None;
-        for obs in self.stream_observer_indices() {
-            worst = Some(match worst {
-                None => obs,
-                Some(w)
-                    if observer_is_worse(
-                        &self.core,
-                        &self.stream_meta,
-                        obs,
-                        w,
-                        self.fading,
-                        now,
-                    ) =>
-                {
-                    obs
-                }
-                Some(w) => w,
-            });
-        }
-        worst
-    }
 }
 
 #[cfg(test)]

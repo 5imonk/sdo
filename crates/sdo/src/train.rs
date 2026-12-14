@@ -15,7 +15,7 @@ use crate::score::validate_shape;
 use crate::tree_index::ObserverIndex;
 
 thread_local! {
-    static FIT_NEEDLE: RefCell<Point> = RefCell::new(Point(Vec::new()));
+    static FIT_NEEDLE: RefCell<Point> = const { RefCell::new(Point(Vec::new())) };
 }
 
 pub fn fit(data: &[f64], n_rows: usize, n_cols: usize, config: &SdoConfig) -> Result<SdoModel> {
