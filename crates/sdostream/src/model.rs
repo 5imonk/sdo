@@ -408,14 +408,24 @@ impl SdoStreamModel {
     }
 
     /// Collect RkNN-affected observers for a live-set mutation (before erase / after insert).
-    fn cutoff_affected_for_erase(&self, removed: ObserverIndex) -> Vec<ObserverIndex> {
+    ///
+    /// Gathers observers whose live or active graph rank may change when `obs` is removed or
+    /// inserted. Uses `rknn_from_observer` (identity ε) so the stored entry's ε is matched — a
+    /// needle `rknn(coords)` with ε=0 would miss victims.
+    ///
+    /// When `include_self` is true, `obs` itself is included in the affected set.
+    fn cutoff_affected(&self, obs: ObserverIndex, include_self: bool) -> Vec<ObserverIndex> {
         let x = self.x();
-        let mut affected = Vec::new();
-        if let Some(hits) = self.core.rknn_from_observer(removed, x) {
-            affected.extend(hits.into_iter().map(|(o, _)| o));
+        let mut affected = if include_self { vec![obs] } else { Vec::new() };
+        if let Some(hits) = self.core.rknn_from_observer(obs, x) {
+            for (o, _) in hits {
+                if !affected.contains(&o) {
+                    affected.push(o);
+                }
+            }
         }
         if let Some(k) = self.cutoff.as_ref().and_then(|c| c.config().active_knn_k()) {
-            if let Some(hits) = self.core.rknn_active_from_observer(removed, k) {
+            if let Some(hits) = self.core.rknn_active_from_observer(obs, k) {
                 for (o, _) in hits {
                     if !affected.contains(&o) {
                         affected.push(o);
@@ -426,28 +436,14 @@ impl SdoStreamModel {
         affected
     }
 
-    /// After insert: use `rknn_from_observer` so identity ε matches the stored entry
-    /// (needle `rknn(coords)` with ε=0 would miss victims).
+    /// Collect RkNN-affected observers before erasing `removed`.
+    fn cutoff_affected_for_erase(&self, removed: ObserverIndex) -> Vec<ObserverIndex> {
+        self.cutoff_affected(removed, false)
+    }
+
+    /// Collect RkNN-affected observers after inserting `new_obs` (includes `new_obs` itself).
     fn cutoff_affected_for_insert(&self, new_obs: ObserverIndex) -> Vec<ObserverIndex> {
-        let x = self.x();
-        let mut affected = vec![new_obs];
-        if let Some(hits) = self.core.rknn_from_observer(new_obs, x) {
-            for (o, _) in hits {
-                if !affected.contains(&o) {
-                    affected.push(o);
-                }
-            }
-        }
-        if let Some(k) = self.cutoff.as_ref().and_then(|c| c.config().active_knn_k()) {
-            if let Some(hits) = self.core.rknn_active_from_observer(new_obs, k) {
-                for (o, _) in hits {
-                    if !affected.contains(&o) {
-                        affected.push(o);
-                    }
-                }
-            }
-        }
-        affected
+        self.cutoff_affected(new_obs, true)
     }
 
     /// Ensure density cutoffs are cached for every live observer. No-op without a cache.

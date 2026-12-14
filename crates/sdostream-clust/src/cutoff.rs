@@ -239,8 +239,8 @@ mod tests {
             t0: 0.0,
             counts: InitialCounts::Given(vec![8.0, 7.0, 6.0, 5.0, 4.0, 3.0, 2.0, 1.0]),
         };
-        let config =
-            SdoStreamClustConfig::new(8, 3, 0.0, 0, 10.0, 1, 3.0, 0.0).with_initial(initial);
+        let mut config = SdoStreamClustConfig::new(8, 3, 0.0, 0, 10.0, 1, 3.0, 0.0);
+        config.stream = config.stream.with_initial(initial);
         let mut rng = ChaCha8Rng::seed_from_u64(0);
         let mut stream = SdoStreamModel::from_initial(&config.stream, &mut rng).unwrap();
         stream.set_cutoff_config(config.cutoff_config());
@@ -267,8 +267,8 @@ mod tests {
             t0: 0.0,
             counts: InitialCounts::Given(vec![4.0, 3.0, 2.0, 1.0]),
         };
-        let config =
-            SdoStreamClustConfig::new(4, 2, 0.0, 0, 10.0, 1, 3.0, 0.0).with_initial(initial);
+        let mut config = SdoStreamClustConfig::new(4, 2, 0.0, 0, 10.0, 1, 3.0, 0.0);
+        config.stream = config.stream.with_initial(initial);
         let mut rng = ChaCha8Rng::seed_from_u64(0);
         let mut stream = SdoStreamModel::from_initial(&config.stream, &mut rng).unwrap();
         stream.set_cutoff_config(config.cutoff_config());

@@ -15,7 +15,9 @@ fn fixed_initial() -> InitialModelSpec {
 }
 
 fn config() -> SdoStreamClustConfig {
-    SdoStreamClustConfig::new(5, 3, 0.4, 0, 10.0, 1, 3.0, 0.6).with_initial(fixed_initial())
+    let mut cfg = SdoStreamClustConfig::new(5, 3, 0.4, 0, 10.0, 1, 3.0, 0.6);
+    cfg.stream = cfg.stream.with_initial(fixed_initial());
+    cfg
 }
 
 fn two_blob_config() -> SdoStreamClustConfig {
@@ -24,7 +26,9 @@ fn two_blob_config() -> SdoStreamClustConfig {
         t0: 0.0,
         counts: InitialCounts::Given(vec![8.0, 7.0, 6.0, 5.0, 4.0, 3.0, 2.0, 1.0]),
     };
-    SdoStreamClustConfig::new(8, 3, 0.0, 0, 10.0, 1, 3.0, 0.0).with_initial(initial)
+    let mut cfg = SdoStreamClustConfig::new(8, 3, 0.0, 0, 10.0, 1, 3.0, 0.0);
+    cfg.stream = cfg.stream.with_initial(initial);
+    cfg
 }
 
 #[test]
@@ -71,7 +75,10 @@ fn learn_returns_semantic_labels() {
 
 #[test]
 fn learn_parallel_returns_semantic_labels() {
-    let cfg = config().with_batch_mode(StreamBatchMode::Parallel { chunk_size: 2 });
+    let mut cfg = config();
+    cfg.stream = cfg
+        .stream
+        .with_batch_mode(StreamBatchMode::Parallel { chunk_size: 2 });
     let mut clust = SdoStreamClust::new(cfg).unwrap();
     let data = vec![0.1, 0.2, 0.3, 0.4];
     let outs = clust.learn(&data, 4, None).unwrap();
@@ -143,7 +150,9 @@ fn learn_with_complementarity_keeps_density_cutoffs() {
 
 #[test]
 fn learn_without_importance_weights_skips_ipw_tracking() {
-    let mut clust = SdoStreamClust::new(two_blob_config().with_importance_weighted(false)).unwrap();
+    let mut cfg = two_blob_config();
+    cfg.stream = cfg.stream.with_importance_weighted(false);
+    let mut clust = SdoStreamClust::new(cfg).unwrap();
     let data = vec![0.05, 0.15, 10.05, 10.15];
     let times = [0.0, 1.0, 2.0, 3.0];
     let outs = clust.learn(&data, 4, Some(&times)).unwrap();
@@ -161,16 +170,16 @@ fn learn_sampling_only_and_observe_only() {
 
     // Default: sampling on, observe off.
     let cfg_default = two_blob_config();
-    assert!(cfg_default.importance_weighted_sampling());
-    assert!(!cfg_default.importance_weighted_observe());
+    assert!(cfg_default.stream.importance_weighted_sampling);
+    assert!(!cfg_default.stream.importance_weighted_observe);
     let mut clust = SdoStreamClust::new(cfg_default).unwrap();
     let outs = clust.learn(&data, 4, Some(&times)).unwrap();
     assert_eq!(outs.len(), 4);
 
     // Observe only (no IPW sampling).
-    let cfg_obs = two_blob_config()
-        .with_importance_weighted_sampling(false)
-        .with_importance_weighted_observe(true);
+    let mut cfg_obs = two_blob_config();
+    cfg_obs.stream = cfg_obs.stream.with_importance_weighted_sampling(false);
+    cfg_obs.stream = cfg_obs.stream.with_importance_weighted_observe(true);
     let mut clust = SdoStreamClust::new(cfg_obs).unwrap();
     let outs = clust.learn(&data, 4, Some(&times)).unwrap();
     assert_eq!(outs.len(), 4);
@@ -201,20 +210,18 @@ fn complementarity_point_weight_prefers_gap_over_blob() {
 
 #[test]
 fn invalid_complementarity_params_rejected() {
-    let err = two_blob_config()
-        .with_neutral_ratio(0.0)
-        .validate()
-        .unwrap_err();
+    let mut cfg = two_blob_config();
+    cfg.stream = cfg.stream.with_neutral_ratio(0.0);
+    let err = cfg.validate().unwrap_err();
     assert!(matches!(
         err,
         sdostream_clust::SdoStreamClustError::Stream(
             sdostream::SdoStreamError::InvalidNeutralRatio { .. }
         )
     ));
-    let err = two_blob_config()
-        .with_max_weight(1.0)
-        .validate()
-        .unwrap_err();
+    let mut cfg = two_blob_config();
+    cfg.stream = cfg.stream.with_max_weight(1.0);
+    let err = cfg.validate().unwrap_err();
     assert!(matches!(
         err,
         sdostream_clust::SdoStreamClustError::Stream(

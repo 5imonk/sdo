@@ -23,7 +23,9 @@ fn golden_config() -> SdoStreamClustConfig {
         t0: 0.0,
         counts: InitialCounts::Given(vec![8.0, 7.0, 6.0, 5.0, 4.0, 3.0, 2.0, 1.0]),
     };
-    SdoStreamClustConfig::new(8, 3, 0.0, 0, 10.0, 1, 3.0, 0.0).with_initial(initial)
+    let mut cfg = SdoStreamClustConfig::new(8, 3, 0.0, 0, 10.0, 1, 3.0, 0.0);
+    cfg.stream = cfg.stream.with_initial(initial);
+    cfg
 }
 
 /// Aktive Beobachter, sortiert nach Observer-Index (deterministisch).
