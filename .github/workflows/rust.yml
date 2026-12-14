@@ -34,13 +34,9 @@ jobs:
         run: cargo build --workspace --verbose --locked
       - name: Format check
         run: cargo fmt --all --check
-        working-directory: ..
       - name: Clippy
         run: cargo clippy --workspace --all-targets
-        working-directory: ..
       - name: Run tests
         run: cargo test --workspace --verbose --locked
-        working-directory: ..
       - name: Run tests (all features)
         run: cargo test --workspace --all-features --verbose --locked
-        working-directory: ..
