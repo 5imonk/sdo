@@ -23,7 +23,7 @@ use crate::complementarity::{
 };
 use crate::config::{SampleRepair, SdoStreamConfig};
 use crate::model::SdoStreamModel;
-use crate::sampler::{batch_time, sample_count, sample_keys, sample_mask, sample_rank_key};
+use crate::sampler::{batch_time, sample_count, sample_keys, sample_rank_key};
 use crate::search::{
     query_point, requery_point, requery_point_with_replaces, score, try_patch_nearest,
     OutlierScores, ReplaceEvent,
@@ -112,31 +112,6 @@ pub(crate) fn query(
     }
 }
 
-/// Sample/replace mask: `true` if row should be sampled/replaced.
-#[allow(dead_code)]
-pub(crate) fn mask(
-    config: &SdoStreamConfig,
-    timestamps: &[f64],
-    last_batch_end_time: f64,
-    weights: Option<&[f64]>,
-    rng: &mut ChaCha8Rng,
-    #[cfg(feature = "profile")] report: &mut Option<&mut ProfileReport>,
-) -> Vec<bool> {
-    let n = timestamps.len();
-    #[cfg(feature = "profile")]
-    {
-        maybe_profile_scope(ProfileSection::Sample, report, || {
-            let dt = batch_time(last_batch_end_time, timestamps[n - 1]);
-            sample_mask(n, config.target_sampling_rate, dt, weights, rng)
-        })
-    }
-    #[cfg(not(feature = "profile"))]
-    {
-        let dt = batch_time(last_batch_end_time, timestamps[n - 1]);
-        sample_mask(n, config.target_sampling_rate, dt, weights, rng)
-    }
-}
-
 /// Up to `limit` live observers, worst-first (normalized by `obs_count/age`) at `now` (batch replace queue).
 pub(crate) fn queue(
     model: &SdoStreamModel,
@@ -153,33 +128,6 @@ pub(crate) fn queue(
     {
         run()
     }
-}
-
-/// sample/replace each row with the next worst observer from `queue`.
-#[allow(dead_code)]
-pub(crate) fn sample_replace(
-    model: &mut SdoStreamModel,
-    points: &[&[f64]],
-    timestamps: &[f64],
-    sampled_flags: &mut [bool],
-    worst_q: &mut VecDeque<ObserverIndex>,
-) -> Vec<ReplaceEvent> {
-    let mut sampled = Vec::new();
-    for (i, (&point, &now)) in points.iter().zip(timestamps.iter()).enumerate() {
-        if !sampled_flags[i] {
-            continue;
-        }
-        match replace(model, point, now, worst_q) {
-            Some(ev) => sampled.push(ev),
-            None => {
-                for flag in &mut sampled_flags[i..] {
-                    *flag = false;
-                }
-                break;
-            }
-        }
-    }
-    sampled
 }
 
 fn nearest_contains(nearest: &[(ObserverIndex, f64)], obs: ObserverIndex) -> bool {
