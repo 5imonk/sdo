@@ -39,8 +39,8 @@ pub use model::seed_from_nearest;
 pub use model::{OutlierSettings, SdoStreamModel};
 pub use observer::batch_age;
 pub use pipeline::{
-    mask, observe, predict, process, process_core, process_point, query, queue, replace, requery,
-    sample, sample_replace, ProcessCore, StreamSession,
+    observe, predict, process, process_core, process_point, requery, sample, ProcessCore,
+    StreamSession,
 };
 pub use sampler::{batch_time, sample_count, sample_keys, sample_probability, sample_rank_key};
 #[cfg(feature = "profile")]

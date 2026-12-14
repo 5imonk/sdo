@@ -154,6 +154,7 @@ impl SdoModel {
         self.live.knn(point, k_neighbors, seed)
     }
 
+    #[allow(clippy::redundant_closure)]
     /// k-NN that continues until `k_neighbors` hits pass `is_active`.
     ///
     /// Used by streaming models with a faded active predicate; prefer [`Self::knn_active`]
@@ -196,6 +197,7 @@ impl SdoModel {
         self.live.knn_from_entry(obs, k_neighbors, include_self)
     }
 
+    #[allow(clippy::redundant_closure)]
     /// Filtered k-NN from a stored observer (custom active predicate).
     pub fn knn_filtered_from_observer(
         &self,

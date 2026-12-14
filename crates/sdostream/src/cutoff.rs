@@ -210,6 +210,7 @@ impl CutoffCache {
         self.cached_active_x(obs)
     }
 
+    #[allow(clippy::question_mark)]
     /// Fill graph and active-x cutoffs from one active neighborhood of length `active_knn_k`.
     fn ensure_active_ranks(&mut self, model: &SdoStreamModel, obs: ObserverIndex) -> Option<()> {
         if self.config.active_knn_k().is_none() {

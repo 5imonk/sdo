@@ -15,7 +15,6 @@ rayon = "1.10"
 rand = "0.8"
 rand_chacha = "0.3"
 thiserror = "2"
-log = "0.4"
 
 [lib]
 bench = false

@@ -101,6 +101,7 @@ pub fn sample_rank_key(s: f64, weight: Option<f64>) -> f64 {
 ///
 /// Draws `l ~ Binomial(n, p)`, then selects the `l` indices with lowest keys
 /// (`s_i` unweighted, or `s_i / w_i` when weights are given — higher `w` preferred).
+#[allow(dead_code)]
 pub fn sample_mask(
     n: usize,
     target_rate: f64,
