@@ -1,4 +1,4 @@
-use sdostream::{ComplementarityRatioAgg, CutoffConfig, SdoStreamConfig};
+use sdostream::{CutoffConfig, SdoStreamConfig};
 
 use crate::error::{Result, SdoStreamClustError};
 
@@ -143,93 +143,12 @@ impl SdoStreamClustConfig {
         self
     }
 
-    pub fn with_batch_mode(mut self, mode: sdostream::StreamBatchMode) -> Self {
-        self.stream = self.stream.with_batch_mode(mode);
-        self
-    }
-
-    pub fn with_initial(mut self, initial: sdostream::InitialModelSpec) -> Self {
-        self.stream = self.stream.with_initial(initial);
-        self
-    }
-
-    pub fn with_target_sampling_rate(mut self, rate: f64) -> Self {
-        self.stream = self.stream.with_target_sampling_rate(rate);
-        self
-    }
-
-    /// Forward to stream complementarity sampling + observe flags.
-    pub fn with_importance_weighted(mut self, enabled: bool) -> Self {
-        self.stream = self.stream.with_importance_weighted(enabled);
-        self
-    }
-
-    pub fn with_importance_weighted_sampling(mut self, enabled: bool) -> Self {
-        self.stream = self.stream.with_importance_weighted_sampling(enabled);
-        self
-    }
-
-    pub fn with_importance_weighted_observe(mut self, enabled: bool) -> Self {
-        self.stream = self.stream.with_importance_weighted_observe(enabled);
-        self
-    }
-
-    pub fn with_sample_repair(mut self, repair: sdostream::SampleRepair) -> Self {
-        self.stream = self.stream.with_sample_repair(repair);
-        self
-    }
-
-    pub fn with_neutral_ratio(mut self, neutral_ratio: f64) -> Self {
-        self.stream = self.stream.with_neutral_ratio(neutral_ratio);
-        self
-    }
-
-    pub fn with_max_weight(mut self, max_weight: f64) -> Self {
-        self.stream = self.stream.with_max_weight(max_weight);
-        self
-    }
-
-    pub fn with_complementarity_ratio_agg(mut self, agg: ComplementarityRatioAgg) -> Self {
-        self.stream = self.stream.with_complementarity_ratio_agg(agg);
-        self
-    }
-
-    pub fn with_sample_neutral_ratio(mut self, neutral_ratio: f64) -> Self {
-        self.stream = self.stream.with_sample_neutral_ratio(neutral_ratio);
-        self
-    }
-
-    pub fn with_sample_max_weight(mut self, max_weight: f64) -> Self {
-        self.stream = self.stream.with_sample_max_weight(max_weight);
-        self
-    }
-
-    pub fn with_sample_ratio_agg(mut self, agg: ComplementarityRatioAgg) -> Self {
-        self.stream = self.stream.with_sample_ratio_agg(agg);
-        self
-    }
-
-    pub fn with_observe_neutral_ratio(mut self, neutral_ratio: f64) -> Self {
-        self.stream = self.stream.with_observe_neutral_ratio(neutral_ratio);
-        self
-    }
-
-    pub fn with_observe_max_weight(mut self, max_weight: f64) -> Self {
-        self.stream = self.stream.with_observe_max_weight(max_weight);
-        self
-    }
-
-    pub fn with_observe_ratio_agg(mut self, agg: ComplementarityRatioAgg) -> Self {
-        self.stream = self.stream.with_observe_ratio_agg(agg);
-        self
-    }
-
-    pub fn importance_weighted_sampling(&self) -> bool {
-        self.stream.importance_weighted_sampling
-    }
-
-    pub fn importance_weighted_observe(&self) -> bool {
-        self.stream.importance_weighted_observe
+    /// Stream-level configuration (sampling, observe, batch mode, IPW curves).
+    ///
+    /// Stream parameters are configured directly on [`SdoStreamConfig`] via
+    /// `config.stream.with_*` instead of deprecated `SdoStreamClustConfig::with_*` aliases.
+    pub fn stream_mut(&mut self) -> &mut SdoStreamConfig {
+        &mut self.stream
     }
 
     pub fn chi(&self) -> f64 {

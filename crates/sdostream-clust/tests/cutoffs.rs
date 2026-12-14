@@ -14,7 +14,9 @@ fn fixed_initial() -> InitialModelSpec {
 }
 
 fn config() -> SdoStreamClustConfig {
-    SdoStreamClustConfig::new(5, 3, 0.4, 0, 10.0, 1, 3.0, 0.6).with_initial(fixed_initial())
+    let mut cfg = SdoStreamClustConfig::new(5, 3, 0.4, 0, 10.0, 1, 3.0, 0.6);
+    cfg.stream = cfg.stream.with_initial(fixed_initial());
+    cfg
 }
 
 fn active_sorted(clust: &mut SdoStreamClust) -> Vec<ObserverIndex> {
@@ -162,10 +164,9 @@ fn after_stream_graph_cutoff_is_chi_th_active_and_density_is_xth_live() {
     let chi = 13.0;
     let rho = 0.15;
     let n_rows = 400usize;
-    let mut clust = SdoStreamClust::new(
-        SdoStreamClustConfig::new(k, x, rho, 7, 500.0, 2, chi, 1.0).with_target_sampling_rate(1.0),
-    )
-    .unwrap();
+    let mut cfg = SdoStreamClustConfig::new(k, x, rho, 7, 500.0, 2, chi, 1.0);
+    cfg.stream = cfg.stream.with_target_sampling_rate(1.0);
+    let mut clust = SdoStreamClust::new(cfg).unwrap();
     assert_eq!(clust.model().chi(), 13);
     assert_eq!(clust.model().zeta(), 1.0);
 
@@ -279,9 +280,9 @@ fn default_e_filters_small_components() {
         t0: 0.0,
         counts: InitialCounts::Given(vec![3.0, 2.0, 1.0]),
     };
-    let cfg = SdoStreamClustConfig::new(3, 2, 0.0, 0, 10.0, 1, 3.0, 1.0)
-        .with_initial(initial)
-        .with_e(3);
+    let mut cfg = SdoStreamClustConfig::new(3, 2, 0.0, 0, 10.0, 1, 3.0, 1.0);
+    cfg.stream = cfg.stream.with_initial(initial);
+    cfg = cfg.with_e(3);
     let mut clust = SdoStreamClust::new(cfg).unwrap();
     clust.model_mut().fit(0.0, &[]);
     assert!(clust.clusters().is_empty());
@@ -304,9 +305,9 @@ fn eight_points() -> InitialModelSpec {
 
 #[test]
 fn zeta_one_ignores_buffer_so_lists_stay_at_chi() {
-    let cfg = SdoStreamClustConfig::new(8, 3, 0.0, 0, 10.0, 1, 3.0, 1.0)
-        .with_chi_buffer(5.0)
-        .with_initial(eight_points());
+    let mut cfg = SdoStreamClustConfig::new(8, 3, 0.0, 0, 10.0, 1, 3.0, 1.0);
+    cfg.stream = cfg.stream.with_initial(eight_points());
+    cfg = cfg.with_chi_buffer(5.0);
     assert_eq!(cfg.effective_reach(), 3);
     let mut clust = SdoStreamClust::new(cfg).unwrap();
     clust.model_mut().fit(0.0, &[]);
@@ -324,10 +325,9 @@ fn buffer_lists_the_other_blob_without_merging_it() {
     // ζ = 0 → final is the neighbor-median, about the local spacing (~0.3).
     // reach = χ+1 = 4, so each blob's list contains the other blob (~10 away).
     // That candidate is not an edge. With buffer 0 the other blob is not even a candidate.
-    let wide = SdoStreamClustConfig::new(8, 3, 0.0, 0, 10.0, 1, 3.0, 0.0)
-        .with_chi_buffer(1.0)
-        .with_e(1)
-        .with_initial(eight_points());
+    let mut wide = SdoStreamClustConfig::new(8, 3, 0.0, 0, 10.0, 1, 3.0, 0.0);
+    wide.stream = wide.stream.with_initial(eight_points());
+    wide = wide.with_chi_buffer(1.0).with_e(1);
     let mut clust = SdoStreamClust::new(wide).unwrap();
     clust.model_mut().fit(0.0, &[]);
     let obs = clust
@@ -352,10 +352,9 @@ fn buffer_lists_the_other_blob_without_merging_it() {
     assert!(list.iter().any(|(_, d)| *d > 5.0));
     assert_eq!(clust.clusters().len(), 2);
 
-    let tight = SdoStreamClustConfig::new(8, 3, 0.0, 0, 10.0, 1, 3.0, 0.0)
-        .with_chi_buffer(0.0)
-        .with_e(1)
-        .with_initial(eight_points());
+    let mut tight = SdoStreamClustConfig::new(8, 3, 0.0, 0, 10.0, 1, 3.0, 0.0);
+    tight.stream = tight.stream.with_initial(eight_points());
+    tight = tight.with_chi_buffer(0.0).with_e(1);
     let mut clust = SdoStreamClust::new(tight).unwrap();
     clust.model_mut().fit(0.0, &[]);
     let obs = clust
