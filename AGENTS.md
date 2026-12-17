@@ -57,6 +57,24 @@ Für Clust-Regression nach RkNN/Cutoff: auch `cargo test -p sdostream-clust --te
 
 Änderungen an mtree-APIs hier nur gegen die lokale Path-Version verdrahten; Tag-Pin separat klären.
 
+## Standalone-Repos (nicht Teil dieses Workspace)
+
+Diese Repos liegen als **Sibling-Checkouts** neben `sdo` und gehören nicht zum
+Workspace. Sie werden nicht mit `cargo test --workspace` abgedeckt.
+
+| Repo | Pfad | Zweck | Hauptdateien |
+|------|------|-------|-------------|
+| `sdo-benches` | `~/Documents/Repos/rust/sdo-benches` | Criterion + Phase-Profile Performance-Benchmarks | `benches/stream.rs`, `benches/clust.rs`, `benches/rknn.rs`, `scripts/run_phase_profile.sh`, `out/phase_profile.md` |
+| `sdo-eval` | `~/Documents/Repos/rust/sdo-eval` | ARFF-Stream-Datensatz-Evaluierung (Cluster-Label-Qualität) | `src/main.rs`, `benches/instructions.rs`, `ci/scenarios` |
+
+### Wichtige Hinweise
+
+- Beide nutzen **path-Dependencies** auf `../sdo/crates/*` (und `sdo` auf `../mtree`). Sie sind **keine** Workspace-Mitglieder.
+- `cargo test --workspace` im `sdo`-Repo deckt diese Repos **nicht** ab.
+- Änderungen an `sdo`-APIs (insb. `sdostream-clust`) müssen in beiden Standalone-Repos kompilieren — vor einem PR auf `main` sollte dort `cargo build` bzw. `cargo test` laufen.
+- `sdo-benches` enthält die Basis-Messung für PR 4 (`benches/baseline.rs`, n=5000, k∈{50,200,500}, rate∈{0.05,0.15,0.4}, chi∈{0.05,0.15,0.4}).
+- `sdo-eval` enthält die Evaluierung auf ARFF-Daten (Qualität, nicht Performance).
+
 ## Scope
 
 Keine unaufgeforderten Refactors, keine neuen Markdown-Dateien außer explizit gewünscht (diese Datei und Doc-Updates aus Auftrag sind erlaubt). Feature-Branches für größere Themen anlegen, wenn der Nutzer das will.
