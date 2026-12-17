@@ -92,6 +92,7 @@ impl PreparedRknn {
         model
             .replace(worst, &point, REPLACE_NOW)
             .expect("replace")
+            .0
             .observer_index
     }
 

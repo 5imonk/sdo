@@ -467,7 +467,6 @@ dependencies = [
 name = "sdo"
 version = "0.1.0"
 dependencies = [
- "log",
  "mtree",
  "rand",
  "rand_chacha",
