@@ -43,6 +43,10 @@ harness = false
 name = "rknn"
 harness = false
 
+[[bench]]
+name = "baseline"
+harness = false
+
 [[bin]]
 name = "phase_profile"
 path = "src/bin/phase_profile.rs"
