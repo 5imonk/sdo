@@ -69,10 +69,26 @@ impl ClusterGraph {
         actives.sort_unstable();
         let actives_set: HashSet<_> = actives.iter().copied().collect();
 
-        // Precompute final cutoffs for every active observer.
+        // Precompute graph cutoffs and neighbor lists for every active observer once,
+        // avoiding repeated M-Tree queries in compute_final and dfs_component.
+        let mut graph_cutoffs: HashMap<ObserverIndex, f64> = HashMap::with_capacity(actives.len());
+        let mut neighbor_lists: HashMap<ObserverIndex, Vec<(ObserverIndex, f64)>> =
+            HashMap::with_capacity(actives.len());
+        for &obs in &actives {
+            if let Some(d) = model.model_graph_cutoff(obs) {
+                graph_cutoffs.insert(obs, d);
+            }
+            if let Some(neighbors) = model.active_graph_neighbors(obs, chi) {
+                neighbor_lists.insert(obs, neighbors);
+            } else {
+                neighbor_lists.insert(obs, Vec::new());
+            }
+        }
+
+        // Precompute final cutoffs for every active observer from the precomputed data.
         let mut finals: HashMap<ObserverIndex, f64> = HashMap::with_capacity(actives.len());
         for &obs in &actives {
-            if let Some(f) = compute_final(model, obs, chi, self.zeta) {
+            if let Some(f) = compute_final_cached(obs, self.zeta, &graph_cutoffs, &neighbor_lists) {
                 finals.insert(obs, f);
             }
         }
@@ -84,11 +100,10 @@ impl ClusterGraph {
                 continue;
             }
             let mut component = Vec::new();
-            dfs_component(
-                model,
+            dfs_component_cached(
                 &actives_set,
                 &finals,
-                self.reach,
+                &neighbor_lists,
                 obs,
                 &mut component,
                 &mut processed,
@@ -179,6 +194,25 @@ fn compute_final(model: &SdoStreamModel, obs: ObserverIndex, chi: usize, zeta: f
     (final_c.is_finite() && final_c > 0.0).then_some(final_c)
 }
 
+/// Precomputed variant of [`compute_final`]: reads graph cutoffs and neighbor lists
+/// from precomputed maps instead of querying the model/M-Tree per call.
+fn compute_final_cached(
+    obs: ObserverIndex,
+    zeta: f64,
+    graph_cutoffs: &HashMap<ObserverIndex, f64>,
+    neighbor_lists: &HashMap<ObserverIndex, Vec<(ObserverIndex, f64)>>,
+) -> Option<f64> {
+    let local = *graph_cutoffs.get(&obs)?;
+    let neighbors = neighbor_lists.get(&obs).cloned().unwrap_or_default();
+    let mut neighbor_cutoffs: Vec<f64> = neighbors
+        .iter()
+        .filter_map(|&(n, _)| graph_cutoffs.get(&n).copied())
+        .collect();
+    let neighbor_med = median_f64(&mut neighbor_cutoffs);
+    let final_c = final_of(local, zeta, neighbor_med);
+    (final_c.is_finite() && final_c > 0.0).then_some(final_c)
+}
+
 fn final_of(local: f64, zeta: f64, neighbor_median: f64) -> f64 {
     zeta * local + (1.0 - zeta) * neighbor_median
 }
@@ -210,6 +244,42 @@ fn dfs_component(
             .active_graph_neighbors(current, reach)
             .or_else(|| model.knn_active_from_observer(current, reach, false))
             .unwrap_or_default();
+        for (neighbor, dist) in candidates {
+            if !actives.contains(&neighbor) || processed.contains(&neighbor) {
+                continue;
+            }
+            let Some(&final_n) = finals.get(&neighbor) else {
+                continue;
+            };
+            if has_edge(dist, final_obs, final_n) {
+                processed.insert(neighbor);
+                stack.push(neighbor);
+            }
+        }
+    }
+}
+
+/// Precomputed variant of [`dfs_component`]: reads neighbor lists from a precomputed map
+/// instead of querying the model/M-Tree per call.
+fn dfs_component_cached(
+    actives: &HashSet<ObserverIndex>,
+    finals: &HashMap<ObserverIndex, f64>,
+    neighbor_lists: &HashMap<ObserverIndex, Vec<(ObserverIndex, f64)>>,
+    obs: ObserverIndex,
+    component: &mut Vec<ObserverIndex>,
+    processed: &mut HashSet<ObserverIndex>,
+) {
+    let mut stack = vec![obs];
+    processed.insert(obs);
+    while let Some(current) = stack.pop() {
+        component.push(current);
+        let Some(&final_obs) = finals.get(&current) else {
+            continue;
+        };
+        if !(final_obs.is_finite() && final_obs > 0.0) {
+            continue;
+        }
+        let candidates = neighbor_lists.get(&current).cloned().unwrap_or_default();
         for (neighbor, dist) in candidates {
             if !actives.contains(&neighbor) || processed.contains(&neighbor) {
                 continue;
