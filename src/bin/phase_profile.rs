@@ -75,9 +75,12 @@ fn clust_config(
     chunk: usize,
     chi: f64,
 ) -> SdoStreamClustConfig {
-    SdoStreamClustConfig::new(k, x, RHO, seed, T, dim, chi, BASE_ZETA)
+    let mut config = SdoStreamClustConfig::new(k, x, RHO, seed, T, dim, chi, BASE_ZETA);
+    config.stream = config
+        .stream
         .with_target_sampling_rate(rate)
-        .with_batch_mode(StreamBatchMode::Parallel { chunk_size: chunk })
+        .with_batch_mode(StreamBatchMode::Parallel { chunk_size: chunk });
+    config
 }
 
 fn run_stream(
