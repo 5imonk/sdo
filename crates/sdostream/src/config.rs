@@ -96,7 +96,7 @@ pub struct SdoStreamConfig {
     /// Target sampling rate (samples per time unit).
     /// Expected samples per batch ≈ `rate * (t_batch_end − t_prev_batch_end)`.
     pub target_sampling_rate: f64,
-    /// Complementarity-weighted sampling (`w(p)`): parallel IPW via `sample_mask` + density weights.
+    /// Complementarity-weighted sampling (`w(p)`): rank keys `s_i / w_i` in the sequential sample loop.
     /// Applies to both `fit` and `fit_predict` when enabled.
     pub importance_weighted_sampling: bool,
     /// Mid-batch repair of `w(p)` when sampling IPW is on. Ignored when IPW is off
