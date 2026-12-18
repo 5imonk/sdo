@@ -88,7 +88,14 @@ impl ClusterGraph {
         // Precompute final cutoffs for every active observer from the precomputed data.
         let mut finals: HashMap<ObserverIndex, f64> = HashMap::with_capacity(actives.len());
         for &obs in &actives {
-            if let Some(f) = compute_final_cached(obs, self.zeta, &graph_cutoffs, &neighbor_lists) {
+            if let Some(f) = compute_final(
+                model,
+                obs,
+                chi,
+                self.zeta,
+                Some(&graph_cutoffs),
+                Some(&neighbor_lists),
+            ) {
                 finals.insert(obs, f);
             }
         }
@@ -100,10 +107,12 @@ impl ClusterGraph {
                 continue;
             }
             let mut component = Vec::new();
-            dfs_component_cached(
+            dfs_component(
+                model,
                 &actives_set,
                 &finals,
-                &neighbor_lists,
+                Some(&neighbor_lists),
+                self.reach,
                 obs,
                 &mut component,
                 &mut processed,
@@ -150,7 +159,7 @@ impl ClusterGraph {
         if chi == 0 {
             return None;
         }
-        compute_final(model, obs, chi, self.zeta)
+        compute_final(model, obs, chi, self.zeta, None, None)
     }
 
     /// Stored final cutoff without refreshing (`None` if idle / missing).
@@ -171,7 +180,7 @@ impl ClusterGraph {
         if chi == 0 {
             return None;
         }
-        compute_final(model, obs, chi, self.zeta)
+        compute_final(model, obs, chi, self.zeta, None, None)
     }
 
     pub(crate) fn clusters(&self) -> &[Vec<ObserverIndex>] {
@@ -179,34 +188,34 @@ impl ClusterGraph {
     }
 }
 
-fn compute_final(model: &SdoStreamModel, obs: ObserverIndex, chi: usize, zeta: f64) -> Option<f64> {
-    let local = model.model_graph_cutoff(obs)?;
-    let neighbors = model
-        .active_graph_neighbors(obs, chi)
-        .or_else(|| model.knn_active_from_observer(obs, chi, false))
-        .unwrap_or_default();
-    let mut neighbor_cutoffs: Vec<f64> = neighbors
-        .iter()
-        .filter_map(|&(n, _)| model.model_graph_cutoff(n))
-        .collect();
-    let neighbor_med = median_f64(&mut neighbor_cutoffs);
-    let final_c = final_of(local, zeta, neighbor_med);
-    (final_c.is_finite() && final_c > 0.0).then_some(final_c)
-}
+type GraphCutoffs<'a> = Option<&'a HashMap<ObserverIndex, f64>>;
+type NeighborLists<'a> = Option<&'a HashMap<ObserverIndex, Vec<(ObserverIndex, f64)>>>;
 
-/// Precomputed variant of [`compute_final`]: reads graph cutoffs and neighbor lists
-/// from precomputed maps instead of querying the model/M-Tree per call.
-fn compute_final_cached(
+fn compute_final(
+    model: &SdoStreamModel,
     obs: ObserverIndex,
+    chi: usize,
     zeta: f64,
-    graph_cutoffs: &HashMap<ObserverIndex, f64>,
-    neighbor_lists: &HashMap<ObserverIndex, Vec<(ObserverIndex, f64)>>,
+    graph_cutoffs: GraphCutoffs<'_>,
+    neighbor_lists: NeighborLists<'_>,
 ) -> Option<f64> {
-    let local = *graph_cutoffs.get(&obs)?;
-    let neighbors = neighbor_lists.get(&obs).cloned().unwrap_or_default();
+    let local = match graph_cutoffs {
+        Some(map) => *map.get(&obs)?,
+        None => model.model_graph_cutoff(obs)?,
+    };
+    let neighbors = match neighbor_lists {
+        Some(nl) => nl.get(&obs).cloned().unwrap_or_default(),
+        None => model
+            .active_graph_neighbors(obs, chi)
+            .or_else(|| model.knn_active_from_observer(obs, chi, false))
+            .unwrap_or_default(),
+    };
     let mut neighbor_cutoffs: Vec<f64> = neighbors
         .iter()
-        .filter_map(|&(n, _)| graph_cutoffs.get(&n).copied())
+        .filter_map(|&(n, _)| match graph_cutoffs {
+            Some(map) => map.get(&n).copied(),
+            None => model.model_graph_cutoff(n),
+        })
         .collect();
     let neighbor_med = median_f64(&mut neighbor_cutoffs);
     let final_c = final_of(local, zeta, neighbor_med);
@@ -225,6 +234,7 @@ fn dfs_component(
     model: &SdoStreamModel,
     actives: &HashSet<ObserverIndex>,
     finals: &HashMap<ObserverIndex, f64>,
+    neighbor_lists: NeighborLists<'_>,
     reach: usize,
     obs: ObserverIndex,
     component: &mut Vec<ObserverIndex>,
@@ -240,46 +250,13 @@ fn dfs_component(
         if !(final_obs.is_finite() && final_obs > 0.0) {
             continue;
         }
-        let candidates = model
-            .active_graph_neighbors(current, reach)
-            .or_else(|| model.knn_active_from_observer(current, reach, false))
-            .unwrap_or_default();
-        for (neighbor, dist) in candidates {
-            if !actives.contains(&neighbor) || processed.contains(&neighbor) {
-                continue;
-            }
-            let Some(&final_n) = finals.get(&neighbor) else {
-                continue;
-            };
-            if has_edge(dist, final_obs, final_n) {
-                processed.insert(neighbor);
-                stack.push(neighbor);
-            }
-        }
-    }
-}
-
-/// Precomputed variant of [`dfs_component`]: reads neighbor lists from a precomputed map
-/// instead of querying the model/M-Tree per call.
-fn dfs_component_cached(
-    actives: &HashSet<ObserverIndex>,
-    finals: &HashMap<ObserverIndex, f64>,
-    neighbor_lists: &HashMap<ObserverIndex, Vec<(ObserverIndex, f64)>>,
-    obs: ObserverIndex,
-    component: &mut Vec<ObserverIndex>,
-    processed: &mut HashSet<ObserverIndex>,
-) {
-    let mut stack = vec![obs];
-    processed.insert(obs);
-    while let Some(current) = stack.pop() {
-        component.push(current);
-        let Some(&final_obs) = finals.get(&current) else {
-            continue;
+        let candidates = match neighbor_lists {
+            Some(nl) => nl.get(&current).cloned().unwrap_or_default(),
+            None => model
+                .active_graph_neighbors(current, reach)
+                .or_else(|| model.knn_active_from_observer(current, reach, false))
+                .unwrap_or_default(),
         };
-        if !(final_obs.is_finite() && final_obs > 0.0) {
-            continue;
-        }
-        let candidates = neighbor_lists.get(&current).cloned().unwrap_or_default();
         for (neighbor, dist) in candidates {
             if !actives.contains(&neighbor) || processed.contains(&neighbor) {
                 continue;
