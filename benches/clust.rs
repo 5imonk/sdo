@@ -24,9 +24,12 @@ fn clust_config(
     chunk_size: usize,
     chi: f64,
 ) -> SdoStreamClustConfig {
-    SdoStreamClustConfig::new(k, x, RHO, seed, T, dim, chi, BASE_ZETA)
+    let mut config = SdoStreamClustConfig::new(k, x, RHO, seed, T, dim, chi, BASE_ZETA);
+    config.stream = config
+        .stream
         .with_target_sampling_rate(rate)
-        .with_batch_mode(StreamBatchMode::Parallel { chunk_size })
+        .with_batch_mode(StreamBatchMode::Parallel { chunk_size });
+    config
 }
 
 fn bench_group_defaults(group: &mut criterion::BenchmarkGroup<'_, criterion::measurement::WallTime>) {
