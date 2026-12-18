@@ -71,8 +71,7 @@ impl ClusterGraph {
 
         // Precompute graph cutoffs and neighbor lists for every active observer once,
         // avoiding repeated M-Tree queries in compute_final and dfs_component.
-        let mut graph_cutoffs: HashMap<ObserverIndex, f64> =
-            HashMap::with_capacity(actives.len());
+        let mut graph_cutoffs: HashMap<ObserverIndex, f64> = HashMap::with_capacity(actives.len());
         let mut neighbor_lists: HashMap<ObserverIndex, Vec<(ObserverIndex, f64)>> =
             HashMap::with_capacity(actives.len());
         for &obs in &actives {
@@ -89,12 +88,7 @@ impl ClusterGraph {
         // Precompute final cutoffs for every active observer from the precomputed data.
         let mut finals: HashMap<ObserverIndex, f64> = HashMap::with_capacity(actives.len());
         for &obs in &actives {
-            if let Some(f) = compute_final_cached(
-                obs,
-                self.zeta,
-                &graph_cutoffs,
-                &neighbor_lists,
-            ) {
+            if let Some(f) = compute_final_cached(obs, self.zeta, &graph_cutoffs, &neighbor_lists) {
                 finals.insert(obs, f);
             }
         }
