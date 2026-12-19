@@ -71,18 +71,18 @@ impl ClusterGraph {
 
         // Precompute graph cutoffs and neighbor lists for every active observer once,
         // avoiding repeated M-Tree queries in compute_final and dfs_component.
-        let mut graph_cutoffs: HashMap<ObserverIndex, f64> = HashMap::with_capacity(actives.len());
+        let graph_cutoff_results = model.model_graph_cutoffs_batch(&actives, chi);
+        let graph_cutoffs: HashMap<ObserverIndex, f64> = actives
+            .iter()
+            .zip(graph_cutoff_results)
+            .filter_map(|(&obs, d)| d.map(|d| (obs, d)))
+            .collect();
+
+        let neighbor_list_results = model.active_graph_neighbors_batch(&actives, chi);
         let mut neighbor_lists: HashMap<ObserverIndex, Vec<(ObserverIndex, f64)>> =
             HashMap::with_capacity(actives.len());
-        for &obs in &actives {
-            if let Some(d) = model.model_graph_cutoff(obs) {
-                graph_cutoffs.insert(obs, d);
-            }
-            if let Some(neighbors) = model.active_graph_neighbors(obs, chi) {
-                neighbor_lists.insert(obs, neighbors);
-            } else {
-                neighbor_lists.insert(obs, Vec::new());
-            }
+        for (&obs, list) in actives.iter().zip(neighbor_list_results) {
+            neighbor_lists.insert(obs, list.unwrap_or_default());
         }
 
         // Precompute final cutoffs for every active observer from the precomputed data.

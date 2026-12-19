@@ -330,6 +330,17 @@ impl SdoStreamModel {
         self.core.knn_from_observer(obs, k_neighbors, include_self)
     }
 
+    /// Batched k-NN from stored observers. Result length matches `obs`; unknown → `None`.
+    pub fn knn_from_observer_batch(
+        &self,
+        obs: &[ObserverIndex],
+        k_neighbors: usize,
+        include_self: bool,
+    ) -> Vec<Option<Vec<(ObserverIndex, f64)>>> {
+        self.core
+            .knn_from_observer_batch(obs, k_neighbors, include_self)
+    }
+
     /// k-nearest **active** observers from a stored observer (after [`Self::fit`]).
     pub fn knn_active_from_observer(
         &self,
@@ -364,6 +375,15 @@ impl SdoStreamModel {
         limit: usize,
     ) -> Option<Vec<(ObserverIndex, f64)>> {
         self.core.active_graph_neighbors(obs, limit)
+    }
+
+    /// Batched Active-graph neighbors. Result length matches `obs`; unknown / cold graph → `None`.
+    pub fn active_graph_neighbors_batch(
+        &self,
+        obs: &[ObserverIndex],
+        limit: usize,
+    ) -> Vec<Option<Vec<(ObserverIndex, f64)>>> {
+        self.core.active_graph_neighbors_batch(obs, limit)
     }
 
     /// Forward All-Live-graph neighbors (up to `limit`), if the Live RkNN graph is warm.
@@ -493,6 +513,18 @@ impl SdoStreamModel {
         }
         let hits = self.knn_active_from_observer(obs, chi, false)?;
         rank_distance(&hits, chi)
+    }
+
+    /// Graph cutoffs for `obs`. Result length matches `obs`; same rules as [`Self::model_graph_cutoff`].
+    ///
+    /// After [`Self::ensure_active_graph_cutoffs`] this is a cache read. Cold misses fall back to
+    /// one active kNN per observer. `chi` is accepted for the refresh call site; ranks still come
+    /// from the cutoff cache / `model_graph_cutoff` path.
+    pub fn model_graph_cutoffs_batch(&self, obs: &[ObserverIndex], chi: usize) -> Vec<Option<f64>> {
+        if chi == 0 {
+            return vec![None; obs.len()];
+        }
+        obs.iter().map(|&o| self.model_graph_cutoff(o)).collect()
     }
 
     /// Fill / refresh a single graph cutoff in the cache.

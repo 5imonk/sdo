@@ -156,6 +156,66 @@ impl TreeIndex {
         )
     }
 
+    /// Batched k-NN from stored observers. Result length matches `obs`; unknown → `None`.
+    pub(crate) fn knn_from_observer_batch(
+        &self,
+        obs: &[ObserverIndex],
+        k_neighbors: usize,
+        include_self: bool,
+    ) -> Vec<Option<Vec<(ObserverIndex, f64)>>> {
+        let mut out = vec![None; obs.len()];
+        let mut entries = Vec::with_capacity(obs.len());
+        let mut positions = Vec::with_capacity(obs.len());
+        for (i, &o) in obs.iter().enumerate() {
+            if let Some(entry) = self.entry_id(o) {
+                #[cfg(feature = "profile")]
+                crate::profile::record_query();
+                entries.push(entry);
+                positions.push(i);
+            }
+        }
+        if entries.is_empty() {
+            return out;
+        }
+        let results = self
+            .tree
+            .knn_from_observer_batch(&entries, k_neighbors, include_self);
+        for (pos, hits) in positions.into_iter().zip(results) {
+            out[pos] = hits.map(|h| self.map_knn_hits(h));
+        }
+        out
+    }
+
+    /// Batched Active-graph neighbors. Result length matches `obs`; unknown / cold graph → `None`.
+    ///
+    /// `limit == 0` returns the full stored list, matching [`Self::active_graph_neighbors`].
+    pub(crate) fn active_graph_neighbors_batch(
+        &self,
+        obs: &[ObserverIndex],
+        limit: usize,
+    ) -> Vec<Option<Vec<(ObserverIndex, f64)>>> {
+        let mut out = vec![None; obs.len()];
+        let mut entries = Vec::with_capacity(obs.len());
+        let mut positions = Vec::with_capacity(obs.len());
+        for (i, &o) in obs.iter().enumerate() {
+            if let Some(entry) = self.entry_id(o) {
+                entries.push(entry);
+                positions.push(i);
+            }
+        }
+        if entries.is_empty() {
+            return out;
+        }
+        let mtree_limit = if limit == 0 { usize::MAX } else { limit };
+        let results = self
+            .tree
+            .active_graph_neighbors_batch(&entries, mtree_limit);
+        for (pos, hits) in positions.into_iter().zip(results) {
+            out[pos] = hits.map(|h| self.map_knn_hits(h));
+        }
+        out
+    }
+
     /// Reverse-kNN over all live observers (`d(needle,o) ≤ knnDist_k(o)`).
     pub(crate) fn rknn(&self, point: &[f64], k: usize) -> Option<Vec<(ObserverIndex, f64)>> {
         if !self.tree.knn_graph_enabled() || k == 0 {

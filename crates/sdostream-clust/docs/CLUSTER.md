@@ -23,7 +23,7 @@ FIT(now, timestamps):
 
 ## Graph (`cutoff.rs`)
 
-Nur **aktive** Observer. Graph-Cutoffs kommen aus dem Stream-`CutoffCache` (Active-Graph, Rang `χ`). Die Kandidatenlisten sind länger: `reach`.
+Nur **aktive** Observer. Graph-Cutoffs kommen aus dem Stream-`CutoffCache` (Active-Graph, Rang `χ`). `refresh_clusters` holt die Cutoffs batched (`model_graph_cutoffs_batch`) und die χ-Nachbarlisten batched (`active_graph_neighbors_batch`). Die Kandidatenlisten sind länger: `reach`.
 
 ```text
 buffer = 0                          wenn ζ = 1
