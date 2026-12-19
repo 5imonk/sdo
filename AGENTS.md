@@ -4,14 +4,52 @@ Short context for work in this workspace. What the app can do, and which run kin
 
 ## Repo and branch
 
-This tree is **not** its own repository `sdo-eval`. The folder name is only the local checkout. The remote is [`5imonk/sdo`](https://github.com/5imonk/sdo) (`origin`), branch **`eval/standalone`** (`origin/eval/standalone`). Issues, PRs, CI, and files on GitHub belong there — do not look for a separate eval repo.
+This folder is a worktree of [`5imonk/sdo`](https://github.com/5imonk/sdo) (`origin`), not its own repository. The folder name is only the local checkout. Issues, PRs, CI, and files on GitHub belong on that remote.
 
-`../sdo` is a second checkout of the **same** repo, usually on `main` (library, thesis). Path dependencies point at that checkout, not at another git host.
+`main` holds the library and the thesis. Evaluation, benches, and the small experiments are **orphan** branches: they share no history with `main` and are checked out as sibling worktrees. Do not look for a separate GitHub repo named after the folder.
+
+```
+rust/
+  sdo/                    # main — library + thesis
+  sdo-eval/               # eval/standalone — this tree
+  sdo-benches/            # benches/standalone — Criterion + phase profile
+  sdo-cluster-metrics/    # experiment/cluster_metrics
+  sdo-ipw-sampling/       # experiment/ipw-sampling
+  mtree/                  # own repo 5imonk/mtree
+  data/                   # datasets; default --data-dir
+```
+
+| Worktree | Branch | Contents |
+|----------|--------|----------|
+| `../sdo` | `main` | Crates `sdo`, `sdostream`, `sdostream-clust`; [`thesis/thesis.tex`](../sdo/thesis/thesis.tex) |
+| `.` (this tree) | `eval/standalone` | Eval CLI, dashboard, reports, Callgrind bench |
+| `../sdo-benches` | `benches/standalone` | Criterion benches and phase-profile tooling |
+| `../sdo-cluster-metrics` | `experiment/cluster_metrics` | Isolated Python cluster-shape experiment |
+| `../sdo-ipw-sampling` | `experiment/ipw-sampling` | Isolated Python IPW observer-sampling experiment |
+| `../mtree` | `main` on `5imonk/mtree` | M-Tree, Live graph, Active RkNN graph |
+
+Path dependencies of this tree point at `../sdo/crates/sdostream-clust` and `../sdo/crates/sdostream`. The `sdo` workspace pins `mtree` with `path = "../mtree"` (currently **2.1.1**, Live and Active RkNN). Do not silently switch either dependency to git.
+
+**mtree is part of the algorithm.** Observer coordinates are M-Tree keys. kNN queries, the All-Live graph (`k_max = x`), and the Active-RkNN graph (clustering, `k_max = reach` once χ is set) come from that crate. Replace, cutoff invalidation, and graph refresh go through its RkNN API. Semantics: [`../sdo/ARCHITECTURE.md`](../sdo/ARCHITECTURE.md), [`../sdo/AGENTS.md`](../sdo/AGENTS.md), [`../mtree/docs/RKNN_SDO_PLAN.md`](../mtree/docs/RKNN_SDO_PLAN.md). Do not patch the mtree API from this tree; changes belong in `../mtree` and stay on the local path version.
+
+### This tree (`eval/standalone`)
+
+```
+sdo-eval/
+├── src/         # CLI, experiment, search, baselines, metrics, report, scatter
+├── benches/     # instructions.rs — Callgrind counts, not the Criterion suite
+├── viz/         # dashboard (vanilla JS)
+├── scripts/     # viz server, synthetic/real runners, CI helpers
+├── ci/          # scenario drafts for GitHub Actions
+├── tests/
+└── out/         # gitignored reports; path mirrors the dataset
+```
+
+Wall-clock Criterion runs and the phase profile live on `benches/standalone` (`../sdo-benches`), not in `benches/` here. The Python experiments on `experiment/*` are separate from `--experiment` in this CLI.
 
 ## Workspace
 
-- One binary: `sdostream-clust-eval` (`src/`). No library crate.
-- Path dependencies on `../sdo/crates/sdostream-clust` and `../sdo/crates/sdostream`. Do not silently switch them to git. `mtree` hangs off the sdo workspace (`../mtree`), not this tree.
+- One binary: `sdostream-clust-eval` (`src/main.rs`), plus a lib of the same crate (`src/lib.rs`) so tests and the Callgrind bench can link it.
 - Data lives outside the tree (default `--data-dir ../data`). Reports live under `out/` (gitignored); the path mirrors the dataset.
 - The dashboard (`viz/`), CLI help, README, and these instruction files are **English**. The thesis in `../sdo` stays German.
 - Do not commit secrets. Do not force-push `main`. Commit only when explicitly asked.
@@ -57,7 +95,7 @@ Small local fixes (typos, private help with no effect on the CLI, reports, or `v
 
 ## Library
 
-Sampling, observe, predict, cutoff, graph, and label semantics live in `../sdo` ([`../sdo/AGENTS.md`](../sdo/AGENTS.md), `crates/sdostream/docs/`, `crates/sdostream-clust/docs/`). This repo only wires them up and evaluates them. Do not patch the sdo API from this repo unless the user wants that. The library ref must contain `learn_with_observer_scatter` / `observer_scatter_snapshot`.
+Sampling, observe, predict, cutoff, graph, and label semantics live in `../sdo` ([`../sdo/AGENTS.md`](../sdo/AGENTS.md), `crates/sdostream/docs/`, `crates/sdostream-clust/docs/`). The index those crates search — M-Tree, Live graph, Active RkNN — is `../mtree`. This tree only wires them up and evaluates them. Do not patch the sdo or mtree API from here unless the user wants that. The library ref must contain `learn_with_observer_scatter` / `observer_scatter_snapshot`.
 
 ## Tests
 

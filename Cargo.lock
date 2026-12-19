@@ -330,7 +330,7 @@ checksum = "cf8baf1c55e62ffcace7a9f06f4bd9cd3f0c4beb022d3b367256b91b87513d98"
 
 [[package]]
 name = "mtree"
-version = "2.1.1"
+version = "2.1.2"
 dependencies = [
  "num-traits",
  "rayon",
@@ -559,7 +559,6 @@ checksum = "94143f37725109f92c262ed2cf5e59bce7498c01bcc1502d7b9afe439a4e9f49"
 name = "sdo"
 version = "0.1.0"
 dependencies = [
- "log",
  "mtree",
  "rand",
  "rand_chacha",
