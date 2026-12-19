@@ -32,8 +32,8 @@ function coerce(v) {
   return v;
 }
 
-export async function loadCsv(path) {
-  const res = await fetch(path);
+export async function loadCsv(path, signal) {
+  const res = await fetch(path, signal ? { signal } : undefined);
   if (!res.ok) {
     const err = new Error(`CSV missing: ${path} (HTTP ${res.status})`);
     err.status = res.status;

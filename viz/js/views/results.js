@@ -200,6 +200,7 @@ export async function mount(root) {
     return btn;
   });
   let searchFile = "";
+  let showGeneration = 0;
   let searchFamily = "sdostream-c";
   let searchReportId = "";
   let rankKey = "";
@@ -429,6 +430,8 @@ export async function mount(root) {
   }
 
   async function show(id) {
+    const generation = ++showGeneration;
+    const stale = () => generation !== showGeneration;
     const report = reports.find((r) => r.id === id);
     if (!report) {
       disposeRow.sync();
@@ -469,7 +472,9 @@ export async function mount(root) {
 
     if (hasActive) {
       const { rows } = await loadCsv(`/${report.summary}`);
+      if (stale()) return;
       await paintHorizon(report.summary, horizonCanvas, horizonWrap);
+      if (stale()) return;
       const labels = rows.map((row) => stem(String(row.file || "")));
       const emptyStats = {};
       const samples = {};
@@ -482,6 +487,7 @@ export async function mount(root) {
       const fileCount = rows.length;
       fillReportLinks(linkHost, fileNote, report, fileCount);
       const kpi = await loadTrialKpi(report.summary);
+      if (stale()) return;
       const vizOnly = kpi && Number(kpi.n_repeats) === 0;
       if (!vizOnly) {
         const headline = headlineScores(rows, tableMetrics(report), kpi);
@@ -505,6 +511,7 @@ export async function mount(root) {
 
     if (hasSearch) {
       const loaded = await loadCsv(`/${report.search}`);
+      if (stale()) return;
       let rows = loaded.rows;
       const files = [...new Set(rows.map((row) => row.file).filter(Boolean))];
       searchFileSelect.replaceChildren();
@@ -524,6 +531,7 @@ export async function mount(root) {
       }
       const labels = rows.map((row) => String(row.trial));
       let detailRows = await loadSearchDetail(report.search);
+      if (stale()) return;
       if (searchFile && files.length > 1) {
         detailRows = detailRows.filter((row) => String(row.file) === searchFile);
       } else if (files.length === 1) {
@@ -627,6 +635,7 @@ export async function mount(root) {
         };
       });
       const elapsedByTrial = await loadSearchElapsedSpans(report.search);
+      if (stale()) return;
       for (const row of merged) {
         const span = elapsedByTrial.get(String(row.trial));
         if (span) {
@@ -652,6 +661,7 @@ export async function mount(root) {
         const active = merged.find((row) => String(row.trial) === String(report.active_trial));
         if (active) {
           const folderKpi = active.summary ? await loadTrialKpi(active.summary) : null;
+          if (stale()) return;
           const headline = headlineScores([active], tableMetrics(report), folderKpi);
           if (!report.summary && active.n_files != null && active.n_files !== "") {
             fillReportLinks(linkHost, fileNote, report, Number(active.n_files));
