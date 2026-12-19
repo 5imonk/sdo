@@ -34,6 +34,7 @@ External scores on points whose true class is not `−1`: **ARI**, **NMI**, **pu
 | `{stem}_scatter.html` | a single file, unless `--no-viz` / search |
 | `search.csv`, `search_detail.csv`, `search.md`, `search.html`, `winners.csv` | search; stays when a later eval runs. `search.csv` is one row per trial; `winners.csv` is the best trial of each file |
 | `trials/trial-<n>/` or `trials/trial-eN/` | materialized runs; `.active-trial` points at the active slot |
+| `validation.csv`, `test.csv`, `budget.csv` | experiment; seed rows include the dashboard KPI columns |
 
 Scatter (SDO observer pipeline only): two canvases (ground truth vs prediction), play/pause, window, observers (active/idle, `hard_label`, `cluster_of`, cutoff ellipse, complementarity). Higher dimensions via `--viz-x` / `--viz-y`.
 
