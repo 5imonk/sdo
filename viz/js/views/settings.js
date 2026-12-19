@@ -32,7 +32,7 @@ export async function mount(root) {
     el("div", { className: "view-header" }, [
       el("div", { className: "title-stack" }, [
         viewTitle("Settings", SETTINGS_MODES, "settings"),
-        el("div", { className: "meta", text: "Data catalog, report folder, and the KPIs shown on reports." }),
+        el("div", { className: "meta", text: "Data catalog, report folder, and the KPIs shown on reports and visualization." }),
       ]),
     ])
   );

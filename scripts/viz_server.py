@@ -367,13 +367,11 @@ def mean_summary_metrics(summary: Path) -> dict:
     if not rows:
         return {}
     out: dict = {"n_files": len(rows)}
-    out["mean_ari"] = sum(float(r.get("ari") or 0) for r in rows) / len(rows)
-    out["mean_nmi"] = sum(float(r.get("nmi") or 0) for r in rows) / len(rows)
-    out["mean_purity"] = sum(float(r.get("purity") or 0) for r in rows) / len(rows)
-    ts_vals = [float(r["ts"]) for r in rows if r.get("ts") not in (None, "")]
-    if ts_vals:
-        out["mean_ts"] = sum(ts_vals) / len(ts_vals)
     for src, mean_key, median_key in (
+        ("ari", "mean_ari", "median_ari"),
+        ("nmi", "mean_nmi", "median_nmi"),
+        ("purity", "mean_purity", "median_purity"),
+        ("ts", "mean_ts", "median_ts"),
         ("outlier_roc_auc", "mean_outlier_roc_auc", "median_outlier_roc_auc"),
         ("outlier_ap", "mean_outlier_ap", "median_outlier_ap"),
         ("v_measure", "mean_v_measure", "median_v_measure"),
@@ -385,6 +383,10 @@ def mean_summary_metrics(summary: Path) -> dict:
         ("outlier_p_at_k", "mean_outlier_p_at_k", "median_outlier_p_at_k"),
         ("outlier_tpr_at_fpr", "mean_outlier_tpr_at_fpr", "median_outlier_tpr_at_fpr"),
         ("h_ari", "mean_h_ari", "median_h_ari"),
+        ("h_nmi", "mean_h_nmi", "median_h_nmi"),
+        ("h_purity", "mean_h_purity", "median_h_purity"),
+        ("h_homogeneity", "mean_h_homogeneity", "median_h_homogeneity"),
+        ("h_completeness", "mean_h_completeness", "median_h_completeness"),
         ("h_v_measure", "mean_h_v_measure", "median_h_v_measure"),
         ("h_macro_f1", "mean_h_macro_f1", "median_h_macro_f1"),
         ("h_ami", "mean_h_ami", "median_h_ami"),
@@ -440,6 +442,8 @@ def mean_summary_metrics(summary: Path) -> dict:
         "weight_labels_by_fit",
         "outlier_ref_prob",
         "reverse_warmup",
+        "task",
+        "algorithm",
     ):
         if key in first:
             out[key] = first[key]

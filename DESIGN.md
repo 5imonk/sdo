@@ -25,7 +25,7 @@ A new control or a later redesign is recorded here first. The code follows this 
 | `meta` | Side information, not an input. | Data path, trial count |
 | `param-tip` | Short help on a label: what it does, the default, and how it differs from a similarly named flag. A label whose flag name does not carry the effect needs one. | Parameter labels (`HELP` in `viz/js/params.js`) |
 | `log-dock` | Status of the one running job. | Start forms |
-| `panel`, `stats`, `chart-row` | A figure, a distribution, a plot. | Runs, Experiments, Search space |
+| `panel`, `stats`, `chart-row` | A figure, a distribution, a plot. | Runs, Experiments, Search space, Visualization |
 | `table-wrap` | A sortable table. | Runs, Experiments, Search space |
 | `filter-cluster` | Filters that narrow a report table. | Runs, Experiments, Search space |
 | `eyeToggle` | Show or hide the archive. | Report views |

@@ -1,5 +1,5 @@
 import { el } from "../charts.js";
-import { loadFavorites, searchMetrics } from "../kpis.js";
+import { KPI_CATALOG, loadFavorites, searchMetrics } from "../kpis.js";
 import { EVAL_MODES, viewTitle } from "../modes.js";
 import { askSeedChoice, askSlotAction, askVizChoice, showGithubCommands, showJobLimit } from "../dialog.js";
 import { mountLogDock, unmountLogDock } from "../logdock.js";
@@ -408,31 +408,7 @@ export async function mount(root, pageMode = "trial") {
   );
   const nTrials = el("input", { type: "text", id: "f-trials", value: state.params.n_trials });
   const searchSeed = el("input", { type: "text", id: "f-search-seed", value: state.params.search_seed });
-  const metricOptions = [
-    ["ari", "ARI"],
-    ["nmi", "NMI"],
-    ["purity", "Purity"],
-    ["v-measure", "V-measure"],
-    ["macro-f1", "Macro-F1"],
-    ["ami", "AMI"],
-    ["cmm", "CMM"],
-    ["ts", "TS"],
-    ["h-ari", "Horizon ARI"],
-    ["h-nmi", "Horizon NMI"],
-    ["h-purity", "Horizon purity"],
-    ["h-v-measure", "Horizon V"],
-    ["h-macro-f1", "Horizon F1"],
-    ["h-ami", "Horizon AMI"],
-    ["h-cmm", "Horizon CMM"],
-    ["outlier-roc-auc", "ROC-AUC"],
-    ["outlier-ap", "AP"],
-    ["outlier-p-at-k", "P@k"],
-    ["outlier-tpr-at-fpr", "TPR@FPR"],
-    ["h-outlier-roc-auc", "Horizon ROC"],
-    ["h-outlier-ap", "Horizon AP"],
-    ["h-outlier-p-at-k", "Horizon P@k"],
-    ["h-outlier-tpr-at-fpr", "Horizon TPR"],
-  ];
+  const metricOptions = KPI_CATALOG.filter((item) => item.rank).map((item) => [item.cli, item.label]);
   const metric = metricSelect(metricOptions, state.params.metric, (value) => {
     state.params.metric = value;
     if (valMetric) valMetric.value = value;
