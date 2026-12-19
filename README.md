@@ -95,13 +95,7 @@ WEIGHTED_SAMPLING=0 ./scripts/run_example_real.sh
 ./scripts/run_example_real.sh --weighted-observe true --k 80
 ```
 
-### Instruction counts
-
-`cargo bench --bench instructions` runs one fixed synthetic prefix (1000 rows, 2 features, seed 1) through SDOstreamclust, CluStream, DenStream, and DBSTREAM under Valgrind/Callgrind. Needs the `valgrind` package. The `Ir` column in the bench output is the instruction count of that learn step. It is a second scale next to `elapsed_s` from `cargo run`. It does not replace wall time, and it does not run the search grid or write `summary.csv`. Model size is 40 observers for SDO and 40 micro-clusters for CluStream. DenStream and DBSTREAM are not capped. Details and the parameter story are in [RUNTIME.md](RUNTIME.md).
-
-```bash
-cargo bench --bench instructions
-```
+The algorithmic runtime comparison of SDOstreamclust against CluStream, DenStream, and DBSTREAM is in [RUNTIME.md](RUNTIME.md).
 
 ## Dashboard
 

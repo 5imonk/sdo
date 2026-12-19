@@ -39,24 +39,3 @@ The three baselines fold points into micro-clusters (CF vectors, fixed radii, or
 - **Parameters.** CluStream and DenStream need several thresholds (radius, \(\mu\), \(\beta\), \(\lambda\), horizon, \(k\)). SDO couples adaptation mainly to \(k\) and \(T\); \(\chi\), \(\zeta\), \(\rho\), and \(e\) only steer the graph.
 
 In short: a factor \(k\) of runtime against a fixed model size, non-convex clusters without a prescribed \(k\), and label continuity across drift. With a batch rebuild only a small constant factor of that remains.
-
-## Measuring: instructions next to the wall clock
-
-Reports from `cargo run` count `elapsed_s` (wall clock). For the algorithmic comparison above that is noisy: cache, scheduler, parallel load. Wall clock stays the number for real datasets and for the search grid. On a fixed runner it is comparable; that note lives in `IDEAS.md`.
-
-Beside it there is a bench path that uses [iai-callgrind](https://github.com/iai-callgrind/iai-callgrind) (Valgrind Callgrind). It counts `Ir`: machine instructions in the learn step, not wall time and not the distance operations from the table above. The count includes the whole step: neighborhood search, graph or micro-cluster maintenance, sampling, and allocations. ARFF parsing, model construction, and building the prefix happen before that and are not counted. Callgrind is roughly 20 to 50 times slower than a native run, so it is not a trial in the grid and not a replacement for `elapsed_s` in `summary.csv`.
-
-```bash
-cargo bench --bench instructions
-```
-
-`valgrind` must be installed. The bench prints `Ir` per method. The same 1000 rows, 2 features, seed 1:
-
-| Method | What runs | Model size |
-|---|---|---|
-| SDOstreamclust | `learn`, incremental, `k = 40`, `x = 8`, `χ = 0.2`, `ζ = 1`, rate `2` | 40 observers |
-| CluStream | prequential (`predict_one`, then `learn_one`) | 40 micro-clusters, 4 macro-clusters |
-| DenStream | prequential | no hard cap (`ε = 0.15`, `μ = 20`) |
-| DBSTREAM | prequential | no hard cap (threshold `0.3`) |
-
-`k`, \(\chi\), and the sampling rate stay the large drivers from the section above. This bench holds them fixed so the four methods are comparable on the same prefix. It is not a grid over those three axes.
