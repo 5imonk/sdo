@@ -40,4 +40,3 @@ Eine direkte Übersetzung von GPL-Code wäre selbst GPL. Für eine freiere Lizen
 
 - Ein Workflow startet `cargo run --release` für einen festen Datensatz und lädt `out/` als Artifact hoch. Der Datensatz liegt nicht im Repo (`--data-dir` außerhalb); entweder ein kleines synthetisches Fixture im Workflow erzeugen oder den ARFF aus einem Release/Cache holen.
 - Hosted Runner haben ein Zeitlimit (Größenordnung Stunden) und geteilte Hardware. Geeignet für einen Referenzlauf oder eine kleine Wiederholungsserie, nicht für ein volles Grid oder TPE.
-- Dieselbe Umgebung wäre auch der Ort für Instruction-Counts mit iai-callgrind (siehe `RUNTIME.md`), sobald Valgrind im Image installiert ist. Wanduhr und Instructions dann aus einem Lauf.

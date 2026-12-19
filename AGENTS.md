@@ -22,7 +22,7 @@ rust/
 | Worktree | Branch | Contents |
 |----------|--------|----------|
 | `../sdo` | `main` | Crates `sdo`, `sdostream`, `sdostream-clust`; [`thesis/thesis.tex`](../sdo/thesis/thesis.tex) |
-| `.` (this tree) | `eval/standalone` | Eval CLI, dashboard, reports, Callgrind bench |
+| `.` (this tree) | `eval/standalone` | Eval CLI, dashboard, reports |
 | `../sdo-benches` | `benches/standalone` | Criterion benches and phase-profile tooling |
 | `../sdo-cluster-metrics` | `experiment/cluster_metrics` | Isolated Python cluster-shape experiment |
 | `../sdo-ipw-sampling` | `experiment/ipw-sampling` | Isolated Python IPW observer-sampling experiment |
@@ -37,7 +37,6 @@ Path dependencies of this tree point at `../sdo/crates/sdostream-clust` and `../
 ```
 sdo-eval/
 ├── src/         # CLI, experiment, search, baselines, metrics, report, scatter
-├── benches/     # instructions.rs — Callgrind counts, not the Criterion suite
 ├── viz/         # dashboard (vanilla JS)
 ├── scripts/     # viz server, synthetic/real runners, CI helpers
 ├── ci/          # scenario drafts for GitHub Actions
@@ -45,11 +44,11 @@ sdo-eval/
 └── out/         # gitignored reports; path mirrors the dataset
 ```
 
-Wall-clock Criterion runs and the phase profile live on `benches/standalone` (`../sdo-benches`), not in `benches/` here. The Python experiments on `experiment/*` are separate from `--experiment` in this CLI.
+Wall-clock Criterion runs and the phase profile live on `benches/standalone` (`../sdo-benches`). The Python experiments on `experiment/*` are separate from `--experiment` in this CLI.
 
 ## Workspace
 
-- One binary: `sdostream-clust-eval` (`src/main.rs`), plus a lib of the same crate (`src/lib.rs`) so tests and the Callgrind bench can link it.
+- One binary: `sdostream-clust-eval` (`src/main.rs`), plus a lib of the same crate (`src/lib.rs`) so tests can link it.
 - Data lives outside the tree (default `--data-dir ../data`). Reports live under `out/` (gitignored); the path mirrors the dataset.
 - The dashboard (`viz/`), CLI help, README, and these instruction files are **English**. The thesis in `../sdo` stays German.
 - Do not commit secrets. Do not force-push `main`. Commit only when explicitly asked.
