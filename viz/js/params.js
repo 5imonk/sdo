@@ -340,7 +340,7 @@ export const HELP = {
   "ts-neighbors": "Temporally nearest points of other clusters for the temporal silhouette. Default 1000. Larger values get expensive quickly.",
   "ts-sigma": "Weight of the arrival penalty in the temporal silhouette. Default 1.",
   "chunk-size": "Points per step when batch-mode is parallel. The first query of a chunk sees the model at the start of the chunk.",
-  "n-trials": "Number of finished search runs.",
+  "n-trials": "Number of finished search runs. Must lie in 1..=10000, same as the CLI.",
   "search-seed": "Randomness of the draw for random, TPE, and DE. Not the model seed.",
   "weighted-sampling": "Draws samples with weight w(p): sparse regions more often, dense regions less often.",
   "weighted-observe": "Counts a hit as w(o) instead of 1. The sample stays unweighted.",

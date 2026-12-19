@@ -32,8 +32,8 @@ use metrics::{
 use report::{
     load_prior_trials, plot_clusters_over_time, plot_label_hist, plot_scores_over_time,
     prior_detail_lines, record_einzel_search, write_predictions, write_search_reports,
-    extra_scores, write_summaries, FileResult, PointEval, ScoreSpan, SearchDetailRow, SearchMeta,
-    SearchTrialRow,
+    extra_scores, split_csv_line, write_summaries, FileResult, PointEval, ScoreSpan, SearchDetailRow,
+    SearchMeta, SearchTrialRow,
     SummaryFile, TrialKpi,
 };
 use scatter::write_scatter_html;
@@ -270,6 +270,7 @@ struct Args {
     algorithm: String,
 
     /// Glob relative to --data-dir, e.g. `synthetic/sequential_clean/*.arff`.
+    /// An I/O error on a match stops the run.
     #[arg(long)]
     glob: Option<String>,
 
@@ -277,7 +278,7 @@ struct Args {
     #[arg(long)]
     search: Option<SearchMode>,
 
-    /// Number of search trials (required with `--search random`, `tpe`, or `de`).
+    /// Number of search trials (required with `--search random`, `tpe`, or `de`). Must lie in 1..=10000.
     #[arg(long)]
     n_trials: Option<usize>,
 
@@ -504,7 +505,7 @@ struct Args {
     /// Move the active eval or search slot under `out/archive/…` before writing.
     #[arg(long, default_value_t = false)]
     archive: bool,
-    /// Add this many trials to an existing `--search random` slot. Needs a new `--search-seed`.
+    /// Add this many trials to an existing `--search random` slot. Needs a new `--search-seed`. Must lie in 1..=10000.
     #[arg(long)]
     append_trials: Option<usize>,
     /// Write eval artifacts under `trials/trial-<id>/` (`12` or `e3`). Default: next `eN`.
@@ -755,11 +756,13 @@ fn collect_files(args: &Args) -> Result<Vec<PathBuf>> {
     if let Some(pattern) = &args.glob {
         let joined = args.data_dir.join(pattern);
         let pattern_str = joined.to_str().context("glob path is not valid UTF-8")?;
-        let mut files: Vec<PathBuf> = glob::glob(pattern_str)
-            .with_context(|| format!("glob {pattern_str}"))?
-            .filter_map(|e| e.ok())
-            .filter(|p| p.is_file())
-            .collect();
+        let mut files: Vec<PathBuf> = Vec::new();
+        for entry in glob::glob(pattern_str).with_context(|| format!("glob {pattern_str}"))? {
+            let path = entry.with_context(|| format!("glob {pattern_str}"))?;
+            if path.is_file() {
+                files.push(path);
+            }
+        }
         files.sort();
         if files.is_empty() {
             bail!("no files matched {pattern_str}");
@@ -3628,22 +3631,22 @@ fn sdo_winners(dir: &Path) -> Result<Vec<(String, HParams)>> {
     if header_line.is_empty() {
         return Ok(vec![("".to_string(), best_hparams(dir)?)]);
     }
-    let header: Vec<&str> = header_line.split(',').collect();
-    let file_at = header.iter().position(|h| *h == "file");
+    let header = split_csv_line(header_line);
+    let file_at = header.iter().position(|h| h == "file");
     let mut out = Vec::new();
     for line in lines {
         if line.is_empty() {
             continue;
         }
-        let cells: Vec<&str> = line.split(',').collect();
+        let cells = split_csv_line(line);
         let file = file_at
             .and_then(|i| cells.get(i))
-            .unwrap_or(&"")
-            .to_string();
+            .cloned()
+            .unwrap_or_default();
         let cell = |name: &str| -> Result<f64> {
             let idx = header
                 .iter()
-                .position(|h| *h == name)
+                .position(|h| h == name)
                 .with_context(|| format!("column {name}"))?;
             cells
                 .get(idx)
@@ -3653,7 +3656,7 @@ fn sdo_winners(dir: &Path) -> Result<Vec<(String, HParams)>> {
         };
         let cell_usize = |name: &str| -> Result<usize> { Ok(cell(name)?.round() as usize) };
         let cell_or = |name: &str, fallback: f64| -> Result<f64> {
-            match header.iter().position(|h| *h == name) {
+            match header.iter().position(|h| h == name) {
                 Some(idx) => cells
                     .get(idx)
                     .context("cell")?
@@ -3662,7 +3665,7 @@ fn sdo_winners(dir: &Path) -> Result<Vec<(String, HParams)>> {
                 None => Ok(fallback),
             }
         };
-        if header.iter().any(|h| *h == "k") {
+        if header.iter().any(|h| h == "k") {
             out.push((
                 file,
                 HParams {
@@ -3696,12 +3699,12 @@ fn sdo_winners(dir: &Path) -> Result<Vec<(String, HParams)>> {
 fn best_hparams(dir: &Path) -> Result<HParams> {
     let text = fs::read_to_string(dir.join("search.csv")).context("search.csv")?;
     let mut lines = text.lines();
-    let header: Vec<&str> = lines.next().context("header")?.split(',').collect();
-    let first: Vec<&str> = lines.next().context("row")?.split(',').collect();
+    let header = split_csv_line(lines.next().context("header")?);
+    let first = split_csv_line(lines.next().context("row")?);
     let cell = |name: &str| -> Result<f64> {
         let idx = header
             .iter()
-            .position(|h| *h == name)
+            .position(|h| h == name)
             .with_context(|| format!("column {name}"))?;
         first
             .get(idx)
@@ -3711,7 +3714,7 @@ fn best_hparams(dir: &Path) -> Result<HParams> {
     };
     let cell_usize = |name: &str| -> Result<usize> { Ok(cell(name)?.round() as usize) };
     let cell_or = |name: &str, fallback: f64| -> Result<f64> {
-        match header.iter().position(|h| *h == name) {
+        match header.iter().position(|h| h == name) {
             Some(idx) => first
                 .get(idx)
                 .context("cell")?
@@ -3903,6 +3906,16 @@ fn main() -> Result<()> {
     }
     if args.n_repeats == 0 {
         bail!("--n-repeats must be > 0");
+    }
+    if let Some(n) = args.n_trials {
+        if n == 0 || n > 10_000 {
+            bail!("--n-trials must lie in 1..=10000");
+        }
+    }
+    if let Some(n) = args.append_trials {
+        if n == 0 || n > 10_000 {
+            bail!("--append-trials must lie in 1..=10000");
+        }
     }
     clamp_deterministic_repeats(&mut args);
     if is_cluster_stream(&args.algorithm) && !args.label_outliers && args.metric.is_outlier() {

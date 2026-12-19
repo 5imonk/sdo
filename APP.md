@@ -17,7 +17,7 @@ Input: `@data` with comma-separated floats, last column = class. After load, eac
 The same CLI, distinguished by flags:
 
 1. **Single evaluation** (no `--search` and no `--experiment`). One `--file` or one `--glob` over a family. Fixed hyperparameters. Writes a summary, SVG plots, and optionally the scatter player.
-2. **Hyperparameter search** (`--search grid|random|tpe|de`). Lists and ranges are allowed only here. No SVGs, no prediction CSV, no scatter. Ranking uses `--metric` (default `ari`); for a glob, the mean over the files. TPE and DE stop before `--n-trials` once the KPI reaches its upper bound (currently 1 for every ranking metric), and optionally by patience or plateau.
+2. **Hyperparameter search** (`--search grid|random|tpe|de`). Lists and ranges are allowed only here. No SVGs, no prediction CSV, no scatter. Ranking uses `--metric` (default `ari`); for a glob, the mean over the files. `--n-trials` lies in `1..=10000`. A grid stops above 1_000_000 combinations. TPE and DE stop before `--n-trials` once the KPI reaches its upper bound (currently 1 for every ranking metric), and optionally by patience or plateau.
 3. **Experiment** (`--experiment`). Compares arms (SDO and/or baselines) on one dataset: search budget, seeds, aggregators (including penalized-median, CVaR). `--n-experiments` repeats the validation search and the test with shifted search and model seeds (`run-<r>/` once there is more than one run). Artifacts live in their own experiment folder (`budget.csv`, seed tables), not in the search slot of a single run.
 
 Shell loops: `scripts/run_synthetic.sh` (every family under `synthetic/`) and `scripts/run_example_real.sh` (`example/` and `real/`). Extra flags are forwarded.

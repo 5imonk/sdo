@@ -33,6 +33,10 @@ LOG_MAX = 64_000
 FORM_STATE_MAX = 512_000
 
 
+def split_csv_line(line: str) -> list[str]:
+    return next(csv.reader([line]), [])
+
+
 def read_content_length(handler: SimpleHTTPRequestHandler, limit: int) -> int:
     raw = handler.headers.get("Content-Length", "0") or "0"
     try:
@@ -1077,7 +1081,7 @@ def _search_trials(arm_dir: Path) -> list[dict]:
     lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
     if len(lines) < 2:
         return []
-    header = lines[0].split(",")
+    header = split_csv_line(lines[0])
     try:
         file_at = header.index("file")
         trial_at = header.index("trial")
@@ -1087,7 +1091,7 @@ def _search_trials(arm_dir: Path) -> list[dict]:
     for line in lines[1:]:
         if not line:
             continue
-        cells = line.split(",")
+        cells = split_csv_line(line)
         if file_at >= len(cells) or trial_at >= len(cells):
             continue
         seen.setdefault(cells[file_at], set()).add(cells[trial_at])
@@ -1145,7 +1149,7 @@ def list_experiments() -> list[dict]:
         budget_row = {}
         budget_lines = budget.read_text(encoding="utf-8", errors="replace").splitlines()
         if len(budget_lines) >= 2:
-            budget_row = dict(zip(budget_lines[0].split(","), budget_lines[1].split(",")))
+            budget_row = dict(zip(split_csv_line(budget_lines[0]), split_csv_line(budget_lines[1])))
         run = {
             "id": run_id,
             "budget": budget.relative_to(ROOT).as_posix(),

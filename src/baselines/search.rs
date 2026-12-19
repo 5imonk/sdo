@@ -615,6 +615,17 @@ pub fn expand_grid(space: &BaselineSpace) -> Result<Vec<BaselineParams>> {
             Dim::Quantile { .. } => unreachable!(),
         })
         .collect::<Result<_>>()?;
+    let mut product = 1usize;
+    for axis in &axes {
+        product = product
+            .checked_mul(axis.len())
+            .filter(|n| *n <= 1_000_000)
+            .ok_or_else(|| {
+                anyhow::anyhow!(
+                    "grid has more than 1000000 combinations; use --search random, tpe, or de"
+                )
+            })?;
+    }
     let mut out = vec![Vec::new()];
     for axis in &axes {
         let mut next = Vec::new();

@@ -7,8 +7,17 @@ use std::path::{Path, PathBuf};
 use crate::grid::{mean_std, pick_metric, repeat_reduce, HParams, RankMetric, RepeatAgg, SearchMode};
 use crate::metrics::{ClusterScores, HorizonMeans};
 
-/// Split one CSV line. Fields stay unquoted in this writer.
-fn split_csv_line(line: &str) -> Vec<String> {
+/// Quote a CSV field when it contains a comma, quote, or newline.
+pub fn csv_cell(value: &str) -> String {
+    if value.contains([',', '"', '\n', '\r']) {
+        format!("\"{}\"", value.replace('"', "\"\""))
+    } else {
+        value.to_string()
+    }
+}
+
+/// RFC-4180 split of one CSV line. Quoted commas stay inside the field.
+pub fn split_csv_line(line: &str) -> Vec<String> {
     let mut cells = Vec::new();
     let mut cur = String::new();
     let mut quoted = false;
@@ -923,7 +932,7 @@ h2 { margin-top: 2rem; }
         let ev = &r.eval;
         csv.push_str(&format!(
             "{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{:.4},{},{},{}\n",
-            ev.rel_path,
+            csv_cell(&ev.rel_path),
             ev.n_rows,
             ev.n_features,
             ev.scores.n_eval,
@@ -1093,7 +1102,7 @@ fn write_horizon_csv(out_dir: &Path, results: &[SummaryFile]) -> Result<()> {
             let o = &block.outlier;
             csv.push_str(&format!(
                 "{},{},{},{},{},{},{},{},{},{},{},{},{},{},{}\n",
-                row.result.eval.rel_path,
+                csv_cell(&row.result.eval.rel_path),
                 block.end,
                 fmt_score(s.ari),
                 fmt_score(s.nmi),
@@ -1547,7 +1556,7 @@ small { color: #666; }
             d.seed,
             hparam_csv(&d.hparams, false),
             d.hparams.e,
-            e.rel_path,
+            csv_cell(&e.rel_path),
             e.n_rows,
             e.n_features,
             e.scores.n_eval,
@@ -1719,7 +1728,7 @@ fn write_baseline_search_reports(
             d.trial,
             d.seed,
             fmt_params(&d.detail_values),
-            e.rel_path,
+            csv_cell(&e.rel_path),
             e.n_rows,
             e.n_features,
             e.scores.n_eval,
@@ -1775,7 +1784,7 @@ fn trials_have_file(trials: &[SearchTrialRow]) -> bool {
 
 fn trial_file_csv(row: &SearchTrialRow, with_file: bool) -> String {
     if with_file {
-        format!("{},", row.file)
+        format!("{},", csv_cell(&row.file))
     } else {
         String::new()
     }
@@ -1877,7 +1886,11 @@ pub fn write_per_file_ranking(out_dir: &Path, meta: &SearchMeta) -> Result<()> {
                 (false, false) => std::cmp::Ordering::Equal,
             });
         if let Some((file, trial, kpi, params)) = best {
-            winners.push_str(&format!("{file},{trial},{},{params}\n", fmt_score(*kpi)));
+            winners.push_str(&format!(
+                "{},{trial},{},{params}\n",
+                csv_cell(file),
+                fmt_score(*kpi)
+            ));
         }
     }
     std::fs::write(out_dir.join("winners.csv"), winners)?;
@@ -2024,7 +2037,7 @@ pub fn record_einzel_search(
                 seed,
                 hparam_csv(hp, false),
                 hp.e,
-                ev.rel_path,
+                csv_cell(&ev.rel_path),
                 ev.n_rows,
                 ev.n_features,
                 ev.scores.n_eval,
@@ -2071,8 +2084,13 @@ pub fn record_einzel_search(
                 }) {
                     line
                 } else {
-                    let trial = cells.first().map(String::as_str).unwrap_or("");
-                    let rest = cells.iter().skip(1).cloned().collect::<Vec<_>>().join(",");
+                    let trial = csv_cell(cells.first().map(String::as_str).unwrap_or(""));
+                    let rest = cells
+                        .iter()
+                        .skip(1)
+                        .map(|cell| csv_cell(cell))
+                        .collect::<Vec<_>>()
+                        .join(",");
                     format!("{trial},,{rest}")
                 }
             })
@@ -2479,5 +2497,17 @@ fn escape(s: &str) -> String {
     s.replace('&', "&amp;")
         .replace('<', "&lt;")
         .replace('>', "&gt;")
+}
+
+#[cfg(test)]
+mod csv_tests {
+    use super::{csv_cell, split_csv_line};
+
+    #[test]
+    fn quoted_comma_stays_in_one_field() {
+        let path = "example/a,b.arff";
+        let line = format!("1,{},0.5", csv_cell(path));
+        assert_eq!(split_csv_line(&line), vec!["1", path, "0.5"]);
+    }
 }
 
