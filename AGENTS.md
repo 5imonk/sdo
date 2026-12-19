@@ -53,7 +53,7 @@ Für Clust-Regression nach RkNN/Cutoff: auch `cargo test -p sdostream-clust --te
 
 Dieselbe Remote [`5imonk/sdo`](https://github.com/5imonk/sdo). `main` ist die Bibliothek. Eval, Benches und die kleinen Experimente sind **Orphan-Branches** (kein gemeinsamer Verlauf mit `main`), jeweils als eigenes Worktree:
 
-- `../mtree` — eigenes Repo [`5imonk/mtree`](https://github.com/5imonk/mtree), Teil des Algorithmus (M-Tree, Live-Graph, Active-RkNN); Plan: `docs/RKNN_SDO_PLAN.md`. Workspace-Pin `path = "../mtree"`, aktuell **2.1.1**
+- `../mtree` — eigenes Repo [`5imonk/mtree`](https://github.com/5imonk/mtree), Teil des Algorithmus (M-Tree, Live-Graph, Active-RkNN); Plan: `docs/RKNN_SDO_PLAN.md`. Workspace-Pin `path = "../mtree"`, aktuell **2.1.2**
 - `../sdo-eval` — orphan `eval/standalone` (Evaluation, Dashboard)
 - `../sdo-benches` — orphan `benches/standalone` (Criterion, Phase-Profile)
 - `../sdo-cluster-metrics` — orphan `experiment/cluster_metrics`

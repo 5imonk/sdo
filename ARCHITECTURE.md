@@ -19,7 +19,7 @@ sdo/                          # Workspace
 
 `sdostream` nutzt `SdoModel` / `SdoConfig` und erweitert um Zeit, Age, Sampling und Cutoffs. `sdostream-clust` setzt χ auf dem Stream-`CutoffCache`, aktiviert den Active-kNN-Graphen und baut Cluster über ζ-gemischte Final-Cutoffs.
 
-**mtree:** Workspace-Dependency `path = "../mtree"` (aktuell **2.1.1**). Opt-in materialisierte kNN-Graphen: All-Live immer (`k_max = x`); Active-only wenn Clustering `χ` setzt.
+**mtree:** Workspace-Dependency `path = "../mtree"` (aktuell **2.1.2**). Opt-in materialisierte kNN-Graphen: All-Live immer (`k_max = x`); Active-only wenn Clustering `χ` setzt.
 
 ---
 
