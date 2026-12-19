@@ -5,6 +5,8 @@ use serde::Deserialize;
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use crate::report::{csv_cell, split_csv_line};
+
 #[derive(Debug, Clone, Deserialize)]
 pub struct ArmSpec {
     pub name: String,
@@ -261,27 +263,19 @@ pub fn write_seeds(dir: &Path, name: &str, rows: &[SeedRow]) -> Result<()> {
 pub fn take_validation(dir: &Path) -> Result<(usize, usize, Vec<SeedRow>)> {
     let search = fs::read_to_string(dir.join("search.csv")).context("search.csv")?;
     let mut lines = search.lines();
-    let header: Vec<&str> = lines
-        .next()
-        .context("search.csv header")?
-        .split(',')
-        .collect();
-    let first: Vec<&str> = lines
-        .next()
-        .context("search.csv has no trials")?
-        .split(',')
-        .collect();
+    let header = split_csv_line(lines.next().context("search.csv header")?);
+    let first = split_csv_line(lines.next().context("search.csv has no trials")?);
     let col = |name: &str| -> Result<usize> {
         header
             .iter()
-            .position(|h| *h == name)
+            .position(|h| h == name)
             .with_context(|| format!("column {name}"))
     };
     let trial_at = col("trial")?;
     let mut trial_ids = std::collections::BTreeSet::new();
     if let Ok(trial) = first
         .get(trial_at)
-        .copied()
+        .map(String::as_str)
         .unwrap_or("")
         .parse::<usize>()
     {
@@ -291,10 +285,10 @@ pub fn take_validation(dir: &Path) -> Result<(usize, usize, Vec<SeedRow>)> {
         if line.is_empty() {
             continue;
         }
-        let cells: Vec<&str> = line.split(',').collect();
+        let cells = split_csv_line(line);
         if let Ok(trial) = cells
             .get(trial_at)
-            .copied()
+            .map(String::as_str)
             .unwrap_or("")
             .parse::<usize>()
         {
@@ -305,20 +299,20 @@ pub fn take_validation(dir: &Path) -> Result<(usize, usize, Vec<SeedRow>)> {
     let mut winning: Vec<(String, usize)> = Vec::new();
     if let Ok(text) = fs::read_to_string(dir.join("winners.csv")) {
         let mut win_lines = text.lines();
-        let win_header: Vec<&str> = win_lines.next().unwrap_or("").split(',').collect();
-        let file_at = win_header.iter().position(|h| *h == "file");
-        let trial_at = win_header.iter().position(|h| *h == "trial");
+        let win_header = split_csv_line(win_lines.next().unwrap_or(""));
+        let file_at = win_header.iter().position(|h| h == "file");
+        let trial_at = win_header.iter().position(|h| h == "trial");
         if let (Some(file_at), Some(trial_at)) = (file_at, trial_at) {
             for line in win_lines {
                 if line.is_empty() {
                     continue;
                 }
-                let cells: Vec<&str> = line.split(',').collect();
+                let cells = split_csv_line(line);
                 if let (Some(file), Some(trial)) = (
                     cells.get(file_at),
                     cells.get(trial_at).and_then(|v| v.parse().ok()),
                 ) {
-                    winning.push(((*file).to_string(), trial));
+                    winning.push((file.clone(), trial));
                 }
             }
         }
@@ -334,11 +328,11 @@ pub fn take_validation(dir: &Path) -> Result<(usize, usize, Vec<SeedRow>)> {
 
     let detail = fs::read_to_string(dir.join("search_detail.csv")).context("search_detail.csv")?;
     let mut dlines = detail.lines();
-    let dheader: Vec<&str> = dlines.next().context("detail header")?.split(',').collect();
+    let dheader = split_csv_line(dlines.next().context("detail header")?);
     let dcol = |name: &str| -> Result<usize> {
         dheader
             .iter()
-            .position(|h| *h == name)
+            .position(|h| h == name)
             .with_context(|| format!("detail column {name}"))
     };
     let trial_i = dcol("trial")?;
@@ -350,9 +344,9 @@ pub fn take_validation(dir: &Path) -> Result<(usize, usize, Vec<SeedRow>)> {
     let ts_i = dcol("ts")?;
     let roc_i = dcol("outlier_roc_auc")?;
     let ap_i = dcol("outlier_ap")?;
-    let elapsed_i = dheader.iter().position(|h| *h == "elapsed_s");
-    let opt = |name: &str| dheader.iter().position(|h| *h == name);
-    let cell = |cells: &[&str], idx: usize| -> f64 {
+    let elapsed_i = dheader.iter().position(|h| h == "elapsed_s");
+    let opt = |name: &str| dheader.iter().position(|h| h == name);
+    let cell = |cells: &[String], idx: usize| -> f64 {
         cells
             .get(idx)
             .map(|v| {
@@ -365,7 +359,7 @@ pub fn take_validation(dir: &Path) -> Result<(usize, usize, Vec<SeedRow>)> {
             })
             .unwrap_or(f64::NAN)
     };
-    let cell_opt = |cells: &[&str], idx: Option<usize>| -> f64 {
+    let cell_opt = |cells: &[String], idx: Option<usize>| -> f64 {
         idx.map(|i| cell(cells, i)).unwrap_or(f64::NAN)
     };
     let mut seeds = Vec::new();
@@ -373,7 +367,7 @@ pub fn take_validation(dir: &Path) -> Result<(usize, usize, Vec<SeedRow>)> {
         if line.is_empty() {
             continue;
         }
-        let cells: Vec<&str> = line.split(',').collect();
+        let cells = split_csv_line(line);
         let row_trial: usize = cells.get(trial_i).context("detail trial")?.parse()?;
         let row_file = cells.get(file_i).context("detail file")?.to_string();
         let keep = winning
@@ -436,14 +430,6 @@ pub fn take_validation(dir: &Path) -> Result<(usize, usize, Vec<SeedRow>)> {
     }
     let trial = winning.first().map(|(_, trial)| *trial).unwrap_or(0);
     Ok((trial, n_trials, seeds))
-}
-
-fn csv_cell(value: &str) -> String {
-    if value.contains([',', '"', '\n']) {
-        format!("\"{}\"", value.replace('"', "\"\""))
-    } else {
-        value.to_string()
-    }
 }
 
 fn fmt(v: f64) -> String {

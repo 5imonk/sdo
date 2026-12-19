@@ -5,6 +5,7 @@ use std::fmt;
 use std::str::FromStr;
 
 const MAX_RESAMPLE: usize = 100;
+const MAX_GRID: usize = 1_000_000;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SearchMode {
@@ -896,6 +897,32 @@ pub fn expand_grid(space: &SearchSpace) -> Result<Vec<HParams>> {
     let outlier_refs = space.outlier_ref_ratio.grid_values()?;
     let chi_buffers = space.chi_buffer.grid_values()?;
     let es = space.e.grid_values()?;
+    let mut product = 1usize;
+    for len in [
+        ks.len(),
+        xs.len(),
+        ts.len(),
+        chis.len(),
+        zetas.len(),
+        rhos.len(),
+        rates.len(),
+        neutrals.len(),
+        max_weights.len(),
+        observe_neutrals.len(),
+        observe_max_weights.len(),
+        outlier_refs.len(),
+        chi_buffers.len(),
+        es.len(),
+    ] {
+        product = product
+            .checked_mul(len)
+            .filter(|n| *n <= MAX_GRID)
+            .ok_or_else(|| {
+                anyhow::anyhow!(
+                    "grid has more than {MAX_GRID} combinations; use --search random, tpe, or de"
+                )
+            })?;
+    }
 
     let mut out = Vec::new();
     let mut skipped = 0usize;
@@ -1214,6 +1241,28 @@ mod tests {
             e: UsizeSpec::Fixed(3),
         };
         assert!(expand_grid(&space).is_err());
+    }
+
+    #[test]
+    fn grid_product_stops_above_cap() {
+        let space = SearchSpace {
+            k: UsizeSpec::List((1..=1001).collect()),
+            x: UsizeSpec::List((1..=1001).collect()),
+            t: FloatSpec::Fixed(10.0),
+            chi: FloatSpec::Fixed(0.15),
+            zeta: FloatSpec::Fixed(0.5),
+            rho: FloatSpec::Fixed(0.1),
+            target_sampling_rate: FloatSpec::Fixed(0.2),
+            neutral_ratio: FloatSpec::Fixed(1.0),
+            max_weight: FloatSpec::Fixed(2.0),
+            observe_neutral_ratio: FloatSpec::Fixed(1.0),
+            observe_max_weight: FloatSpec::Fixed(2.0),
+            outlier_ref_ratio: FloatSpec::Fixed(5.0),
+            chi_buffer: FloatSpec::Fixed(1.0),
+            e: UsizeSpec::Fixed(3),
+        };
+        let err = expand_grid(&space).unwrap_err().to_string();
+        assert!(err.contains("1000000"), "{err}");
     }
 
     #[test]
