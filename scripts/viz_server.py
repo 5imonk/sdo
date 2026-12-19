@@ -33,6 +33,17 @@ LOG_MAX = 64_000
 FORM_STATE_MAX = 512_000
 
 
+def read_content_length(handler: SimpleHTTPRequestHandler, limit: int) -> int:
+    raw = handler.headers.get("Content-Length", "0") or "0"
+    try:
+        length = int(raw)
+    except ValueError as exc:
+        raise ValueError("Content-Length is invalid") from exc
+    if length < 0 or length > limit:
+        raise ValueError("request is too large" if length > limit else "Content-Length is invalid")
+    return length
+
+
 def data_dir() -> Path:
     return _DATA
 
@@ -1621,6 +1632,11 @@ def validate_params(body: dict) -> dict:
         raise ValueError("overwrite and archive cannot be combined")
     if params["viz"] and params["no_viz"]:
         raise ValueError("viz and no_viz cannot be combined")
+    repair = body.get("sample_repair", "full")
+    if repair not in ("full", "candidate", "frozen"):
+        raise ValueError("sample-repair must be full, candidate, or frozen")
+    params["sample_repair"] = repair
+    params["initial_points"] = clean_initial_points(body.get("initial_points"))
     trial_out = body.get("trial_out")
     if trial_out is None or trial_out == "":
         params["trial_out"] = None
@@ -1946,6 +1962,22 @@ def quote_arg(arg: str) -> str:
 
 def format_command(argv: list[str]) -> str:
     return " ".join(quote_arg(part) for part in argv)
+
+
+def clean_initial_points(raw: object) -> str:
+    if raw is None:
+        return ""
+    if not isinstance(raw, str):
+        raise ValueError("initial-points must be a path")
+    text = raw.strip().replace("\\", "/")
+    if not text:
+        return ""
+    if text.startswith("/") or text.startswith("~"):
+        raise ValueError("initial-points must be relative to the data directory")
+    parts = [part for part in text.split("/") if part]
+    if any(part == ".." for part in parts):
+        raise ValueError("initial-points must stay under the data directory")
+    return "/".join(parts)
 
 
 def clean_out_dir(raw: object) -> str:
@@ -2491,9 +2523,10 @@ class Handler(SimpleHTTPRequestHandler):
             self.end_json(200, STATE.snapshot())
             return
         if path == "/api/form":
-            length = int(self.headers.get("Content-Length", "0") or "0")
-            if length > FORM_STATE_MAX:
-                self.end_json(400, {"error": "request is too large"})
+            try:
+                length = read_content_length(self, FORM_STATE_MAX)
+            except ValueError as exc:
+                self.end_json(400, {"error": str(exc)})
                 return
             try:
                 body = json.loads(self.rfile.read(length).decode("utf-8"))
@@ -2509,9 +2542,10 @@ class Handler(SimpleHTTPRequestHandler):
             self.end_json(200, state)
             return
         if path == "/api/ui-log":
-            length = int(self.headers.get("Content-Length", "0") or "0")
-            if length > 80_000:
-                self.end_json(400, {"error": "request is too large"})
+            try:
+                length = read_content_length(self, 80_000)
+            except ValueError as exc:
+                self.end_json(400, {"error": str(exc)})
                 return
             try:
                 body = json.loads(self.rfile.read(length).decode("utf-8"))
@@ -2537,9 +2571,10 @@ class Handler(SimpleHTTPRequestHandler):
             self.end_json(200, {"report_id": report_id.strip(), "log": merged})
             return
         if path == "/api/active-trial":
-            length = int(self.headers.get("Content-Length", "0") or "0")
-            if length > 4096:
-                self.end_json(400, {"error": "request is too large"})
+            try:
+                length = read_content_length(self, 4096)
+            except ValueError as exc:
+                self.end_json(400, {"error": str(exc)})
                 return
             try:
                 body = json.loads(self.rfile.read(length).decode("utf-8"))
@@ -2566,9 +2601,10 @@ class Handler(SimpleHTTPRequestHandler):
             self.end_json(200, {"report_id": report_id.strip(), "trial": tid})
             return
         if path == "/api/trial/delete":
-            length = int(self.headers.get("Content-Length", "0") or "0")
-            if length > 4096:
-                self.end_json(400, {"error": "request is too large"})
+            try:
+                length = read_content_length(self, 4096)
+            except ValueError as exc:
+                self.end_json(400, {"error": str(exc)})
                 return
             try:
                 body = json.loads(self.rfile.read(length).decode("utf-8"))
@@ -2595,9 +2631,10 @@ class Handler(SimpleHTTPRequestHandler):
             self.end_json(200, {"report_id": report_id.strip(), "trial": tid})
             return
         if path in ("/api/report/archive", "/api/report/restore", "/api/report/delete-search", "/api/experiment/archive", "/api/experiment/restore", "/api/experiment/delete", "/api/settings"):
-            length = int(self.headers.get("Content-Length", "0") or "0")
-            if length > 8192:
-                self.end_json(400, {"error": "request is too large"})
+            try:
+                length = read_content_length(self, 8192)
+            except ValueError as exc:
+                self.end_json(400, {"error": str(exc)})
                 return
             try:
                 body = json.loads(self.rfile.read(length).decode("utf-8")) if length else {}
@@ -2672,9 +2709,10 @@ class Handler(SimpleHTTPRequestHandler):
                 self.end_json(500, {"error": str(exc)})
                 return
         if path == "/api/search/append":
-            length = int(self.headers.get("Content-Length", "0") or "0")
-            if length > 4096:
-                self.end_json(400, {"error": "request is too large"})
+            try:
+                length = read_content_length(self, 4096)
+            except ValueError as exc:
+                self.end_json(400, {"error": str(exc)})
                 return
             try:
                 body = json.loads(self.rfile.read(length).decode("utf-8"))
@@ -2704,9 +2742,10 @@ class Handler(SimpleHTTPRequestHandler):
             self.end_json(202, snap)
             return
         if path == "/api/scenario":
-            length = int(self.headers.get("Content-Length", "0") or "0")
-            if length > 1_000_000:
-                self.end_json(400, {"error": "request is too large"})
+            try:
+                length = read_content_length(self, 1_000_000)
+            except ValueError as exc:
+                self.end_json(400, {"error": str(exc)})
                 return
             try:
                 body = json.loads(self.rfile.read(length).decode("utf-8"))
@@ -2728,9 +2767,10 @@ class Handler(SimpleHTTPRequestHandler):
         if path != "/api/run":
             self.end_json(404, {"error": "unknown"})
             return
-        length = int(self.headers.get("Content-Length", "0") or "0")
-        if length > 65_536:
-            self.end_json(400, {"error": "request is too large"})
+        try:
+            length = read_content_length(self, 65_536)
+        except ValueError as exc:
+            self.end_json(400, {"error": str(exc)})
             return
         try:
             body = json.loads(self.rfile.read(length).decode("utf-8"))

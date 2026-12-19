@@ -376,7 +376,11 @@ export async function mount(root) {
     target.archiveBox.classList.toggle("on", source.archiveBox.checked);
   }
 
+  let refreshGeneration = 0;
+
   async function refresh() {
+    const generation = ++refreshGeneration;
+    const stale = () => generation !== refreshGeneration;
     if (comparePicker.reportSelect.value === reportSelect.value) {
       comparePicker.reportSelect.value = "";
       ui.compare = "";
@@ -401,15 +405,18 @@ export async function mount(root) {
       : primaryReport.id;
 
     const primaryData = await loadReportData(primaryReport);
+    if (stale()) return;
     primaryHasDetail = primaryData.hasDetail;
     showRate = hpColumns(primaryData.headers).includes("target_sampling_rate");
     if (compareReport) {
       const compareData = await loadReportData(compareReport);
+      if (stale()) return;
       showRate =
         showRate || hpColumns(compareData.headers).includes("target_sampling_rate");
     }
 
     const keySeries = await seriesFor(primaryReport, 0, readEval("hist"));
+    if (stale()) return;
     const paramKeys = keySeries.keys;
     currentKeys = paramKeys;
     const varied = varyingKeys(keySeries.trials, paramKeys);
@@ -434,12 +441,19 @@ export async function mount(root) {
     }
 
     await renderHistogram(body);
+    if (stale()) return;
     await renderScatter(body);
+    if (stale()) return;
     await renderImportance(body);
+    if (stale()) return;
     await renderRuntime(body);
+    if (stale()) return;
     await renderHeatmaps(body);
+    if (stale()) return;
     await renderParCoords(body);
+    if (stale()) return;
     if (showRate) await renderRateTables(body);
+    if (stale()) return;
     keepPlace();
     requestAnimationFrame(keepPlace);
   }

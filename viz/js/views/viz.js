@@ -87,7 +87,7 @@ export async function mount(root) {
   );
   root.appendChild(stats);
 
-  const frame = el("iframe", { className: "viz-frame", title: "Scatter" });
+  const frame = el("iframe", { className: "viz-frame", title: "Scatter", sandbox: "allow-scripts" });
   const params = el("div", { className: "viz-params" });
   root.append(frame, params);
 
