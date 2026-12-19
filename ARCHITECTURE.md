@@ -19,7 +19,7 @@ sdo/                          # Workspace
 
 `sdostream` nutzt `SdoModel` / `SdoConfig` und erweitert um Zeit, Age, Sampling und Cutoffs. `sdostream-clust` setzt χ auf dem Stream-`CutoffCache`, aktiviert den Active-kNN-Graphen und baut Cluster über ζ-gemischte Final-Cutoffs.
 
-**mtree:** Workspace-Dependency `path = "../mtree"` (aktuell **2.1.1**). Opt-in materialisierte kNN-Graphen: All-Live immer (`k_max = x`); Active-only wenn Clustering `χ` setzt.
+**mtree:** Workspace-Dependency `path = "../mtree"` (aktuell **2.1.2**). Opt-in materialisierte kNN-Graphen: All-Live immer (`k_max = x`); Active-only wenn Clustering `χ` setzt.
 
 ---
 
@@ -94,6 +94,7 @@ let scores = score_samples(&mut model, &data, n_rows, n_cols)?;
 - `knn(point, k, seed?)` — `k` nächste **live** Observer; optionaler Seed
 - `knn_active(point, k, seed?)` — bis `k` **aktive** Treffer
 - `knn_from_observer` / `knn_active_from_observer` — ab gespeichertem Observer
+- `knn_from_observer_batch` — dieselbe Live-kNN für mehrere Observer in einem mtree-Aufruf
 - `neighbors_annulus_from_observer` — Live-Observer im Band / Ball
 
 **Materialisierte Graphen (mtree Side-State):**
@@ -102,6 +103,7 @@ let scores = score_samples(&mut model, &data, n_rows, n_cols)?;
 - Active-Graph: `enable_active_knn_graph(reach)` (Clust); Membership via `sync_active_knn_graph` / `sync_active_knn_graph_members`. `reach = min(χ + buffer, n_active − 1)`, Buffer `0` bei `ζ = 1`. Graph-Cutoff liest weiter Rang `χ`.
 - `live_graph_neighbors` / `live_graph_rank_distance` — Density-O(1)
 - `active_graph_neighbors` / `active_graph_rank_distance` — Graph-χ-O(1)
+- `active_graph_neighbors_batch` — Active-Graph-Listen für mehrere Observer in einem Aufruf
 
 **Reverse-kNN (Affected-Sets):**
 
@@ -352,6 +354,7 @@ flowchart TB
 - `chi_buffer`: Wert in `(0, 1)` → `ceil(p·χ)` (mindestens 1); nichtnegative Ganzzahl → absolute Extra-Ränge (Default `1`, `0` erlaubt). Bei `ζ = 1` ist der Buffer `0` (`validate` warnt, wenn trotzdem ein Buffer gesetzt ist)
 - `reach = min(χ + buffer, n_active − 1)` mit `n_active = k − ⌊ρ·k⌋`. Active-Graph `k_max = max(reach, χ, active_x)`
 - `final(o) = ζ · graph_cutoff(o) + (1 − ζ) · median(graph_cutoff der χ Active-Nachbarn)` — Nachbarn bevorzugt aus `active_graph_neighbors`
+- `refresh_clusters` liest Graph-Cutoffs über `model_graph_cutoffs_batch` und χ-Nachbarlisten über `active_graph_neighbors_batch`
 - Kandidat, wenn einer den anderen in seiner `reach`-Liste führt. Kante zusätzlich `d < final(a) ∧ d < final(b)`
 - Cluster: iterative DFS über diese Listen, Komponenten mit Größe ≥ `e` (Default 3)
 

@@ -49,7 +49,7 @@ sdo/
 ## Requirements
 
 - Rust (stable) and Cargo
-- Sibling checkout **[mtree](https://github.com/5imonk/mtree)** at `../mtree` (workspace dep: `path = "../mtree"`, currently **2.1.1** with Live + Active RkNN graphs)
+- Sibling checkout **[mtree](https://github.com/5imonk/mtree)** at `../mtree` (workspace dep: `path = "../mtree"`, currently **2.1.2** with Live + Active RkNN graphs and batched queries)
 
 ## Quick start
 
@@ -144,7 +144,7 @@ cargo test -p sdostream --features profile
 
 ## Dependencies
 
-- **[mtree](https://github.com/5imonk/mtree)** — M-Tree (Euclidean L2); workspace path `../mtree` (≥ 2.1.1 for Live/Active RkNN)
+- **[mtree](https://github.com/5imonk/mtree)** — M-Tree (Euclidean L2); workspace path `../mtree` (≥ 2.1.2 for Live/Active RkNN and batched queries)
 - `sdostream` → `sdo`; `sdostream-clust` → `sdostream`
 - `rayon`, `rand`, `rand_chacha`, `thiserror`
 

@@ -260,6 +260,26 @@ impl SdoModel {
         self.live.active_graph_neighbors(obs, limit)
     }
 
+    /// Batched k-NN from stored observers. Result length matches `obs`; unknown → `None`.
+    pub fn knn_from_observer_batch(
+        &self,
+        obs: &[ObserverIndex],
+        k_neighbors: usize,
+        include_self: bool,
+    ) -> Vec<Option<Vec<(ObserverIndex, f64)>>> {
+        self.live
+            .knn_from_observer_batch(obs, k_neighbors, include_self)
+    }
+
+    /// Batched Active-graph neighbors. Result length matches `obs`; unknown / cold graph → `None`.
+    pub fn active_graph_neighbors_batch(
+        &self,
+        obs: &[ObserverIndex],
+        limit: usize,
+    ) -> Vec<Option<Vec<(ObserverIndex, f64)>>> {
+        self.live.active_graph_neighbors_batch(obs, limit)
+    }
+
     /// Reverse-kNN over live observers.
     pub fn rknn(&self, point: &[f64], k: usize) -> Option<Vec<(ObserverIndex, f64)>> {
         self.live.rknn(point, k)
