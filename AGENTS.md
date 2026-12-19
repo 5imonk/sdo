@@ -28,7 +28,7 @@ rust/
 | `../sdo-ipw-sampling` | `experiment/ipw-sampling` | Isolated Python IPW observer-sampling experiment |
 | `../mtree` | `main` on `5imonk/mtree` | M-Tree, Live graph, Active RkNN graph |
 
-Path dependencies of this tree point at `../sdo/crates/sdostream-clust` and `../sdo/crates/sdostream`. The `sdo` workspace pins `mtree` with `path = "../mtree"` (currently **2.1.1**, Live and Active RkNN). Do not silently switch either dependency to git.
+Path dependencies of this tree point at `../sdo/crates/sdostream-clust` and `../sdo/crates/sdostream`. The `sdo` workspace pins `mtree` with `path = "../mtree"` (currently **2.1.2**, Live, Active RkNN, and batched queries). Do not silently switch either dependency to git.
 
 **mtree is part of the algorithm.** Observer coordinates are M-Tree keys. kNN queries, the All-Live graph (`k_max = x`), and the Active-RkNN graph (clustering, `k_max = reach` once χ is set) come from that crate. Replace, cutoff invalidation, and graph refresh go through its RkNN API. Semantics: [`../sdo/ARCHITECTURE.md`](../sdo/ARCHITECTURE.md), [`../sdo/AGENTS.md`](../sdo/AGENTS.md), [`../mtree/docs/RKNN_SDO_PLAN.md`](../mtree/docs/RKNN_SDO_PLAN.md). Do not patch the mtree API from this tree; changes belong in `../mtree` and stay on the local path version.
 

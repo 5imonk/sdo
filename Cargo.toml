@@ -36,7 +36,7 @@ rand_chacha = "0.3"
 optimizer = { version = "1", features = ["sobol"] }
 rayon = "1"
 
-# sdo itself depends on the sibling checkout ../mtree (2.1.1, Live + Active RkNN).
+# sdo itself depends on the sibling checkout ../mtree (2.1.2, Live + Active RkNN + batched queries).
 
 [dev-dependencies]
 iai-callgrind = "0.16"

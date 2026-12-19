@@ -41,8 +41,8 @@ fn prefix() -> Prefix {
 }
 
 fn setup_sdo() -> (SdoStreamClust, Vec<f64>) {
-    let config = SdoStreamClustConfig::new(MODEL_SIZE, 8, 0.1, SEED, 200.0, N_FEATURES, 0.2, 1.0)
-        .with_target_sampling_rate(2.0);
+    let mut config = SdoStreamClustConfig::new(MODEL_SIZE, 8, 0.1, SEED, 200.0, N_FEATURES, 0.2, 1.0);
+    config.stream = config.stream.with_target_sampling_rate(2.0);
     let model = SdoStreamClust::new(config).expect("sdo config");
     (model, prefix().features)
 }

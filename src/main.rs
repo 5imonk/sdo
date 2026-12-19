@@ -1358,36 +1358,34 @@ fn eval_file_with_preds(
     let mut config =
         SdoStreamClustConfig::new(hp.k, hp.x, hp.rho, seed, hp.t, n_features, hp.chi, hp.zeta)
             .with_e(hp.e)
-            .with_target_sampling_rate(hp.target_sampling_rate)
-            .with_sample_neutral_ratio(hp.neutral_ratio)
-            .with_sample_max_weight(hp.max_weight)
-            .with_observe_neutral_ratio(hp.observe_neutral_ratio)
-            .with_observe_max_weight(hp.observe_max_weight)
             .with_chi_buffer(hp.chi_buffer)
             .with_label_outliers(args.label_outliers)
             .with_weight_labels_by_fit(args.weight_labels_by_fit);
+    let (weighted_sampling, weighted_observe) = args.ipw_flags();
     config.stream = config
         .stream
-        .clone()
+        .with_target_sampling_rate(hp.target_sampling_rate)
+        .with_sample_neutral_ratio(hp.neutral_ratio)
+        .with_sample_max_weight(hp.max_weight)
+        .with_observe_neutral_ratio(hp.observe_neutral_ratio)
+        .with_observe_max_weight(hp.observe_max_weight)
         .with_outlier_score_mode(args.outlier_score.to_lib())
         .with_absolute_outlier_agg(args.absolute_outlier_agg.to_lib())
         .with_relative_outlier_agg(args.relative_outlier_agg.to_lib())
         .with_outlier_ref_prob(args.outlier_ref_prob)
-        .with_outlier_ref_ratio(hp.outlier_ref_ratio);
-    let (weighted_sampling, weighted_observe) = args.ipw_flags();
-    config = config
+        .with_outlier_ref_ratio(hp.outlier_ref_ratio)
         .with_importance_weighted_sampling(weighted_sampling)
         .with_importance_weighted_observe(weighted_observe)
         .with_sample_repair(args.sample_repair.to_lib())
         .with_sample_ratio_agg(args.ratio_agg.to_lib())
         .with_observe_ratio_agg(args.observe_ratio_agg.to_lib());
     if let Some(init_path) = &args.initial_points {
-        config = config.with_initial(initial_spec(
+        config.stream = config.stream.with_initial(initial_spec(
             init_path, hp.k, n_features, &col_min, &col_max,
         )?);
     }
     if let Some(mode) = batch_mode(args)? {
-        config = config.with_batch_mode(mode);
+        config.stream = config.stream.with_batch_mode(mode);
     }
 
     let mut model = SdoStreamClust::new(config).context("construct SdoStreamClust")?;

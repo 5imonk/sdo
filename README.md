@@ -22,7 +22,7 @@ sdostream-clust = { git = "https://github.com/5imonk/sdo.git", branch = "main" }
 
 The library ref must include `learn_with_observer_scatter` / `observer_scatter_snapshot`.
 
-`sdo` depends on the sibling checkout `../mtree` (`path` in the sdo workspace, currently **2.1.1** with Live and Active RkNN graphs). This tree does not pin or patch `mtree` itself.
+`sdo` depends on the sibling checkout `../mtree` (`path` in the sdo workspace, currently **2.1.2** with Live and Active RkNN graphs and batched queries). This tree does not pin or patch `mtree` itself.
 
 ## Build & run
 
