@@ -1,4 +1,4 @@
-/** One KPI list for settings, search, and the report views. */
+/** One KPI list for settings, search, reports, and visualization. */
 
 export const CLUSTER_FAVORITE_CAP = 5;
 export const OUTLIER_FAVORITE_CAP = 3;
@@ -18,23 +18,23 @@ export const KPI_CATALOG = [
   kpi("ts", "TS", "ts", "sdostream-c", true),
   kpi("homogeneity", "Homogeneity", "", "sdostream-c", false, ["median_homogeneity", "homogeneity"]),
   kpi("completeness", "Completeness", "", "sdostream-c", false, ["median_completeness", "completeness"]),
-  kpi("h_ari", "Horizon ARI", "h-ari", "sdostream-c", true),
-  kpi("h_nmi", "Horizon NMI", "h-nmi", "sdostream-c", true),
-  kpi("h_purity", "Horizon purity", "h-purity", "sdostream-c", true),
-  kpi("h_v_measure", "Horizon V", "h-v-measure", "sdostream-c", true),
-  kpi("h_macro_f1", "Horizon F1", "h-macro-f1", "sdostream-c", true),
-  kpi("h_ami", "Horizon AMI", "h-ami", "sdostream-c", true),
-  kpi("h_cmm", "Horizon CMM", "h-cmm", "sdostream-c", true),
-  kpi("h_homogeneity", "Horizon homogeneity", "", "sdostream-c", false, ["median_h_homogeneity", "h_homogeneity"]),
-  kpi("h_completeness", "Horizon completeness", "", "sdostream-c", false, ["median_h_completeness", "h_completeness"]),
+  kpi("h_ari", "h-ARI", "h-ari", "sdostream-c", true),
+  kpi("h_nmi", "h-NMI", "h-nmi", "sdostream-c", true),
+  kpi("h_purity", "h-Purity", "h-purity", "sdostream-c", true),
+  kpi("h_v_measure", "h-V-measure", "h-v-measure", "sdostream-c", true),
+  kpi("h_macro_f1", "h-Macro-F1", "h-macro-f1", "sdostream-c", true),
+  kpi("h_ami", "h-AMI", "h-ami", "sdostream-c", true),
+  kpi("h_cmm", "h-CMM", "h-cmm", "sdostream-c", true),
+  kpi("h_homogeneity", "h-Homogeneity", "", "sdostream-c", false, ["median_h_homogeneity", "h_homogeneity"]),
+  kpi("h_completeness", "h-Completeness", "", "sdostream-c", false, ["median_h_completeness", "h_completeness"]),
   kpi("outlier_roc_auc", "ROC-AUC", "outlier-roc-auc", "sdostream", true),
   kpi("outlier_ap", "AP", "outlier-ap", "sdostream", true),
   kpi("outlier_p_at_k", "P@k", "outlier-p-at-k", "sdostream", true),
   kpi("outlier_tpr_at_fpr", "TPR@FPR", "outlier-tpr-at-fpr", "sdostream", true),
-  kpi("h_outlier_roc_auc", "Horizon ROC", "h-outlier-roc-auc", "sdostream", true),
-  kpi("h_outlier_ap", "Horizon AP", "h-outlier-ap", "sdostream", true),
-  kpi("h_outlier_p_at_k", "Horizon P@k", "h-outlier-p-at-k", "sdostream", true),
-  kpi("h_outlier_tpr_at_fpr", "Horizon TPR", "h-outlier-tpr-at-fpr", "sdostream", true),
+  kpi("h_outlier_roc_auc", "h-ROC-AUC", "h-outlier-roc-auc", "sdostream", true),
+  kpi("h_outlier_ap", "h-AP", "h-outlier-ap", "sdostream", true),
+  kpi("h_outlier_p_at_k", "h-P@k", "h-outlier-p-at-k", "sdostream", true),
+  kpi("h_outlier_tpr_at_fpr", "h-TPR@FPR", "h-outlier-tpr-at-fpr", "sdostream", true),
 ];
 
 function kpi(key, label, cli, family, rank, columns) {

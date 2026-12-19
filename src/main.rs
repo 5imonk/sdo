@@ -3980,7 +3980,7 @@ fn main() -> Result<()> {
     prepare_trial_folder(&write_root, true)?;
     fs::create_dir_all(&write_root).with_context(|| format!("mkdir {}", write_root.display()))?;
 
-    if !is_cluster_stream(&args.algorithm) {
+    if !is_cluster_stream(&args.algorithm) && args.algorithm != "sdostream" {
         return run_baseline_einzel(&args, &files, &report_root, &trial, &write_root);
     }
 

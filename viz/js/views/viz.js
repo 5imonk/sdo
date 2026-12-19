@@ -1,7 +1,8 @@
 import { el } from "../charts.js";
+import { favoriteEntries, loadFavorites } from "../kpis.js";
 import { VIZ_MODES, viewTitle } from "../modes.js";
 import { paramLine } from "../params.js";
-import { reportFilterBar } from "../report-path.js";
+import { classifyReport, reportFilterBar } from "../report-path.js";
 
 const PICK_KEY = "sdo-viz-pick";
 
@@ -46,6 +47,10 @@ export async function mount(root) {
     return;
   }
 
+  const favorites = await loadFavorites();
+  const clusterFavorites = favoriteEntries(favorites, "sdostream-c");
+  const outlierFavorites = favoriteEntries(favorites, "sdostream");
+
   const picker = reportFilterBar(el, playable.map((item) => item.report), { reportLabel: "Report" });
   const reportSelect = picker.reportSelect;
   const trialSelect = el("select", { className: "kpi-select" });
@@ -53,39 +58,60 @@ export async function mount(root) {
 
   const stats = el("div", { className: "stats" });
   const statNodes = {};
-  function statGroup(title, items, share) {
+  function statGroup(title) {
     const values = el("div", { className: "group-stats" });
-    for (const [key, label] of items) {
-      const value = el("div", { className: "value", text: "–" });
-      statNodes[key] = value;
-      values.appendChild(el("div", { className: "stat" }, [el("div", { className: "label", text: label }), value]));
-    }
     const group = el("div", { className: "stat-group" }, [
       el("div", { className: "group-label", text: title }),
       values,
     ]);
-    group.style.setProperty("--share", String(share));
+    group.style.setProperty("--share", "1");
     return group;
   }
+  const clusterGroup = statGroup("Cluster / Label");
+  const outlierGroup = statGroup("Outlier");
   stats.append(
-    statGroup("Cluster / Label", [
-      ["ari", "ARI"],
-      ["nmi", "NMI"],
-      ["purity", "Purity"],
-      ["ts", "TS"],
-    ], 5),
+    clusterGroup,
     el("div", { className: "stat-group", style: "--share: 4" }, [
       el("div", { className: "group-label", text: "Run" }),
       el("div", { className: "group-stats" }, [
         el("div", { className: "stat" }, [el("div", { className: "label", text: "Trial" }), trialSelect]),
       ]),
     ]),
-    statGroup("Outlier", [
-      ["roc", "ROC AUC"],
-      ["ap", "AP"],
-    ], 3)
+    outlierGroup
   );
   root.appendChild(stats);
+
+  function fillGroup(group, items) {
+    const values = group.querySelector(".group-stats");
+    values.replaceChildren();
+    for (const item of items) {
+      if (!statNodes[item.key]) statNodes[item.key] = el("div", { className: "value", text: "–" });
+      values.appendChild(
+        el("div", { className: "stat" }, [el("div", { className: "label", text: item.label }), statNodes[item.key]])
+      );
+    }
+    group.hidden = items.length === 0;
+    group.style.setProperty("--share", String(Math.max(items.length, 1)));
+  }
+
+  function isOutlierReport(report, trial) {
+    if (classifyReport(report.id).algorithm === "sdostream") return true;
+    const algorithm = trial?.algorithm || report.replay?.algorithm;
+    return algorithm === "sdostream" || trial?.task === "outlier";
+  }
+
+  function outlierScoresOn(report, trial) {
+    if (isOutlierReport(report, trial)) return true;
+    const flag = trial?.label_outliers ?? report.replay?.label_outliers;
+    return flag !== false && flag !== "false";
+  }
+
+  function layoutFor(report, trial) {
+    const clusterOn = Boolean(report) && !isOutlierReport(report, trial);
+    const outlierOn = Boolean(report) && outlierScoresOn(report, trial);
+    fillGroup(clusterGroup, clusterOn ? clusterFavorites : []);
+    fillGroup(outlierGroup, outlierOn ? outlierFavorites : []);
+  }
 
   const frame = el("iframe", { className: "viz-frame", title: "Scatter", sandbox: "allow-scripts" });
   const params = el("div", { className: "viz-params" });
@@ -124,12 +150,10 @@ export async function mount(root) {
     }
     const trial = item.trials.find((row) => String(row.trial) === trialSelect.value) || item.trials[0];
     if (trial) trialSelect.value = String(trial.trial);
-    statNodes.ari.textContent = fmt(trial?.mean_ari);
-    statNodes.nmi.textContent = fmt(trial?.mean_nmi);
-    statNodes.purity.textContent = fmt(trial?.mean_purity);
-    statNodes.ts.textContent = fmt(trial?.mean_ts ?? trial?.median_ts);
-    statNodes.roc.textContent = fmt(trial?.mean_outlier_roc_auc ?? trial?.median_outlier_roc_auc);
-    statNodes.ap.textContent = fmt(trial?.mean_outlier_ap ?? trial?.median_outlier_ap);
+    layoutFor(item.report, trial);
+    for (const [key, node] of Object.entries(statNodes)) {
+      node.textContent = fmt(metricValue(trial, key));
+    }
     params.textContent = paramLine(trial, item.report.replay, "   ");
     const scatter = trial?.scatters?.[0];
     frame.src = scatter ? `/${scatter}` : "about:blank";
@@ -163,7 +187,20 @@ export async function mount(root) {
   show();
 }
 
+function firstFilled(...values) {
+  for (const value of values) {
+    if (value != null && value !== "") return value;
+  }
+  return null;
+}
+
+function metricValue(row, name) {
+  if (!row) return null;
+  return firstFilled(row[`median_${name}`], row[`mean_${name}`], row[`kpi_${name}`], row[name]);
+}
+
 function fmt(value) {
+  if (value == null || value === "") return "–";
   const n = Number(value);
   return Number.isFinite(n) ? n.toFixed(3) : "–";
 }

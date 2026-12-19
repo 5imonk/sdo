@@ -51,7 +51,7 @@ Static dashboard, English, no npm. Server: `python3 scripts/viz_server.py` → `
 | `#results` | Single runs and search trials. The list and the search chart stay sorted by the ranking metric; the star does not clear that sort. KPI blocks and columns are the favorite KPIs and follow Clustering or Outlier. Archive, restore, or delete a search |
 | `#experiments` | KPI table, runtime, and the distribution of trials until the winner. Folder and dataset filter the tables and charts. Repeats of one run stay in the file. Datasets from one start stay one experiment. Archive, restore, or delete an experiment |
 | `#searchspace` | `search.csv`: importance, runtime, comparison by dataset or algorithm |
-| `#viz` | Scatter player of a finished trial |
+| `#viz` | Scatter player of a finished trial. KPI blocks are the favorite KPIs and follow Clustering or Outlier, same as `#results`. |
 | `#settings` | Paths for data and reports. KPI favorites are their own section: a star per Clustering KPI (at most 5) and per Outlier KPI (at most 3) |
 
 The navigation has four links: Evaluation, Reports, Visualization, Settings. The hashes above stay as modes of those four surfaces.
