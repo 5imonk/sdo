@@ -229,9 +229,14 @@ export async function mount(root) {
   });
   paintSearchFamily();
   const searchTitle = el("h3", { text: "Search" });
+  const searchFileSelect = el("select");
+  const searchFileWrap = el("div", { className: "control", hidden: true }, [
+    el("label", { text: "File" }),
+    searchFileSelect,
+  ]);
   const searchWrap = el("div", { className: "chart-wrap" }, [
     el("div", { className: "chart-head" }, [
-      el("span", { className: "panel-head" }, [searchTitle, el("span", { className: "place-chips" }, [familyCluster, familyOutlier])]),
+      el("span", { className: "panel-head" }, [searchTitle, searchFileWrap, el("span", { className: "place-chips" }, [familyCluster, familyOutlier])]),
       el("div", { className: "chart-toggle-row" }, [
         el("div", { className: "chart-toggle-group" }, searchMetricBtns),
         el("div", { className: "chart-toggle-group" }, [searchBarBtn, searchBoxBtn]),
@@ -308,7 +313,8 @@ export async function mount(root) {
     if (!searchPlot) return;
     const view = searchSlice(searchPlot, searchMetrics, rankKey);
     const limited = searchMetrics.length > 1 && searchPlot.labels.length > 40;
-    searchTitle.textContent = limited ? "Search — best 40" : "Search";
+    const fileBit = !searchFileWrap.hidden && searchFile ? ` · ${searchFile}` : "";
+    searchTitle.textContent = `${limited ? "Search — best 40" : "Search"}${fileBit}`;
     const ctx = searchCanvas.getContext("2d");
     if (searchView === "box") {
       searchChart = boxChart(ctx, { labels: view.labels, datasets: view.boxes, yTitle: "Score" });
@@ -501,15 +507,28 @@ export async function mount(root) {
       const loaded = await loadCsv(`/${report.search}`);
       let rows = loaded.rows;
       const files = [...new Set(rows.map((row) => row.file).filter(Boolean))];
+      searchFileSelect.replaceChildren();
       if (files.length > 1) {
         if (!files.includes(searchFile)) searchFile = files[0];
+        for (const file of files) {
+          searchFileSelect.appendChild(el("option", { value: file, text: file }));
+        }
+        searchFileSelect.value = searchFile;
+        searchFileWrap.hidden = false;
         rows = rows.filter((row) => row.file === searchFile);
         searchTitle.textContent = `Search · ${searchFile}`;
       } else {
+        searchFile = files[0] || "";
+        searchFileWrap.hidden = true;
         searchTitle.textContent = "Search";
       }
       const labels = rows.map((row) => String(row.trial));
-      const detailRows = await loadSearchDetail(report.search);
+      let detailRows = await loadSearchDetail(report.search);
+      if (searchFile && files.length > 1) {
+        detailRows = detailRows.filter((row) => String(row.file) === searchFile);
+      } else if (files.length === 1) {
+        detailRows = detailRows.filter((row) => !row.file || String(row.file) === files[0]);
+      }
       const boxes = boxStatsFromDetails(detailRows);
       const metricPoint = (row, name) => {
         const stat = boxes.get(String(row.trial))?.[name];
@@ -1153,6 +1172,12 @@ export async function mount(root) {
 
   select.addEventListener("change", () => {
     persistResultsReport(select.value);
+    show(select.value).catch((err) => {
+      preview.textContent = String(err);
+    });
+  });
+  searchFileSelect.addEventListener("change", () => {
+    searchFile = searchFileSelect.value;
     show(select.value).catch((err) => {
       preview.textContent = String(err);
     });

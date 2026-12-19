@@ -685,8 +685,17 @@ def drop_search_trial(folder: Path, trial: str) -> None:
         lines = path.read_text(encoding="utf-8").splitlines(keepends=True)
         if not lines:
             continue
+        header = next(csv.reader([lines[0].rstrip("\r\n")]), [])
+        try:
+            trial_at = header.index("trial")
+        except ValueError:
+            trial_at = 0
         kept = [lines[0]]
-        kept.extend(line for line in lines[1:] if line.split(",", 1)[0].strip() != want)
+        for line in lines[1:]:
+            cells = next(csv.reader([line.rstrip("\r\n")]), [])
+            got = cells[trial_at].strip() if trial_at < len(cells) else ""
+            if got != want:
+                kept.append(line)
         path.write_text("".join(kept), encoding="utf-8")
 
 

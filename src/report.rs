@@ -7,6 +7,36 @@ use std::path::{Path, PathBuf};
 use crate::grid::{mean_std, pick_metric, repeat_reduce, HParams, RankMetric, RepeatAgg, SearchMode};
 use crate::metrics::{ClusterScores, HorizonMeans};
 
+/// Split one CSV line. Fields stay unquoted in this writer.
+fn split_csv_line(line: &str) -> Vec<String> {
+    let mut cells = Vec::new();
+    let mut cur = String::new();
+    let mut quoted = false;
+    let mut chars = line.chars().peekable();
+    while let Some(ch) = chars.next() {
+        if quoted {
+            if ch == '"' {
+                if chars.peek() == Some(&'"') {
+                    chars.next();
+                    cur.push('"');
+                } else {
+                    quoted = false;
+                }
+            } else {
+                cur.push(ch);
+            }
+        } else if ch == '"' {
+            quoted = true;
+        } else if ch == ',' {
+            cells.push(std::mem::take(&mut cur));
+        } else {
+            cur.push(ch);
+        }
+    }
+    cells.push(cur);
+    cells
+}
+
 #[derive(Clone)]
 pub struct PointEval {
     pub rel_path: String,
@@ -408,6 +438,8 @@ pub struct TrialKpi {
 
 pub struct SearchTrialRow {
     pub trial: usize,
+    /// Set when TPE/DE scored this trial on one file. Empty for grid/random.
+    pub file: String,
     pub hparams: HParams,
     /// Baseline draw, parallel to [`SearchMeta::param_columns`]. Empty for SDO.
     pub param_values: Vec<f64>,
@@ -1275,10 +1307,8 @@ pub fn write_search_reports(
     if !meta.param_columns.is_empty() {
         return write_baseline_search_reports(out_dir, trials, details, meta, prior_detail);
     }
-    let mut csv = format!(
-        "trial,k,x,t,chi,zeta,rho,target_sampling_rate,neutral_ratio,max_weight,observe_neutral_ratio,observe_max_weight,outlier_ref_ratio,chi_buffer,e,n_files,mean_ari,std_ari,mean_nmi,std_nmi,mean_purity,std_purity,median_ari,min_ari,max_ari,median_nmi,min_nmi,max_nmi,median_purity,min_purity,max_purity,mean_ts,std_ts,median_ts,min_ts,max_ts,median_outlier_roc_auc,median_outlier_ap,mean_n_unassigned,elapsed_s,elapsed_min,elapsed_max,kpi_ari,kpi_nmi,kpi_purity,kpi_ts,kpi_outlier_roc_auc,kpi_outlier_ap,{}\n",
-        ExtraScores::header_suffix()
-    );
+    let with_file = trials_have_file(trials);
+    let mut csv = search_csv_header_for(with_file);
     let mut md = String::from("# SDOstream-clust hyperparameter search\n\n");
     md.push_str(&format!(
         "Mode: `{}` · metric: `{}` · trials: `{}` · search-seed: `{}` · log-scale: `{}` · window: `{}` · score-offset: `{}` · seed: `{}` · n-repeats: `{}` · batch-mode: `{}` · chunk-size: `{}` · weighted_sampling: `{}` · weighted_observe: `{}` · sample_repair: `{}` · ratio_agg: `{}` · observe_ratio_agg: `{}` · outlier_score: `{}` · absolute_outlier_agg: `{}` · relative_outlier_agg: `{}` · outlier_ref_prob: `{}` · label_outliers: `{}` · weight_labels_by_fit: `{}` · reverse_warmup: `{}` · repeat_agg: `{}` · repeat_agg_param: `{}`\n\n",
@@ -1362,8 +1392,9 @@ small { color: #666; }
 
     for t in trials {
         csv.push_str(&format!(
-            "{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{}\n",
+            "{},{}{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{}\n",
             t.trial,
+            trial_file_csv(t, with_file),
             hparam_csv(&t.hparams, false),
             t.hparams.e,
             t.n_files,
@@ -1562,7 +1593,7 @@ small { color: #666; }
     fs::write(out_dir.join("search_detail.csv"), detail)?;
     fs::write(out_dir.join("search.md"), md)?;
     fs::write(out_dir.join("search.html"), html)?;
-    write_per_file_ranking(out_dir, meta.metric)?;
+    write_per_file_ranking(out_dir, meta)?;
     Ok(())
 }
 
@@ -1579,8 +1610,10 @@ fn write_baseline_search_reports(
     } else {
         meta.detail_columns.join(",")
     };
+    let with_file = trials_have_file(trials);
+    let file_col = if with_file { "file," } else { "" };
     let mut csv = format!(
-        "trial,{params},n_files,mean_ari,std_ari,mean_nmi,std_nmi,mean_purity,std_purity,median_ari,min_ari,max_ari,median_nmi,min_nmi,max_nmi,median_purity,min_purity,max_purity,mean_ts,std_ts,median_ts,min_ts,max_ts,median_outlier_roc_auc,median_outlier_ap,mean_n_unassigned,elapsed_s,elapsed_min,elapsed_max,kpi_ari,kpi_nmi,kpi_purity,kpi_ts,kpi_outlier_roc_auc,kpi_outlier_ap,{extra}\n",
+        "trial,{file_col}{params},n_files,mean_ari,std_ari,mean_nmi,std_nmi,mean_purity,std_purity,median_ari,min_ari,max_ari,median_nmi,min_nmi,max_nmi,median_purity,min_purity,max_purity,mean_ts,std_ts,median_ts,min_ts,max_ts,median_outlier_roc_auc,median_outlier_ap,mean_n_unassigned,elapsed_s,elapsed_min,elapsed_max,kpi_ari,kpi_nmi,kpi_purity,kpi_ts,kpi_outlier_roc_auc,kpi_outlier_ap,{extra}\n",
         params = params,
         extra = ExtraScores::header_suffix(),
     );
@@ -1618,8 +1651,9 @@ fn write_baseline_search_reports(
 
     for t in trials {
         csv.push_str(&format!(
-            "{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{}\n",
+            "{},{}{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{}\n",
             t.trial,
+            trial_file_csv(t, with_file),
             fmt_params(&t.param_values),
             t.n_files,
             fmt_score(t.mean_ari),
@@ -1711,7 +1745,7 @@ fn write_baseline_search_reports(
     fs::write(out_dir.join("search_detail.csv"), detail)?;
     fs::write(out_dir.join("search.md"), md)?;
     fs::write(out_dir.join("search.html"), html)?;
-    write_per_file_ranking(out_dir, meta.metric)?;
+    write_per_file_ranking(out_dir, meta)?;
     Ok(())
 }
 
@@ -1724,128 +1758,105 @@ fn fmt_params(values: &[f64]) -> String {
 }
 
 fn search_csv_header() -> String {
+    search_csv_header_for(false)
+}
+
+fn search_csv_header_for(with_file: bool) -> String {
+    let file = if with_file { "file," } else { "" };
     format!(
-        "trial,k,x,t,chi,zeta,rho,target_sampling_rate,neutral_ratio,max_weight,observe_neutral_ratio,observe_max_weight,outlier_ref_ratio,chi_buffer,e,n_files,mean_ari,std_ari,mean_nmi,std_nmi,mean_purity,std_purity,median_ari,min_ari,max_ari,median_nmi,min_nmi,max_nmi,median_purity,min_purity,max_purity,mean_ts,std_ts,median_ts,min_ts,max_ts,median_outlier_roc_auc,median_outlier_ap,mean_n_unassigned,elapsed_s,elapsed_min,elapsed_max,kpi_ari,kpi_nmi,kpi_purity,kpi_ts,kpi_outlier_roc_auc,kpi_outlier_ap,{}\n",
+        "trial,{file}k,x,t,chi,zeta,rho,target_sampling_rate,neutral_ratio,max_weight,observe_neutral_ratio,observe_max_weight,outlier_ref_ratio,chi_buffer,e,n_files,mean_ari,std_ari,mean_nmi,std_nmi,mean_purity,std_purity,median_ari,min_ari,max_ari,median_nmi,min_nmi,max_nmi,median_purity,min_purity,max_purity,mean_ts,std_ts,median_ts,min_ts,max_ts,median_outlier_roc_auc,median_outlier_ap,mean_n_unassigned,elapsed_s,elapsed_min,elapsed_max,kpi_ari,kpi_nmi,kpi_purity,kpi_ts,kpi_outlier_roc_auc,kpi_outlier_ap,{}\n",
         ExtraScores::header_suffix()
     )
+}
+
+fn trials_have_file(trials: &[SearchTrialRow]) -> bool {
+    trials.iter().any(|row| !row.file.is_empty())
+}
+
+fn trial_file_csv(row: &SearchTrialRow, with_file: bool) -> String {
+    if with_file {
+        format!("{},", row.file)
+    } else {
+        String::new()
+    }
 }
 
 fn metric_detail_column(metric: RankMetric) -> &'static str {
     metric.csv_key()
 }
 
-/// One row per file and trial, plus `winners.csv` with the best trial of each file.
-pub fn write_per_file_ranking(out_dir: &Path, metric: RankMetric) -> Result<()> {
+fn parse_csv_score(raw: &str) -> f64 {
+    let text = raw.trim();
+    if text.is_empty() || text.eq_ignore_ascii_case("n/a") || text.eq_ignore_ascii_case("nan") {
+        f64::NAN
+    } else {
+        text.parse().unwrap_or(f64::NAN)
+    }
+}
+
+/// Best trial of each file in `winners.csv`. Does not rewrite `search.csv`.
+pub fn write_per_file_ranking(out_dir: &Path, meta: &SearchMeta) -> Result<()> {
     let text = match std::fs::read_to_string(out_dir.join("search_detail.csv")) {
         Ok(text) => text,
         Err(_) => return Ok(()),
     };
     let mut lines = text.lines();
-    let header: Vec<&str> = lines.next().unwrap_or("").split(',').collect();
-    let col = |name: &str| header.iter().position(|h| *h == name);
+    let header = split_csv_line(lines.next().unwrap_or(""));
+    let col = |name: &str| header.iter().position(|h| h == name);
     let Some(trial_i) = col("trial") else {
         return Ok(());
     };
     let Some(file_i) = col("file") else {
         return Ok(());
     };
-    let Some(score_i) = col(metric_detail_column(metric)) else {
+    let Some(score_i) = col(metric_detail_column(meta.metric)) else {
         return Ok(());
     };
-    let elapsed_i = col("elapsed_s");
+    let seed_i = col("seed");
     let param_end = file_i;
-    let param_start = col("seed").map(|i| i + 1).unwrap_or(1);
-    let score_names = [
-        "ari",
-        "nmi",
-        "purity",
-        "ts",
-        "outlier_roc_auc",
-        "outlier_ap",
-    ];
-    let score_idx: Vec<Option<usize>> = score_names.iter().map(|name| col(name)).collect();
-    let mut groups: Vec<((String, usize), Vec<Vec<f64>>, Vec<f64>, Vec<String>)> = Vec::new();
+    let param_start = seed_i.map(|i| i + 1).unwrap_or(1);
+    let repeat_agg = RepeatAgg::parse(&meta.repeat_agg).unwrap_or(RepeatAgg::PenalizedMedian);
+    let mut groups: Vec<((String, usize), BTreeMap<u64, Vec<f64>>, Vec<String>)> = Vec::new();
     for line in lines {
         if line.is_empty() {
             continue;
         }
-        let cells: Vec<&str> = line.split(',').collect();
-        let file = cells.get(file_i).unwrap_or(&"").to_string();
+        let cells = split_csv_line(line);
+        let file = cells.get(file_i).cloned().unwrap_or_default();
         let trial: usize = cells.get(trial_i).and_then(|v| v.parse().ok()).unwrap_or(0);
-        let _score: f64 = cells
-            .get(score_i)
-            .and_then(|v| v.parse().ok())
-            .unwrap_or(f64::NAN);
-        let elapsed: f64 = elapsed_i
+        let seed: u64 = seed_i
             .and_then(|i| cells.get(i))
             .and_then(|v| v.parse().ok())
+            .unwrap_or(0);
+        let score = cells
+            .get(score_i)
+            .map(|v| parse_csv_score(v))
             .unwrap_or(f64::NAN);
         let params: Vec<String> = cells
             .get(param_start..param_end)
             .unwrap_or(&[])
-            .iter()
-            .map(|v| (*v).to_string())
-            .collect();
-        let scores: Vec<f64> = score_idx
-            .iter()
-            .map(|idx| {
-                idx.and_then(|i| cells.get(i))
-                    .and_then(|v| v.parse().ok())
-                    .unwrap_or(f64::NAN)
-            })
-            .collect();
+            .to_vec();
         if let Some(group) = groups
             .iter_mut()
             .find(|item| item.0 == (file.clone(), trial))
         {
-            group.1.push(scores);
-            group.2.push(elapsed);
+            group.1.entry(seed).or_default().push(score);
         } else {
-            groups.push(((file, trial), vec![scores], vec![elapsed], params));
+            let mut by_seed = BTreeMap::new();
+            by_seed.insert(seed, vec![score]);
+            groups.push(((file, trial), by_seed, params));
         }
     }
-    let param_names: Vec<&str> = header.get(param_start..param_end).unwrap_or(&[]).to_vec();
-    let mut csv = String::from("file,trial,");
-    csv.push_str(&param_names.join(","));
-    csv.push_str(",n_files,median_ari,min_ari,max_ari,median_nmi,min_nmi,max_nmi,median_purity,min_purity,max_purity,median_ts,min_ts,max_ts,median_outlier_roc_auc,median_outlier_ap,elapsed_s,kpi\n");
+    let param_names: Vec<String> = header.get(param_start..param_end).unwrap_or(&[]).to_vec();
     let mut ranked: Vec<(String, usize, f64, String)> = Vec::new();
-    for ((file, trial), samples, elapsed, params) in &groups {
-        let mut stats = Vec::new();
-        for name_i in 0..score_names.len() {
-            let values: Vec<f64> = samples.iter().map(|row| row[name_i]).collect();
-            let (median, min, max) = crate::grid::median_min_max(&values);
-            stats.push((median, min, max));
-        }
-        let finite_elapsed: Vec<f64> = elapsed.iter().copied().filter(|v| v.is_finite()).collect();
-        let elapsed_s = if finite_elapsed.is_empty() {
-            f64::NAN
-        } else {
-            finite_elapsed.iter().sum::<f64>() / finite_elapsed.len() as f64
-        };
-        let kpi = stats
-            .get(
-                score_names
-                    .iter()
-                    .position(|n| *n == metric_detail_column(metric))
-                    .unwrap_or(0),
-            )
-            .map(|item| item.0)
-            .unwrap_or(f64::NAN);
-        let mut line = format!("{},{},", file, trial);
-        line.push_str(&params.join(","));
-        line.push_str(",1");
-        for (name, (median, min, max)) in score_names.iter().zip(stats.iter()) {
-            if *name == "outlier_roc_auc" || *name == "outlier_ap" {
-                line.push_str(&format!(",{median}"));
-            } else {
-                line.push_str(&format!(",{median},{min},{max}"));
-            }
-        }
-        line.push_str(&format!(",{elapsed_s:.4},{kpi}\n"));
-        csv.push_str(&line);
+    for ((file, trial), by_seed, params) in &groups {
+        let seed_means: Vec<f64> = by_seed
+            .values()
+            .map(|values| mean_std(values).0)
+            .collect();
+        let kpi = repeat_reduce(&seed_means, repeat_agg, meta.repeat_agg_param);
         ranked.push((file.clone(), *trial, kpi, params.join(",")));
     }
-    std::fs::write(out_dir.join("search.csv"), csv)?;
     let mut files_seen: Vec<String> = Vec::new();
     for (file, _, _, _) in &ranked {
         if !files_seen.iter().any(|item| item == file) {
@@ -1859,9 +1870,14 @@ pub fn write_per_file_ranking(out_dir: &Path, metric: RankMetric) -> Result<()> 
         let best = ranked
             .iter()
             .filter(|row| row.0 == file)
-            .max_by(|a, b| a.2.partial_cmp(&b.2).unwrap_or(std::cmp::Ordering::Equal));
+            .max_by(|a, b| match (a.2.is_finite(), b.2.is_finite()) {
+                (true, true) => a.2.partial_cmp(&b.2).unwrap_or(std::cmp::Ordering::Equal),
+                (true, false) => std::cmp::Ordering::Greater,
+                (false, true) => std::cmp::Ordering::Less,
+                (false, false) => std::cmp::Ordering::Equal,
+            });
         if let Some((file, trial, kpi, params)) = best {
-            winners.push_str(&format!("{file},{trial},{kpi},{params}\n"));
+            winners.push_str(&format!("{file},{trial},{},{params}\n", fmt_score(*kpi)));
         }
     }
     std::fs::write(out_dir.join("winners.csv"), winners)?;
@@ -2031,10 +2047,39 @@ pub fn record_einzel_search(
         }
     }
 
+    let search_header = fs::read_to_string(out_dir.join("search.csv"))
+        .ok()
+        .and_then(|text| text.lines().next().map(str::to_string))
+        .unwrap_or_default();
+    let trial_at = trial_column(&search_header);
     let mut rows = data_lines(&out_dir.join("search.csv"));
-    rows.retain(|line| trial_field(line) != trial);
+    rows.retain(|line| trial_field_at(line, trial_at) != trial);
     rows.push(summary.trim_end().to_string());
-    let header = search_csv_header();
+    let with_file = fs::read_to_string(out_dir.join("search.csv"))
+        .ok()
+        .and_then(|text| text.lines().next().map(str::to_string))
+        .is_some_and(|header| split_csv_line(&header).iter().any(|name| name == "file"));
+    let header = search_csv_header_for(with_file);
+    let rows: Vec<String> = if with_file {
+        rows.into_iter()
+            .map(|line| {
+                let cells = split_csv_line(&line);
+                if cells.get(1).is_some_and(|cell| {
+                    cell.parse::<usize>().is_err()
+                        && !cell.is_empty()
+                        && cell.parse::<f64>().is_err()
+                }) {
+                    line
+                } else {
+                    let trial = cells.first().map(String::as_str).unwrap_or("");
+                    let rest = cells.iter().skip(1).cloned().collect::<Vec<_>>().join(",");
+                    format!("{trial},,{rest}")
+                }
+            })
+            .collect()
+    } else {
+        rows
+    };
     write_csv(&out_dir.join("search.csv"), &header, &rows)?;
 
     let mut details = data_lines(&out_dir.join("search_detail.csv"));
@@ -2093,18 +2138,27 @@ pub fn load_prior_trials(path: &Path) -> Result<Vec<SearchTrialRow>> {
     let Some(header) = lines.next() else {
         return Ok(Vec::new());
     };
-    let names: Vec<&str> = header.split(',').map(str::trim).collect();
+    let names: Vec<String> = split_csv_line(header)
+        .into_iter()
+        .map(|name| name.trim().to_string())
+        .collect();
     let n_files_at = names
         .iter()
-        .position(|name| *name == "n_files")
+        .position(|name| name == "n_files")
         .context("search.csv ohne Spalte n_files")?;
     let mut rows = Vec::new();
     for line in lines {
         if line.trim().is_empty() {
             continue;
         }
-        let cells: Vec<&str> = line.split(',').collect();
-        let trial_text = cells.first().copied().unwrap_or("").trim();
+        let cells = split_csv_line(line);
+        let trial_text = names
+            .iter()
+            .position(|name| name == "trial")
+            .and_then(|idx| cells.get(idx))
+            .map(String::as_str)
+            .unwrap_or("")
+            .trim();
         if trial_text.starts_with('e') {
             continue;
         }
@@ -2114,13 +2168,13 @@ pub fn load_prior_trials(path: &Path) -> Result<Vec<SearchTrialRow>> {
         let at = |name: &str| -> f64 {
             names
                 .iter()
-                .position(|col| *col == name)
+                .position(|col| col == name)
                 .and_then(|idx| cells.get(idx))
                 .and_then(|raw| raw.trim().parse().ok())
                 .unwrap_or(f64::NAN)
         };
         let at_usize = |name: &str| -> usize { at(name).round().max(0.0) as usize };
-        let sdo = names.get(1).copied() == Some("k");
+        let sdo = names.iter().any(|name| name == "k");
         let hparams = if sdo {
             HParams {
                 k: at_usize("k"),
@@ -2174,14 +2228,27 @@ pub fn load_prior_trials(path: &Path) -> Result<Vec<SearchTrialRow>> {
             Vec::new()
         } else {
             cells
-                .get(1..n_files_at)
+                .get(if names.iter().any(|name| name == "file") {
+                    2
+                } else {
+                    1
+                }..n_files_at)
                 .unwrap_or(&[])
                 .iter()
                 .map(|raw| raw.trim().parse().unwrap_or(f64::NAN))
                 .collect()
         };
+        let file = names
+            .iter()
+            .position(|name| name == "file")
+            .and_then(|idx| cells.get(idx))
+            .map(String::as_str)
+            .unwrap_or("")
+            .trim()
+            .to_string();
         rows.push(SearchTrialRow {
             trial,
+            file,
             hparams,
             param_values,
             n_files: at_usize("n_files"),
@@ -2233,8 +2300,23 @@ pub fn prior_detail_lines(path: &Path) -> Vec<String> {
         .collect()
 }
 
-fn trial_field(line: &str) -> &str {
-    line.split(',').next().unwrap_or("").trim()
+fn trial_field(line: &str) -> String {
+    trial_field_at(line, None)
+}
+
+fn trial_field_at(line: &str, trial_at: Option<usize>) -> String {
+    let cells = split_csv_line(line);
+    let idx = trial_at.unwrap_or(0);
+    cells
+        .get(idx)
+        .map(|cell| cell.trim().to_string())
+        .unwrap_or_default()
+}
+
+fn trial_column(header: &str) -> Option<usize> {
+    split_csv_line(header)
+        .iter()
+        .position(|name| name.trim() == "trial")
 }
 
 fn data_lines(path: &Path) -> Vec<String> {
@@ -2249,9 +2331,14 @@ fn data_lines(path: &Path) -> Vec<String> {
 }
 
 fn einzel_data_lines(path: &Path) -> Vec<String> {
+    let header = fs::read_to_string(path)
+        .ok()
+        .and_then(|text| text.lines().next().map(str::to_string))
+        .unwrap_or_default();
+    let trial_at = trial_column(&header);
     data_lines(path)
         .into_iter()
-        .filter(|line| trial_field(line).starts_with('e'))
+        .filter(|line| trial_field_at(line, trial_at).starts_with('e'))
         .collect()
 }
 
@@ -2280,9 +2367,14 @@ fn write_csv(path: &Path, header: &str, rows: &[String]) -> Result<()> {
 }
 
 fn refresh_einzel_section(out_dir: &Path, rows: &[String]) -> Result<()> {
+    let header_line = fs::read_to_string(out_dir.join("search.csv"))
+        .ok()
+        .and_then(|text| text.lines().next().map(str::to_string))
+        .unwrap_or_else(search_csv_header);
+    let trial_at = trial_column(&header_line);
     let einzel: Vec<&String> = rows
         .iter()
-        .filter(|line| trial_field(line).starts_with('e'))
+        .filter(|line| trial_field_at(line, trial_at).starts_with('e'))
         .collect();
     let mut md_rows = String::from(
         "\n<!-- einzel -->\n\n## Single runs\n\nKPI runs with repeats. Visualization runs are not listed; their runtime is not a KPI.\n\n| trial | k | x | t | median ARI | median NMI | median purity | elapsed |\n|---:|---:|---:|---:|---:|---:|---:|---:|\n",
@@ -2290,18 +2382,40 @@ fn refresh_einzel_section(out_dir: &Path, rows: &[String]) -> Result<()> {
     let mut html_rows = String::from(
         "\n<!-- einzel -->\n<h2>Single runs</h2><p>KPI runs with repeats. Visualization runs are not listed.</p><table><thead><tr><th>trial</th><th>k</th><th>x</th><th>t</th><th>median ARI</th><th>median NMI</th><th>median purity</th><th>elapsed</th></tr></thead><tbody>",
     );
+    let names = split_csv_line(header_line.trim());
+    let cell = |col: &[String], name: &str| -> String {
+        names
+            .iter()
+            .position(|item| item == name)
+            .and_then(|idx| col.get(idx).cloned())
+            .unwrap_or_default()
+    };
     for line in &einzel {
-        let col: Vec<&str> = line.split(',').collect();
-        if col.len() < 29 {
+        let col = split_csv_line(line);
+        if names.iter().position(|name| name == "elapsed_s").is_none() {
             continue;
         }
         md_rows.push_str(&format!(
             "| {} | {} | {} | {} | {} | {} | {} | {} |\n",
-            col[0], col[1], col[2], col[3], col[18], col[21], col[24], col[28]
+            cell(&col, "trial"),
+            cell(&col, "k"),
+            cell(&col, "x"),
+            cell(&col, "t"),
+            cell(&col, "median_ari"),
+            cell(&col, "median_nmi"),
+            cell(&col, "median_purity"),
+            cell(&col, "elapsed_s"),
         ));
         html_rows.push_str(&format!(
             "<tr><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td></tr>",
-            col[0], col[1], col[2], col[3], col[18], col[21], col[24], col[28]
+            escape(&cell(&col, "trial")),
+            escape(&cell(&col, "k")),
+            escape(&cell(&col, "x")),
+            escape(&cell(&col, "t")),
+            escape(&cell(&col, "median_ari")),
+            escape(&cell(&col, "median_nmi")),
+            escape(&cell(&col, "median_purity")),
+            escape(&cell(&col, "elapsed_s")),
         ));
     }
     html_rows.push_str("</tbody></table>\n");
@@ -2366,3 +2480,4 @@ fn escape(s: &str) -> String {
         .replace('<', "&lt;")
         .replace('>', "&gt;")
 }
+

@@ -221,7 +221,31 @@ pub fn take_validation(dir: &Path) -> Result<(usize, usize, Vec<SeedRow>)> {
             .position(|h| *h == name)
             .with_context(|| format!("column {name}"))
     };
-    let n_trials = 1 + lines.filter(|line| !line.is_empty()).count();
+    let trial_at = col("trial")?;
+    let mut trial_ids = std::collections::BTreeSet::new();
+    if let Ok(trial) = first
+        .get(trial_at)
+        .copied()
+        .unwrap_or("")
+        .parse::<usize>()
+    {
+        trial_ids.insert(trial);
+    }
+    for line in lines {
+        if line.is_empty() {
+            continue;
+        }
+        let cells: Vec<&str> = line.split(',').collect();
+        if let Ok(trial) = cells
+            .get(trial_at)
+            .copied()
+            .unwrap_or("")
+            .parse::<usize>()
+        {
+            trial_ids.insert(trial);
+        }
+    }
+    let n_trials = trial_ids.len();
     let mut winning: Vec<(String, usize)> = Vec::new();
     if let Ok(text) = fs::read_to_string(dir.join("winners.csv")) {
         let mut win_lines = text.lines();
