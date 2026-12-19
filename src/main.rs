@@ -2131,6 +2131,7 @@ fn eval_trial_across_files(
     let mean_n_unassigned = file_unassigned.iter().sum::<f64>() / file_unassigned.len() as f64;
     Some(SearchTrialRow {
         trial: trial_no,
+        file: String::new(),
         hparams: *hp,
         param_values: Vec::new(),
         n_files: file_order.len(),
@@ -2476,6 +2477,7 @@ fn run_baseline_search_into(
         let (mean_ts, std_ts) = mean_std(&file_ts);
         Some(SearchTrialRow {
             trial: trial_no,
+            file: String::new(),
             hparams: placeholder_hparams(),
             param_values: params.columns().to_vec(),
             n_files: file_order.len(),
@@ -2589,7 +2591,10 @@ fn run_baseline_search_into(
                             params,
                             &mut details,
                         ) {
-                            Some(row) => {
+                            Some(mut row) => {
+                                if files.len() > 1 {
+                                    row.file = rel_display(&args.data_dir, &files[index]);
+                                }
                                 let score = row.rank_kpi(args.metric);
                                 scored.push((params.clone(), row));
                                 Ok(Some(score))
@@ -2622,7 +2627,10 @@ fn run_baseline_search_into(
                             params,
                             &mut details,
                         ) {
-                            Some(row) => {
+                            Some(mut row) => {
+                                if files.len() > 1 {
+                                    row.file = rel_display(&args.data_dir, &files[index]);
+                                }
                                 let score = row.rank_kpi(args.metric);
                                 scored.push((params.clone(), row));
                                 Ok(Some(score))
@@ -2760,6 +2768,7 @@ fn optimizer_stop_label(mode: SearchMode, reason: stop::StopReason) -> String {
 fn clone_trial(row: &SearchTrialRow) -> SearchTrialRow {
     SearchTrialRow {
         trial: row.trial,
+        file: row.file.clone(),
         hparams: row.hparams,
         param_values: row.param_values.clone(),
         n_files: row.n_files,
@@ -2948,7 +2957,10 @@ fn run_search_into(
                             &mut details,
                             holdout,
                         ) {
-                            Some(row) => {
+                            Some(mut row) => {
+                                if files.len() > 1 {
+                                    row.file = rel_display(&args.data_dir, file);
+                                }
                                 let score = row.rank_kpi(args.metric);
                                 trial_rows.push(row);
                                 Ok(Some(score))
@@ -2984,7 +2996,10 @@ fn run_search_into(
                             &mut details,
                             holdout,
                         ) {
-                            Some(row) => {
+                            Some(mut row) => {
+                                if files.len() > 1 {
+                                    row.file = rel_display(&args.data_dir, file);
+                                }
                                 let score = row.rank_kpi(args.metric);
                                 trial_rows.push(row);
                                 Ok(Some(score))

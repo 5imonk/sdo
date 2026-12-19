@@ -78,6 +78,20 @@ def _concat(paths: list[Path], dest: Path) -> None:
         _write_rows(dest, header, rows)
 
 
+def _rank_metric(dest_dir: Path, template_paths: list[Path]) -> str:
+    for folder in [dest_dir, *[path.parent for path in template_paths]]:
+        md = folder / "search.md"
+        if not md.is_file():
+            continue
+        for line in md.read_text(encoding="utf-8").splitlines():
+            if "metric:" in line:
+                for part in line.split("·"):
+                    part = part.strip()
+                    if part.startswith("metric:"):
+                        return part.split(":", 1)[1].strip().strip("`")
+    return "ari"
+
+
 def _rescore(detail_paths: list[Path], template_paths: list[Path], dest_dir: Path) -> None:
     header: list[str] = []
     details: list[dict[str, str]] = []
@@ -96,27 +110,33 @@ def _rescore(detail_paths: list[Path], template_paths: list[Path], dest_dir: Pat
         return
     _write_rows(dest_dir / "search_detail.csv", header, details)
 
-    template: dict[str, dict[str, str]] = {}
+    template: dict[tuple[str, str], dict[str, str]] = {}
     search_header: list[str] = []
+    keyed_by_file = False
     for path in template_paths:
         if not path.is_file():
             continue
         fields, rows = _read_rows(path)
         if not search_header:
             search_header = fields
+            keyed_by_file = "file" in fields
         for row in rows:
-            template.setdefault(row.get("trial", ""), row)
+            key = (row.get("file", "") if keyed_by_file else "", row.get("trial", ""))
+            template.setdefault(key, row)
     if not search_header:
         return
 
-    by_trial: dict[str, list[dict[str, str]]] = defaultdict(list)
+    by_trial: dict[tuple[str, str], list[dict[str, str]]] = defaultdict(list)
     for row in details:
-        by_trial[row.get("trial", "")].append(row)
+        key = (row.get("file", "") if keyed_by_file else "", row.get("trial", ""))
+        by_trial[key].append(row)
 
     scored: list[dict[str, str]] = []
-    for trial, rows in by_trial.items():
-        base = dict(template.get(trial) or {})
+    for (file, trial), rows in by_trial.items():
+        base = dict(template.get((file, trial)) or {})
         base.setdefault("trial", trial)
+        if keyed_by_file:
+            base.setdefault("file", file)
         seeds = sorted({row.get("seed", "") for row in rows})
         files = []
         for row in rows:
@@ -147,6 +167,14 @@ def _rescore(detail_paths: list[Path], template_paths: list[Path], dest_dir: Pat
         base["median_outlier_ap"] = f"{_median(per_seed['outlier_ap']):.6g}"
         base["kpi_outlier_roc_auc"] = base["median_outlier_roc_auc"]
         base["kpi_outlier_ap"] = base["median_outlier_ap"]
+        metric_key = _rank_metric(dest_dir, template_paths).replace("-", "_")
+        if metric_key not in per_seed and any(metric_key in row for row in rows):
+            seed_vals = []
+            for seed in seeds:
+                seed_rows = [row for row in rows if row.get("seed") == seed]
+                seed_vals.append(_mean_std([_num(row.get(metric_key, "")) for row in seed_rows])[0])
+            base[f"median_{metric_key}"] = f"{_median(seed_vals):.6g}"
+            base[f"kpi_{metric_key}"] = base[f"median_{metric_key}"]
         mean_elapsed, _ = _mean_std(elapsed)
         finite_elapsed = [v for v in elapsed if math.isfinite(v)]
         base["elapsed_s"] = f"{mean_elapsed:.4f}"
@@ -154,8 +182,14 @@ def _rescore(detail_paths: list[Path], template_paths: list[Path], dest_dir: Pat
         base["elapsed_max"] = f"{(max(finite_elapsed) if finite_elapsed else math.nan):.4f}"
         scored.append(base)
 
+    metric_key = _rank_metric(dest_dir, template_paths).replace("-", "_")
+
     def kpi(row: dict[str, str]) -> float:
-        return _num(row.get("kpi_ari", "nan"))
+        for name in (f"kpi_{metric_key}", f"median_{metric_key}", metric_key, "kpi_ari"):
+            value = _num(row.get(name, "nan"))
+            if math.isfinite(value):
+                return value
+        return math.nan
 
     scored.sort(key=kpi, reverse=True)
     _write_rows(dest_dir / "search.csv", search_header, scored)

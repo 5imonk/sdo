@@ -15,7 +15,7 @@ A new control or a later redesign is recorded here first. The code follows this 
 | `path-row` | A directory path, wide enough to read, with Browse. | Settings |
 | `button.star` | Include or favorite one item. A favorite group stops at its cap and keeps at least one. | Search fields; KPI favorites in Settings |
 | `radio-row` | A small fixed choice. | on/off, sampling, batch, algorithm |
-| `select` in a `control` | A choice with too many options for a radio row. | Ranking metric |
+| `select` in a `control` | A choice with too many options for a radio row. | Ranking metric; the file of a TPE or DE search with `--glob` |
 | `details` / `summary` | A collapsed group. Hide fields that do not belong to the task instead of building a second group beside it. | Stream, scores, experiment |
 | `summary.with-choice` | Chips directly beside the heading text. | Task, search, stream, outlier score, complementarity, KPI |
 | `spec-row` | Search space of one parameter: fixed, list, or range. | Analysis and Search |
