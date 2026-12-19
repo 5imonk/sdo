@@ -160,25 +160,80 @@ pub struct SeedRow {
     pub ts: f64,
     pub roc: f64,
     pub ap: f64,
+    pub homogeneity: f64,
+    pub completeness: f64,
+    pub v_measure: f64,
+    pub macro_f1: f64,
+    pub ami: f64,
+    pub cmm: f64,
+    pub outlier_p_at_k: f64,
+    pub outlier_tpr_at_fpr: f64,
+    pub h_ari: f64,
+    pub h_nmi: f64,
+    pub h_purity: f64,
+    pub h_homogeneity: f64,
+    pub h_completeness: f64,
+    pub h_v_measure: f64,
+    pub h_macro_f1: f64,
+    pub h_ami: f64,
+    pub h_cmm: f64,
+    pub h_outlier_roc_auc: f64,
+    pub h_outlier_ap: f64,
+    pub h_outlier_p_at_k: f64,
+    pub h_outlier_tpr_at_fpr: f64,
     pub elapsed_s: f64,
     /// Trial index at which this file's winning hyperparameters were found.
     /// Set on validation rows. `None` on the test step.
     pub trials_to_best: Option<usize>,
 }
 
+const SEED_KPI_TAIL: &str = "homogeneity,completeness,v_measure,macro_f1,ami,cmm,outlier_p_at_k,outlier_tpr_at_fpr,h_ari,h_nmi,h_purity,h_homogeneity,h_completeness,h_v_measure,h_macro_f1,h_ami,h_cmm,h_outlier_roc_auc,h_outlier_ap,h_outlier_p_at_k,h_outlier_tpr_at_fpr";
+
+impl SeedRow {
+    fn kpi_tail(&self) -> String {
+        [
+            self.homogeneity,
+            self.completeness,
+            self.v_measure,
+            self.macro_f1,
+            self.ami,
+            self.cmm,
+            self.outlier_p_at_k,
+            self.outlier_tpr_at_fpr,
+            self.h_ari,
+            self.h_nmi,
+            self.h_purity,
+            self.h_homogeneity,
+            self.h_completeness,
+            self.h_v_measure,
+            self.h_macro_f1,
+            self.h_ami,
+            self.h_cmm,
+            self.h_outlier_roc_auc,
+            self.h_outlier_ap,
+            self.h_outlier_p_at_k,
+            self.h_outlier_tpr_at_fpr,
+        ]
+        .into_iter()
+        .map(fmt)
+        .collect::<Vec<_>>()
+        .join(",")
+    }
+}
+
 pub fn write_seeds(dir: &Path, name: &str, rows: &[SeedRow]) -> Result<()> {
     fs::create_dir_all(dir)?;
     let validation = name == "validation.csv";
     let mut csv = if validation {
-        String::from(
-            "file,seed,ari,nmi,purity,ts,outlier_roc_auc,outlier_ap,elapsed_s,trials_to_best\n",
+        format!(
+            "file,seed,ari,nmi,purity,ts,outlier_roc_auc,outlier_ap,{SEED_KPI_TAIL},elapsed_s,trials_to_best\n"
         )
     } else {
-        String::from("file,seed,ari,nmi,purity,ts,outlier_roc_auc,outlier_ap,elapsed_s\n")
+        format!("file,seed,ari,nmi,purity,ts,outlier_roc_auc,outlier_ap,{SEED_KPI_TAIL},elapsed_s\n")
     };
     for row in rows {
         csv.push_str(&format!(
-            "{},{},{},{},{},{},{},{},{}",
+            "{},{},{},{},{},{},{},{},{},{}",
             csv_cell(&row.file),
             row.seed,
             fmt(row.ari),
@@ -187,6 +242,7 @@ pub fn write_seeds(dir: &Path, name: &str, rows: &[SeedRow]) -> Result<()> {
             fmt(row.ts),
             fmt(row.roc),
             fmt(row.ap),
+            row.kpi_tail(),
             fmt(row.elapsed_s),
         ));
         if validation {
@@ -295,11 +351,22 @@ pub fn take_validation(dir: &Path) -> Result<(usize, usize, Vec<SeedRow>)> {
     let roc_i = dcol("outlier_roc_auc")?;
     let ap_i = dcol("outlier_ap")?;
     let elapsed_i = dheader.iter().position(|h| *h == "elapsed_s");
+    let opt = |name: &str| dheader.iter().position(|h| *h == name);
     let cell = |cells: &[&str], idx: usize| -> f64 {
         cells
             .get(idx)
-            .and_then(|v| v.parse().ok())
+            .map(|v| {
+                let text = v.trim();
+                if text.is_empty() || text.eq_ignore_ascii_case("n/a") {
+                    f64::NAN
+                } else {
+                    text.parse().unwrap_or(f64::NAN)
+                }
+            })
             .unwrap_or(f64::NAN)
+    };
+    let cell_opt = |cells: &[&str], idx: Option<usize>| -> f64 {
+        idx.map(|i| cell(cells, i)).unwrap_or(f64::NAN)
     };
     let mut seeds = Vec::new();
     for line in dlines {
@@ -328,9 +395,28 @@ pub fn take_validation(dir: &Path) -> Result<(usize, usize, Vec<SeedRow>)> {
             ts: cell(&cells, ts_i),
             roc: cell(&cells, roc_i),
             ap: cell(&cells, ap_i),
-            elapsed_s: elapsed_i
-                .and_then(|idx| cells.get(idx).and_then(|v| v.parse().ok()))
-                .unwrap_or(f64::NAN),
+            homogeneity: cell_opt(&cells, opt("homogeneity")),
+            completeness: cell_opt(&cells, opt("completeness")),
+            v_measure: cell_opt(&cells, opt("v_measure")),
+            macro_f1: cell_opt(&cells, opt("macro_f1")),
+            ami: cell_opt(&cells, opt("ami")),
+            cmm: cell_opt(&cells, opt("cmm")),
+            outlier_p_at_k: cell_opt(&cells, opt("outlier_p_at_k")),
+            outlier_tpr_at_fpr: cell_opt(&cells, opt("outlier_tpr_at_fpr")),
+            h_ari: cell_opt(&cells, opt("h_ari")),
+            h_nmi: cell_opt(&cells, opt("h_nmi")),
+            h_purity: cell_opt(&cells, opt("h_purity")),
+            h_homogeneity: cell_opt(&cells, opt("h_homogeneity")),
+            h_completeness: cell_opt(&cells, opt("h_completeness")),
+            h_v_measure: cell_opt(&cells, opt("h_v_measure")),
+            h_macro_f1: cell_opt(&cells, opt("h_macro_f1")),
+            h_ami: cell_opt(&cells, opt("h_ami")),
+            h_cmm: cell_opt(&cells, opt("h_cmm")),
+            h_outlier_roc_auc: cell_opt(&cells, opt("h_outlier_roc_auc")),
+            h_outlier_ap: cell_opt(&cells, opt("h_outlier_ap")),
+            h_outlier_p_at_k: cell_opt(&cells, opt("h_outlier_p_at_k")),
+            h_outlier_tpr_at_fpr: cell_opt(&cells, opt("h_outlier_tpr_at_fpr")),
+            elapsed_s: cell_opt(&cells, elapsed_i),
             trials_to_best,
         });
     }
