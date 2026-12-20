@@ -320,7 +320,13 @@ export async function mount(root) {
     let scoreByTrial;
     const notes = [];
     if (data.hasDetail) {
-      scoreByTrial = scoresFromDetail(data.detailRows, spec.metric, spec.agg, spec.aggParamValue);
+      scoreByTrial = scoresFromDetail(
+        data.detailRows,
+        spec.metric,
+        spec.agg,
+        spec.aggParamValue,
+        data.searchRows
+      );
     } else {
       scoreByTrial = scoresFromSearch(data.searchRows, spec.metric);
       notes.push(`${data.report.id}: no search_detail, falling back to search.csv`);

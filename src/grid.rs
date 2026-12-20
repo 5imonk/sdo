@@ -271,6 +271,15 @@ impl RankMetric {
         let _ = self;
         1.0
     }
+
+    /// Lowest value this KPI can take. Skipped repeats are filled with this floor.
+    /// ARI, AMI, and temporal silhouette can be negative; the other ranking scores sit in `[0, 1]`.
+    pub fn floor(self) -> f64 {
+        match self {
+            Self::Ari | Self::HAri | Self::Ami | Self::HAmi | Self::Ts => -1.0,
+            _ => 0.0,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -1145,6 +1154,89 @@ pub fn repeat_reduce(xs: &[f64], agg: RepeatAgg, param: f64) -> f64 {
     }
 }
 
+/// Append `fill` until `xs` has `n` values. Existing values stay in front.
+pub fn pad_repeats(xs: &[f64], n: usize, fill: f64) -> Vec<f64> {
+    let mut out: Vec<f64> = xs.iter().copied().filter(|v| v.is_finite()).collect();
+    while out.len() < n {
+        out.push(fill);
+    }
+    out
+}
+
+/// Aggregator after filling missing repeats with `fill`.
+pub fn repeat_reduce_padded(
+    observed: &[f64],
+    n: usize,
+    fill: f64,
+    agg: RepeatAgg,
+    param: f64,
+) -> f64 {
+    repeat_reduce(&pad_repeats(observed, n, fill), agg, param)
+}
+
+/// Upper bound of the n-repeat KPI if every missing seed lands in `[floor, ceiling]`.
+/// Always at least as large as any feasible completion.
+pub fn repeat_optimistic_bound(
+    observed: &[f64],
+    n: usize,
+    agg: RepeatAgg,
+    param: f64,
+    floor: f64,
+    ceiling: f64,
+) -> f64 {
+    let finite: Vec<f64> = observed.iter().copied().filter(|v| v.is_finite()).collect();
+    if finite.is_empty() {
+        return f64::NAN;
+    }
+    if n == 0 {
+        return f64::NAN;
+    }
+    if finite.len() >= n {
+        return repeat_reduce(&finite, agg, param);
+    }
+    match agg {
+        RepeatAgg::Cvar => repeat_reduce_padded(&finite, n, ceiling, agg, param),
+        RepeatAgg::PenalizedMedian => {
+            if param <= 1.0 {
+                repeat_reduce_padded(&finite, n, ceiling, agg, param)
+            } else {
+                median_min_max(&pad_repeats(&finite, n, ceiling)).0
+            }
+        }
+        RepeatAgg::MeanStd | RepeatAgg::LowerBound => {
+            let max_mean = max_mean_fill(&finite, n, ceiling);
+            let min_std = min_std_fill(&finite, n, floor, ceiling);
+            if agg == RepeatAgg::MeanStd {
+                max_mean - param * min_std
+            } else {
+                max_mean - param * min_std / (n as f64).sqrt()
+            }
+        }
+    }
+}
+
+fn max_mean_fill(observed: &[f64], n: usize, ceiling: f64) -> f64 {
+    let missing = n.saturating_sub(observed.len()) as f64;
+    (observed.iter().sum::<f64>() + missing * ceiling) / n as f64
+}
+
+/// Smallest sample std after placing every missing value in `[floor, ceiling]`.
+/// The minimum sits at one shared value: the observed mean, clipped to the range.
+fn min_std_fill(observed: &[f64], n: usize, floor: f64, ceiling: f64) -> f64 {
+    if n <= 1 {
+        return 0.0;
+    }
+    let missing = n.saturating_sub(observed.len());
+    if missing == 0 {
+        return mean_std(observed).1;
+    }
+    let mean_obs = observed.iter().sum::<f64>() / observed.len() as f64;
+    let centre = mean_obs.clamp(floor, ceiling);
+    let mut filled = observed.to_vec();
+    filled.extend(std::iter::repeat(centre).take(missing));
+    mean_std(&filled).1
+}
+
 pub fn pick_metric(
     metric: RankMetric,
     ari: f64,
@@ -1469,6 +1561,89 @@ mod tests {
         assert!((repeat_reduce(&xs, RepeatAgg::LowerBound, 1.0) - bound).abs() < 1e-12);
         assert_eq!(repeat_reduce(&[0.4], RepeatAgg::Cvar, 0.25), 0.4);
         assert!(repeat_reduce(&[f64::NAN], RepeatAgg::MeanStd, 0.5).is_nan());
+    }
+
+    #[test]
+    fn ranking_metric_floors_match_the_signed_scores() {
+        assert_eq!(RankMetric::Ari.floor(), -1.0);
+        assert_eq!(RankMetric::HAmi.floor(), -1.0);
+        assert_eq!(RankMetric::Ts.floor(), -1.0);
+        assert_eq!(RankMetric::Nmi.floor(), 0.0);
+        assert_eq!(RankMetric::Cmm.floor(), 0.0);
+        assert_eq!(RankMetric::OutlierRocAuc.floor(), 0.0);
+        assert_eq!(RankMetric::Ari.ceiling(), 1.0);
+    }
+
+    fn fill_missing(observed: &[f64], missing: &[f64]) -> Vec<f64> {
+        let mut xs = observed.to_vec();
+        xs.extend_from_slice(missing);
+        xs
+    }
+
+    #[test]
+    fn optimistic_bound_covers_every_feasible_completion() {
+        let observed = [0.15, 0.22, 0.18];
+        let n = 5;
+        let floor = 0.0;
+        let ceiling = 1.0;
+        let cases = [
+            (RepeatAgg::PenalizedMedian, 0.0),
+            (RepeatAgg::PenalizedMedian, 0.4),
+            (RepeatAgg::PenalizedMedian, 1.5),
+            (RepeatAgg::MeanStd, 0.5),
+            (RepeatAgg::MeanStd, 2.0),
+            (RepeatAgg::Cvar, 0.25),
+            (RepeatAgg::Cvar, 1.0),
+            (RepeatAgg::LowerBound, 1.0),
+        ];
+        let grid = [0.0, 0.25, 0.5, 0.75, 1.0];
+        for (agg, param) in cases {
+            let bound = repeat_optimistic_bound(&observed, n, agg, param, floor, ceiling);
+            let pess = repeat_reduce_padded(&observed, n, floor, agg, param);
+            assert!(
+                pess <= bound + 1e-12,
+                "{agg:?} {param}: pessimistic {pess} > bound {bound}"
+            );
+            for &a in &grid {
+                for &b in &grid {
+                    let kpi = repeat_reduce(&fill_missing(&observed, &[a, b]), agg, param);
+                    assert!(
+                        kpi <= bound + 1e-12,
+                        "{agg:?} {param}: completion {kpi} > bound {bound} ({a}, {b})"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn mean_std_ceiling_fill_is_not_always_the_maximum() {
+        let observed = [0.0, 0.0];
+        let n = 3;
+        let ceiling_fill = repeat_reduce_padded(&observed, n, 1.0, RepeatAgg::MeanStd, 2.0);
+        let bound = repeat_optimistic_bound(&observed, n, RepeatAgg::MeanStd, 2.0, 0.0, 1.0);
+        let equal = repeat_reduce(&[0.0, 0.0, 0.0], RepeatAgg::MeanStd, 2.0);
+        assert!(equal > ceiling_fill);
+        assert!(bound + 1e-12 >= equal);
+    }
+
+    #[test]
+    fn prune_only_when_even_the_ceiling_cannot_beat_the_best() {
+        let observed = [0.10, 0.12];
+        let n = 5;
+        let best = 0.80;
+        let bound = repeat_optimistic_bound(
+            &observed,
+            n,
+            RepeatAgg::Cvar,
+            1.0,
+            0.0,
+            1.0,
+        );
+        assert!(bound <= best, "bound {bound} should miss best {best}");
+        let hopeful = [0.90, 0.91];
+        let high = repeat_optimistic_bound(&hopeful, n, RepeatAgg::Cvar, 1.0, 0.0, 1.0);
+        assert!(high > best, "bound {high} can still beat {best}");
     }
 
     #[test]

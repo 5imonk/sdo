@@ -21,8 +21,9 @@ use arff::{
     scale_features_unit_box,
 };
 use grid::{
-    expand_grid, mean_std, median_min_max, repeat_reduce, sample_random, FloatSpec,
-    HParams, RankMetric, RepeatAgg, SampleKind, SearchMode, SearchSpace, TpeInit, UsizeSpec,
+    expand_grid, mean_std, median_min_max, pad_repeats, repeat_optimistic_bound, repeat_reduce,
+    sample_random, FloatSpec, HParams, RankMetric, RepeatAgg, SampleKind, SearchMode, SearchSpace,
+    TpeInit, UsizeSpec,
 };
 use metrics::{
     horizon_blocks, outlier_detection, point_cmm, scores_after, temporal_silhouette,
@@ -32,9 +33,8 @@ use metrics::{
 use report::{
     load_prior_trials, plot_clusters_over_time, plot_label_hist, plot_scores_over_time,
     prior_detail_lines, record_einzel_search, write_predictions, write_search_reports,
-    extra_scores, split_csv_line, write_summaries, FileResult, PointEval, ScoreSpan, SearchDetailRow,
-    SearchMeta, SearchTrialRow,
-    SummaryFile, TrialKpi,
+    extra_scores, point_rank_score, split_csv_line, write_summaries, FileResult, PointEval,
+    ScoreSpan, SearchDetailRow, SearchMeta, SearchTrialRow, SummaryFile, TrialKpi,
 };
 use scatter::write_scatter_html;
 use slots::{
@@ -408,6 +408,13 @@ struct Args {
     /// `0` penalized-median, `0.5` mean-std, `0.25` cvar, `1` lower-bound.
     #[arg(long)]
     repeat_agg_param: Option<f64>,
+    /// TPE/DE: skip remaining KPI repeats once the optimistic bound cannot beat the current best.
+    /// `--repeat-prune false` turns the rule off. Ignored unless `--n-repeats` is above `--repeat-prune-after`.
+    #[arg(long, default_value_t = true, action = ArgAction::Set)]
+    repeat_prune: bool,
+    /// Completed repeats before `--repeat-prune` may skip the rest. Default 2.
+    #[arg(long, default_value_t = 2)]
+    repeat_prune_after: usize,
     /// Model seed for the extra scatter run. Drawn at random when omitted.
     /// Not included in the KPI median.
     #[arg(long)]
@@ -1023,8 +1030,9 @@ fn finish_deferred_scores(args: &Args, details: &mut [SearchDetailRow], rows: &m
                     .collect()
             })
             .collect();
+        let pad_to = prune_pad(row.repeat_pruned, args.n_repeats);
         let (ari, nmi, purity, ts, roc, ap, elapsed_s, elapsed_min, elapsed_max) =
-            trial_spans(&per_seed, agg, param);
+            trial_spans(&per_seed, agg, param, pad_to);
         row.median_ari = ari.median;
         row.min_ari = ari.min;
         row.max_ari = ari.max;
@@ -1045,7 +1053,8 @@ fn finish_deferred_scores(args: &Args, details: &mut [SearchDetailRow], rows: &m
         row.kpi_ts = ts.kpi;
         row.kpi_outlier_roc_auc = roc.kpi;
         row.kpi_outlier_ap = ap.kpi;
-        row.extra = extra_scores(&per_seed, agg, param);
+        row.extra = extra_scores(&per_seed, agg, param, pad_to);
+        row.repeats_done = per_seed.len();
         row.elapsed_s = elapsed_s;
         row.elapsed_min = elapsed_min;
         row.elapsed_max = elapsed_max;
@@ -1886,10 +1895,71 @@ fn span_from(xs: &[f64]) -> ScoreSpan {
     }
 }
 
-fn span_reduced(xs: &[f64], agg: RepeatAgg, param: f64) -> ScoreSpan {
+fn span_reduced_pad(
+    xs: &[f64],
+    agg: RepeatAgg,
+    param: f64,
+    pad_to: Option<usize>,
+    floor: f64,
+) -> ScoreSpan {
     let mut span = span_from(xs);
-    span.kpi = repeat_reduce(xs, agg, param);
+    let kpi_xs = match pad_to {
+        Some(n) if xs.len() < n => pad_repeats(xs, n, floor),
+        _ => xs.to_vec(),
+    };
+    span.kpi = repeat_reduce(&kpi_xs, agg, param);
     span
+}
+
+fn prune_pad(pruned: bool, n_repeats: usize) -> Option<usize> {
+    if pruned {
+        Some(n_repeats)
+    } else {
+        None
+    }
+}
+
+fn seed_rank_score(evals: &[PointEval], metric: RankMetric) -> f64 {
+    let xs: Vec<f64> = evals.iter().map(|ev| point_rank_score(ev, metric)).collect();
+    mean_std(&xs).0
+}
+
+fn repeat_prune_active(args: &Args) -> bool {
+    matches!(args.search, Some(SearchMode::Tpe | SearchMode::De))
+        && args.repeat_prune
+        && args.n_repeats > args.repeat_prune_after
+        && args.repeat_prune_after >= 1
+}
+
+fn should_prune_repeats(
+    args: &Args,
+    observed: &[f64],
+    remaining: usize,
+    best: Option<f64>,
+) -> bool {
+    if !repeat_prune_active(args) || remaining == 0 {
+        return false;
+    }
+    if observed.len() < args.repeat_prune_after {
+        return false;
+    }
+    let Some(best) = best.filter(|v| v.is_finite()) else {
+        return false;
+    };
+    if observed.iter().any(|v| !v.is_finite()) {
+        return false;
+    }
+    let (agg, param) = validation_repeat(args);
+    let n = observed.len() + remaining;
+    let bound = repeat_optimistic_bound(
+        observed,
+        n,
+        agg,
+        param,
+        args.metric.floor(),
+        args.metric.ceiling(),
+    );
+    bound.is_finite() && bound <= best
 }
 
 fn resolved_repeat(agg: RepeatAggArg, param: Option<f64>) -> (RepeatAgg, f64) {
@@ -1991,6 +2061,7 @@ fn trial_spans(
     per_seed: &[Vec<PointEval>],
     agg: RepeatAgg,
     param: f64,
+    pad_to: Option<usize>,
 ) -> (
     ScoreSpan,
     ScoreSpan,
@@ -2028,12 +2099,12 @@ fn trial_spans(
     let (elapsed_s, _) = mean_std(&elapsed);
     let elapsed_span = span_from(&elapsed);
     (
-        span_reduced(&ari, agg, param),
-        span_reduced(&nmi, agg, param),
-        span_reduced(&purity, agg, param),
-        span_reduced(&ts, agg, param),
-        span_reduced(&roc, agg, param),
-        span_reduced(&ap, agg, param),
+        span_reduced_pad(&ari, agg, param, pad_to, RankMetric::Ari.floor()),
+        span_reduced_pad(&nmi, agg, param, pad_to, RankMetric::Nmi.floor()),
+        span_reduced_pad(&purity, agg, param, pad_to, RankMetric::Purity.floor()),
+        span_reduced_pad(&ts, agg, param, pad_to, RankMetric::Ts.floor()),
+        span_reduced_pad(&roc, agg, param, pad_to, RankMetric::OutlierRocAuc.floor()),
+        span_reduced_pad(&ap, agg, param, pad_to, RankMetric::OutlierAp.floor()),
         elapsed_s,
         elapsed_span.min,
         elapsed_span.max,
@@ -2048,14 +2119,18 @@ fn eval_trial_across_files(
     hp: &HParams,
     details: &mut Vec<SearchDetailRow>,
     holdout: Option<Holdout>,
+    best: Option<f64>,
 ) -> Option<SearchTrialRow> {
     let mut per_seed: Vec<Vec<PointEval>> = Vec::new();
-    for seed in sharded_seeds(
+    let mut rank_scores: Vec<f64> = Vec::new();
+    let mut pruned = false;
+    let planned = sharded_seeds(
         args.seed,
         args.n_repeats,
         args.repeat_shard,
         args.repeat_shards,
-    ) {
+    );
+    for (index, seed) in planned.iter().copied().enumerate() {
         let mut evals = Vec::new();
         for path in files {
             eprintln!(
@@ -2092,15 +2167,28 @@ fn eval_trial_across_files(
             eprintln!("skip seed {seed}: no successful dataset runs");
             continue;
         }
+        rank_scores.push(seed_rank_score(&evals, args.metric));
         per_seed.push(evals);
+        let remaining = planned.len().saturating_sub(index + 1);
+        if should_prune_repeats(args, &rank_scores, remaining, best) {
+            eprintln!(
+                "  prune repeats after {}/{}: optimistic bound cannot beat best {}",
+                rank_scores.len(),
+                planned.len(),
+                fmt_f(best.unwrap_or(f64::NAN)),
+            );
+            pruned = true;
+            break;
+        }
     }
     if per_seed.is_empty() {
         eprintln!("skip trial {trial_no}: no successful dataset runs");
         return None;
     }
     let (repeat_agg, repeat_param) = validation_repeat(args);
+    let pad_to = prune_pad(pruned, args.n_repeats);
     let (ari, nmi, purity, ts, roc, ap, elapsed_s, elapsed_min, elapsed_max) =
-        trial_spans(&per_seed, repeat_agg, repeat_param);
+        trial_spans(&per_seed, repeat_agg, repeat_param, pad_to);
     let mut file_order: Vec<String> = Vec::new();
     for files_one_seed in &per_seed {
         for ev in files_one_seed {
@@ -2166,11 +2254,13 @@ fn eval_trial_across_files(
         kpi_ts: ts.kpi,
         kpi_outlier_roc_auc: roc.kpi,
         kpi_outlier_ap: ap.kpi,
-        extra: extra_scores(&per_seed, repeat_agg, repeat_param),
+        extra: extra_scores(&per_seed, repeat_agg, repeat_param, pad_to),
         mean_n_unassigned,
         elapsed_s,
         elapsed_min,
         elapsed_max,
+        repeats_done: per_seed.len(),
+        repeat_pruned: pruned,
     })
 }
 
@@ -2385,6 +2475,7 @@ fn run_baseline_search_into(
     let policy = stop_policy(args)?;
     begin_search_metrics(args.metric);
     let only_file: std::cell::Cell<Option<usize>> = std::cell::Cell::new(None);
+    let best_score: Cell<f64> = Cell::new(f64::NEG_INFINITY);
     let mut details = Vec::new();
     let mut scored: Vec<(baselines::search::BaselineParams, SearchTrialRow)> = Vec::new();
     let n_hp;
@@ -2395,12 +2486,15 @@ fn run_baseline_search_into(
                     details: &mut Vec<SearchDetailRow>|
      -> Option<SearchTrialRow> {
         let mut per_seed: Vec<Vec<PointEval>> = Vec::new();
-        for seed in sharded_seeds(
+        let mut rank_scores: Vec<f64> = Vec::new();
+        let mut pruned = false;
+        let planned = sharded_seeds(
             args.seed,
             args.n_repeats,
             args.repeat_shard,
             args.repeat_shards,
-        ) {
+        );
+        for (index, seed) in planned.iter().copied().enumerate() {
             let mut evals = Vec::new();
             let scoped: Vec<&PathBuf> = match only_file.get() {
                 Some(index) => vec![&files[index]],
@@ -2441,14 +2535,29 @@ fn run_baseline_search_into(
             if evals.is_empty() {
                 continue;
             }
+            rank_scores.push(seed_rank_score(&evals, args.metric));
             per_seed.push(evals);
+            let remaining = planned.len().saturating_sub(index + 1);
+            let current = best_score.get();
+            let best = current.is_finite().then_some(current);
+            if should_prune_repeats(args, &rank_scores, remaining, best) {
+                eprintln!(
+                    "  prune repeats after {}/{}: optimistic bound cannot beat best {}",
+                    rank_scores.len(),
+                    planned.len(),
+                    fmt_f(current),
+                );
+                pruned = true;
+                break;
+            }
         }
         if per_seed.is_empty() {
             return None;
         }
         let (repeat_agg, repeat_param) = validation_repeat(args);
+        let pad_to = prune_pad(pruned, args.n_repeats);
         let (ari, nmi, purity, ts, roc, ap, elapsed_s, elapsed_min, elapsed_max) =
-            trial_spans(&per_seed, repeat_agg, repeat_param);
+            trial_spans(&per_seed, repeat_agg, repeat_param, pad_to);
         let mut file_order: Vec<String> = Vec::new();
         for files_one_seed in &per_seed {
             for ev in files_one_seed {
@@ -2512,11 +2621,13 @@ fn run_baseline_search_into(
             kpi_ts: ts.kpi,
             kpi_outlier_roc_auc: roc.kpi,
             kpi_outlier_ap: ap.kpi,
-            extra: extra_scores(&per_seed, repeat_agg, repeat_param),
+            extra: extra_scores(&per_seed, repeat_agg, repeat_param, pad_to),
             mean_n_unassigned: 0.0,
             elapsed_s,
             elapsed_min,
             elapsed_max,
+            repeats_done: per_seed.len(),
+            repeat_pruned: pruned,
         })
     };
 
@@ -2577,6 +2688,7 @@ fn run_baseline_search_into(
                 let mut stop_reason = stop::StopReason::Budget;
                 for index in 0..files.len() {
                     only_file.set(Some(index));
+                    best_score.set(f64::NEG_INFINITY);
                     let run = baselines::search::run_tpe(
                         &space,
                         n,
@@ -2599,6 +2711,9 @@ fn run_baseline_search_into(
                                     row.file = rel_display(&args.data_dir, &files[index]);
                                 }
                                 let score = row.rank_kpi(args.metric);
+                                if score.is_finite() && score > best_score.get() {
+                                    best_score.set(score);
+                                }
                                 scored.push((params.clone(), row));
                                 Ok(Some(score))
                             }
@@ -2618,6 +2733,7 @@ fn run_baseline_search_into(
                 let mut stop_reason = stop::StopReason::Budget;
                 for index in 0..files.len() {
                     only_file.set(Some(index));
+                    best_score.set(f64::NEG_INFINITY);
                     let run = baselines::search::run_de(
                         &space,
                         n,
@@ -2635,6 +2751,9 @@ fn run_baseline_search_into(
                                     row.file = rel_display(&args.data_dir, &files[index]);
                                 }
                                 let score = row.rank_kpi(args.metric);
+                                if score.is_finite() && score > best_score.get() {
+                                    best_score.set(score);
+                                }
                                 scored.push((params.clone(), row));
                                 Ok(Some(score))
                             }
@@ -2734,6 +2853,8 @@ fn run_baseline_search_into(
             stop_min_delta: args.stop_patience.map(|_| args.stop_min_delta),
             stop_plateau_window: args.stop_plateau_window,
             stop_plateau_rel: args.stop_plateau_rel,
+            repeat_prune: args.repeat_prune,
+            repeat_prune_after: args.repeat_prune_after,
         },
         &resume.prior_detail,
     )?;
@@ -2808,6 +2929,8 @@ fn clone_trial(row: &SearchTrialRow) -> SearchTrialRow {
         elapsed_s: row.elapsed_s,
         elapsed_min: row.elapsed_min,
         elapsed_max: row.elapsed_max,
+        repeats_done: row.repeats_done,
+        repeat_pruned: row.repeat_pruned,
     }
 }
 
@@ -2873,14 +2996,26 @@ fn run_search_into(
     if let Some(fixed) = replay {
         n_hp = fixed.len();
         trial_rows.reserve(n_hp);
+        let mut best = f64::NEG_INFINITY;
         for (i, hp) in fixed.iter().enumerate() {
             if !shard_keep(i, args.trial_shard, args.trial_shards) {
                 continue;
             }
             let trial_no = i + 1;
-            if let Some(row) =
-                eval_trial_across_files(args, files, trial_no, n_hp, hp, &mut details, holdout)
-            {
+            if let Some(row) = eval_trial_across_files(
+                args,
+                files,
+                trial_no,
+                n_hp,
+                hp,
+                &mut details,
+                holdout,
+                best.is_finite().then_some(best),
+            ) {
+                let score = row.rank_kpi(args.metric);
+                if score.is_finite() && score > best {
+                    best = score;
+                }
                 trial_rows.push(row);
             }
         }
@@ -2927,6 +3062,7 @@ fn run_search_into(
                         hp,
                         &mut details,
                         holdout,
+                        None,
                     ) {
                         trial_rows.push(row);
                     }
@@ -2940,6 +3076,7 @@ fn run_search_into(
                 let mut stop_reason = stop::StopReason::Budget;
                 for file in files {
                     let one = std::slice::from_ref(file);
+                    let best = Cell::new(f64::NEG_INFINITY);
                     let run = tpe_search::run_tpe_search_with(
                         &space,
                         n,
@@ -2959,12 +3096,19 @@ fn run_search_into(
                             hp,
                             &mut details,
                             holdout,
+                            {
+                                let current = best.get();
+                                current.is_finite().then_some(current)
+                            },
                         ) {
                             Some(mut row) => {
                                 if files.len() > 1 {
                                     row.file = rel_display(&args.data_dir, file);
                                 }
                                 let score = row.rank_kpi(args.metric);
+                                if score.is_finite() && score > best.get() {
+                                    best.set(score);
+                                }
                                 trial_rows.push(row);
                                 Ok(Some(score))
                             }
@@ -2984,6 +3128,7 @@ fn run_search_into(
                 let mut stop_reason = stop::StopReason::Budget;
                 for file in files {
                     let one = std::slice::from_ref(file);
+                    let best = Cell::new(f64::NEG_INFINITY);
                     let run = tpe_search::run_de_search(
                         &space,
                         n,
@@ -2998,12 +3143,19 @@ fn run_search_into(
                             hp,
                             &mut details,
                             holdout,
+                            {
+                                let current = best.get();
+                                current.is_finite().then_some(current)
+                            },
                         ) {
                             Some(mut row) => {
                                 if files.len() > 1 {
                                     row.file = rel_display(&args.data_dir, file);
                                 }
                                 let score = row.rank_kpi(args.metric);
+                                if score.is_finite() && score > best.get() {
+                                    best.set(score);
+                                }
                                 trial_rows.push(row);
                                 Ok(Some(score))
                             }
@@ -3105,6 +3257,8 @@ fn run_search_into(
             stop_min_delta: args.stop_patience.map(|_| args.stop_min_delta),
             stop_plateau_window: args.stop_plateau_window,
             stop_plateau_rel: args.stop_plateau_rel,
+            repeat_prune: args.repeat_prune,
+            repeat_prune_after: args.repeat_prune_after,
         },
         &resume.prior_detail,
     )?;
@@ -3811,7 +3965,7 @@ fn run_baseline_einzel(
     }
     let (repeat_agg, repeat_param) = validation_repeat(args);
     let (ari, nmi, purity, ts, _, _, elapsed_s, elapsed_min, elapsed_max) =
-        trial_spans(&per_seed, repeat_agg, repeat_param);
+        trial_spans(&per_seed, repeat_agg, repeat_param, None);
     let mut summaries = Vec::with_capacity(results.len());
     for (i, mut result) in results.into_iter().enumerate() {
         let (eval, file_ari, file_nmi, file_purity, file_ts) = aggregate_file(&per_seed, i);
@@ -3906,6 +4060,18 @@ fn main() -> Result<()> {
     }
     if args.n_repeats == 0 {
         bail!("--n-repeats must be > 0");
+    }
+    if args.repeat_prune_after == 0 {
+        bail!("--repeat-prune-after must be >= 1");
+    }
+    let prune_asked = std::env::args().any(|arg| {
+        arg == "--repeat-prune"
+            || arg.starts_with("--repeat-prune=")
+            || arg == "--repeat-prune-after"
+            || arg.starts_with("--repeat-prune-after=")
+    });
+    if prune_asked && !matches!(args.search, Some(SearchMode::Tpe | SearchMode::De)) {
+        bail!("--repeat-prune and --repeat-prune-after are only valid with --search tpe or --search de");
     }
     if let Some(n) = args.n_trials {
         if n == 0 || n > 10_000 {
@@ -4153,7 +4319,7 @@ fn main() -> Result<()> {
 
     let (repeat_agg, repeat_param) = validation_repeat(&args);
     let (ari, nmi, purity, ts, _, _, elapsed_s, elapsed_min, elapsed_max) =
-        trial_spans(&per_seed, repeat_agg, repeat_param);
+        trial_spans(&per_seed, repeat_agg, repeat_param, None);
     let mut summaries = Vec::with_capacity(results.len());
     for (i, mut result) in results.into_iter().enumerate() {
         let (eval, file_ari, file_nmi, file_purity, file_ts) = aggregate_file(&per_seed, i);
