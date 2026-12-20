@@ -3,13 +3,15 @@ name = "sdo-benches"
 version = "0.1.0"
 edition = "2021"
 license = "LGPL-3.0"
-description = "Standalone Criterion + phase-profile suite for sdo / sdostream / sdostream-clust"
+description = "Standalone Criterion, Gungraun/Callgrind, and phase-profile suite for sdo / sdostream / sdostream-clust"
 publish = false
 
 [features]
 default = []
 # Instant section timers + M-Tree counters (needs library hooks on main).
 profile = ["sdo/profile", "sdostream/profile", "sdostream-clust/profile"]
+# Gungraun/Callgrind benches (needs Valgrind). Off by default so Criterion stays independent.
+callgrind = []
 
 [dependencies]
 # Local sibling checkout (worktree / clone next to this tree).
@@ -26,6 +28,12 @@ rand_chacha = "0.3"
 
 [dev-dependencies]
 criterion = { version = "0.5", features = ["html_reports"] }
+gungraun = "0.20"
+rayon = "1.10"
+
+# Gungraun needs debug symbols in the bench profile.
+[profile.bench]
+debug = true
 
 [[bench]]
 name = "stream"
@@ -46,6 +54,26 @@ harness = false
 [[bench]]
 name = "baseline"
 harness = false
+
+[[bench]]
+name = "callgrind_stream"
+harness = false
+required-features = ["callgrind"]
+
+[[bench]]
+name = "callgrind_clust"
+harness = false
+required-features = ["callgrind"]
+
+[[bench]]
+name = "callgrind_batch"
+harness = false
+required-features = ["callgrind"]
+
+[[bench]]
+name = "callgrind_rknn"
+harness = false
+required-features = ["callgrind"]
 
 [[bin]]
 name = "phase_profile"
