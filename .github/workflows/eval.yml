@@ -29,6 +29,7 @@ jobs:
     outputs:
       matrix: ${{ steps.gen.outputs.matrix }}
       need_external: ${{ steps.gen.outputs.need_external }}
+      fetch_providers: ${{ steps.gen.outputs.fetch_providers }}
     steps:
       - uses: actions/checkout@v4
       - id: gen
@@ -72,7 +73,12 @@ jobs:
       - name: Build external ARFF cuts
         if: needs.prepare.outputs.need_external == 'true'
         working-directory: data
-        run: python3 providers/fetch.py
+        env:
+          FETCH_PROVIDERS: ${{ needs.prepare.outputs.fetch_providers }}
+        run: |
+          set -euo pipefail
+          # Ids come from ci_matrix.py (sesame, skab, …) and are split on spaces.
+          python3 providers/fetch.py ${FETCH_PROVIDERS}
       - uses: dtolnay/rust-toolchain@stable
       - name: Evaluate shard
         working-directory: sdo-eval

@@ -12,6 +12,27 @@ import os
 import sys
 from pathlib import Path
 
+PROVIDER_ORDER = (
+    "sesame",
+    "munich",
+    "skab",
+    "rialto",
+    "powersupply",
+    "gecco",
+    "smd",
+)
+SESAME_CUTS = {
+    "external/covertype.arff",
+    "external/insects.arff",
+    "external/sensor.arff",
+}
+FILE_PROVIDERS = {
+    "external/munich_mvgrad_2023-06.arff": "munich",
+    "external/rialto.arff": "rialto",
+    "external/powersupply.arff": "powersupply",
+    "external/gecco2018.arff": "gecco",
+}
+
 
 def _flag(args: list[str], name: str) -> str | None:
     try:
@@ -20,28 +41,62 @@ def _flag(args: list[str], name: str) -> str | None:
         return None
 
 
+def _normalize_path(value: str) -> str:
+    return value.replace("\\", "/").rstrip("/")
+
+
 def _arg_needs_external(value: object) -> bool:
     if not isinstance(value, str):
         return False
-    path = value.replace("\\", "/")
+    path = _normalize_path(value)
     return path == "external" or path.startswith("external/")
 
 
-def scenario_needs_external(doc: dict) -> bool:
+def scenario_external_paths(doc: dict) -> list[str]:
+    paths: list[str] = []
     commands = doc.get("commands") or [doc.get("args") or []]
     for args in commands:
         if not isinstance(args, list):
             continue
         for index, arg in enumerate(args):
             if arg in ("--file", "--glob") and index + 1 < len(args) and _arg_needs_external(args[index + 1]):
-                return True
-            if _arg_needs_external(arg):
-                return True
+                paths.append(str(args[index + 1]))
+            elif isinstance(arg, str) and arg not in ("--file", "--glob") and _arg_needs_external(arg):
+                paths.append(arg)
     form = doc.get("form") or {}
     targets = form.get("targets") if isinstance(form, dict) else None
-    if isinstance(targets, list) and any(_arg_needs_external(item) for item in targets):
-        return True
-    return False
+    if isinstance(targets, list):
+        for item in targets:
+            if _arg_needs_external(item):
+                paths.append(str(item))
+    return paths
+
+
+def provider_for_path(path: str) -> str:
+    normalized = _normalize_path(path)
+    if normalized in ("external", "external/*") or normalized.startswith("external/*"):
+        raise SystemExit(
+            f"external path {path!r} is too wide; name a provider folder or a known cut"
+        )
+    if normalized == "external/skab" or normalized.startswith("external/skab/"):
+        return "skab"
+    if normalized == "external/smd" or normalized.startswith("external/smd/"):
+        return "smd"
+    if normalized in SESAME_CUTS:
+        return "sesame"
+    provider = FILE_PROVIDERS.get(normalized)
+    if provider is not None:
+        return provider
+    raise SystemExit(f"unknown external path {path!r}")
+
+
+def scenario_fetch_providers(doc: dict) -> list[str]:
+    found = {provider_for_path(path) for path in scenario_external_paths(doc)}
+    return [provider for provider in PROVIDER_ORDER if provider in found]
+
+
+def scenario_needs_external(doc: dict) -> bool:
+    return bool(scenario_fetch_providers(doc))
 
 
 def matrix_for(doc: dict) -> dict:
@@ -102,6 +157,7 @@ def main() -> None:
     if len(sys.argv) != 2:
         raise SystemExit("usage: ci_matrix.py ci/scenarios/<name>.json")
     doc = json.loads(Path(sys.argv[1]).read_text(encoding="utf-8"))
+    providers = scenario_fetch_providers(doc)
     payload = json.dumps(matrix_for(doc), separators=(",", ":"))
     print(payload)
     output = os.environ.get("GITHUB_OUTPUT")
@@ -110,11 +166,8 @@ def main() -> None:
             handle.write("matrix<<EOF\n")
             handle.write(payload + "\n")
             handle.write("EOF\n")
-            handle.write(
-                "need_external="
-                + ("true" if scenario_needs_external(doc) else "false")
-                + "\n"
-            )
+            handle.write("need_external=" + ("true" if providers else "false") + "\n")
+            handle.write("fetch_providers=" + " ".join(providers) + "\n")
 
 
 if __name__ == "__main__":
