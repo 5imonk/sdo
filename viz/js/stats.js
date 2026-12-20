@@ -48,6 +48,19 @@ export function medianMinMax(xs) {
   return { median, min, max };
 }
 
+/** Floor used to fill repeats skipped by TPE/DE pruning. */
+export function metricFloor(metric) {
+  if (metric === "ari" || metric === "h_ari" || metric === "ami" || metric === "h_ami" || metric === "ts") {
+    return -1;
+  }
+  return 0;
+}
+
+function prunedTrial(row) {
+  const raw = row?.repeat_pruned;
+  return raw === true || raw === "true" || raw === "1";
+}
+
 /** Port of `repeat_reduce` in src/grid.rs. */
 export function repeatReduce(xs, agg, param) {
   const finite = xs.filter(Number.isFinite);
@@ -86,7 +99,7 @@ function num(row, key) {
  * Aggregate search_detail rows into one score per trial.
  * Pipeline: mean across files per seed, then repeatReduce across seeds.
  */
-export function scoresFromDetail(detailRows, metric, agg, aggParam) {
+export function scoresFromDetail(detailRows, metric, agg, aggParam, searchRows) {
   const col = DETAIL_METRIC[metric] || metric;
   const byTrial = new Map();
   for (const row of detailRows) {
@@ -99,12 +112,24 @@ export function scoresFromDetail(detailRows, metric, agg, aggParam) {
     if (!seeds.has(seed)) seeds.set(seed, []);
     seeds.get(seed).push(value);
   }
+  const pruned = new Set();
+  let nRepeats = 0;
+  for (const row of searchRows || []) {
+    if (prunedTrial(row)) pruned.add(String(row.trial));
+    const done = Number(row.repeats_done);
+    if (Number.isFinite(done)) nRepeats = Math.max(nRepeats, done);
+  }
+  for (const seeds of byTrial.values()) nRepeats = Math.max(nRepeats, seeds.size);
+  const floor = metricFloor(metric);
   const out = new Map();
   for (const [trial, seeds] of byTrial) {
     const perSeed = [];
     for (const values of seeds.values()) {
       if (!values.length) continue;
       perSeed.push(values.reduce((a, b) => a + b, 0) / values.length);
+    }
+    if (pruned.has(trial) && nRepeats > perSeed.length) {
+      while (perSeed.length < nRepeats) perSeed.push(floor);
     }
     out.set(trial, repeatReduce(perSeed, agg, aggParam));
   }

@@ -64,6 +64,8 @@ export const DEFAULTS = {
   stop_min_delta: "0",
   stop_plateau_window: "",
   stop_plateau_rel: "",
+  repeat_prune: true,
+  repeat_prune_after: "2",
   experiment: false,
   n_experiments: "1",
   val_fraction: "0.5",
@@ -329,7 +331,7 @@ export const HELP = {
   e: "Minimum size of a connected component before it becomes a cluster.",
   "chi-buffer": "Extra ranks above chi, only as edge candidates. (0, 1) is a fraction of chi; an integer ≥ 0 is a count. Unused at zeta = 1. Search uses only the fraction.",
   seed: "Model seed of the first run. Further repeats use seed+1, seed+2, …",
-  "n-repeats": "How often the same parameters run. The trial figure is the median.",
+  "n-repeats": "How often the same parameters run. The trial figure is the median. TPE and DE may skip the remaining repeats of a weak trial; see repeat-prune.",
   window: "Last this many scored points for window ARI, NMI, and purity, and for the tail in the scatter. Default 1000. 0 turns that tail off. Not the horizon means (horizon) and not the temporal-silhouette window (ts-window).",
   "score-offset": "This many points at the start are left out of the scores and of the temporal silhouette. Default 0. The model still sees them. Not the last-window (window) and not the horizon block (horizon).",
   horizon: "Tumbling block length for every horizon mean (h-*). 0 scores the whole slice as one block. Default 1000. Not the last-window (window), not the CMM half-life (cmm-horizon), and not ts-window.",
@@ -393,6 +395,8 @@ export const HELP = {
   "stop-min-delta": "Minimum KPI gain that resets patience. 0 counts every improvement.",
   "stop-plateau-window": "Window of finished trials for the relative plateau. Used with stop-plateau-rel. Empty turns the rule off.",
   "stop-plateau-rel": "Stop when the relative gain of the best so far over the window is below this. 0.01 is one percent.",
+  "repeat-prune": "On by default for TPE and DE. After repeat-prune-after seeds, skip the remaining repeats when even the optimistic n-repeat KPI cannot beat the current best. Off runs every seed. Not used by grid or random.",
+  "repeat-prune-after": "Completed repeats before repeat-prune may skip the rest. Default 2. Must be at least 1. The check stays off while n-repeats is not above this value.",
   viz: "viz writes the scatter; no-viz leaves it out. A search never writes a scatter.",
   preset: "Lists saved parameterizations of this Evaluation mode and loads the chosen one, including datasets and the Clustering or Outlier memory. A preset from another mode does not appear here. Loading switches Local or Remote to the place where it was saved. Save writes the current page; if no preset is loaded, a dialog asks for the name. Letters, digits, dot, underscore, hyphen. New clears the loaded name and leaves the form; the next Save asks for a new name. Not the Remote scenario name.",
 };
@@ -616,6 +620,8 @@ export function flagArgs(params) {
       if (window && rel) {
         args.push("--stop-plateau-window", window, "--stop-plateau-rel", rel);
       }
+      args.push("--repeat-prune", params.repeat_prune === false ? "false" : "true");
+      args.push("--repeat-prune-after", String(params.repeat_prune_after || "2").trim() || "2");
     }
   }
   const logNames = [];

@@ -529,6 +529,29 @@ export async function mount(root, pageMode = "trial") {
     id: "f-stop-plateau-rel",
     value: state.params.stop_plateau_rel || "",
   });
+  const repeatPrune = radioValue(
+    "repeat-prune",
+    [
+      ["on", "on"],
+      ["off", "off"],
+    ],
+    state.params.repeat_prune === false ? "off" : "on",
+    (value) => {
+      state.params.repeat_prune = value === "on";
+      refreshPreview();
+      persist(true);
+    }
+  );
+  const repeatPruneAfter = el("input", {
+    type: "text",
+    id: "f-repeat-prune-after",
+    value: state.params.repeat_prune_after || "2",
+  });
+  repeatPruneAfter.addEventListener("input", () => {
+    state.params.repeat_prune_after = repeatPruneAfter.value.trim();
+    refreshPreview();
+    persist(true);
+  });
   const stopPanel = el("details", { className: "subpanel" }, [
     el("summary", { text: "Stop" }),
     el("div", { className: "control", "data-field": "stop-patience" }, [
@@ -546,6 +569,14 @@ export async function mount(root, pageMode = "trial") {
     el("div", { className: "control", "data-field": "stop-plateau-rel" }, [
       paramLabel("stop-plateau-rel", "stop-plateau-rel", { for: "f-stop-plateau-rel" }),
       stopRel,
+    ]),
+    el("div", { className: "control", "data-field": "repeat-prune" }, [
+      paramLabel("repeat-prune", "repeat-prune"),
+      repeatPrune.wrap,
+    ]),
+    el("div", { className: "control", "data-field": "repeat-prune-after" }, [
+      paramLabel("repeat-prune-after", "repeat-prune-after", { for: "f-repeat-prune-after" }),
+      repeatPruneAfter,
     ]),
   ]);
   searchBar.append(heading("Search", searchMode.wrap), trialsWrap, tpePanel, dePanel, stopPanel, searchMore);
@@ -1459,6 +1490,8 @@ export async function mount(root, pageMode = "trial") {
     state.params.stop_min_delta = stopDelta.value.trim();
     state.params.stop_plateau_window = stopWindow.value.trim();
     state.params.stop_plateau_rel = stopRel.value.trim();
+    state.params.repeat_prune = repeatPrune.value !== "off";
+    state.params.repeat_prune_after = repeatPruneAfter.value.trim() || "2";
     const searching = state.params.search !== "off";
     searchBar.hidden = !searching;
     searchMode.wrap.hidden = !searching || next === "random";
@@ -1953,6 +1986,8 @@ export async function mount(root, pageMode = "trial") {
     stopDelta.value = next.stop_min_delta || "0";
     stopWindow.value = next.stop_plateau_window || "";
     stopRel.value = next.stop_plateau_rel || "";
+    repeatPrune.value = next.repeat_prune === false ? "off" : "on";
+    repeatPruneAfter.value = next.repeat_prune_after || "2";
     nTrials.value = next.n_trials;
     searchSeed.value = next.search_seed;
     metric.value = next.metric;
@@ -2507,6 +2542,7 @@ const TEXT_KEYS = [
   "stop_min_delta",
   "stop_plateau_window",
   "stop_plateau_rel",
+  "repeat_prune_after",
   "initial_points",
   "n_experiments",
   "val_fraction",
@@ -2527,6 +2563,7 @@ const BOOL_KEYS = [
   "experiment",
   "test_continue",
   "compute_ts",
+  "repeat_prune",
 ];
 
 async function loadFormStore() {

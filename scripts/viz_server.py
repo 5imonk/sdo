@@ -1532,6 +1532,8 @@ def parse_stop(body: dict, search: str) -> dict:
         "stop_min_delta": "0",
         "stop_plateau_window": "",
         "stop_plateau_rel": "",
+        "repeat_prune": True,
+        "repeat_prune_after": "2",
     }
     if search not in ("tpe", "de"):
         return empty
@@ -1562,6 +1564,17 @@ def parse_stop(body: dict, search: str) -> dict:
         if not float(text) > 0.0:
             raise ValueError("stop-plateau-rel must be > 0")
         empty["stop_plateau_rel"] = text
+    prune = body.get("repeat_prune", True)
+    if prune in (False, "false", "off", "0", 0):
+        empty["repeat_prune"] = False
+    else:
+        empty["repeat_prune"] = True
+    after = body.get("repeat_prune_after", "2")
+    if after in (None, ""):
+        after = "2"
+    empty["repeat_prune_after"] = parse_number(
+        after, "repeat-prune-after", integer=True, bounds=(1, 1_000)
+    )
     return empty
 
 
@@ -2013,6 +2026,14 @@ def flag_args(params: dict) -> list[str]:
                         params["stop_plateau_rel"],
                     ]
                 )
+            args.extend(
+                [
+                    "--repeat-prune",
+                    "false" if params.get("repeat_prune") is False else "true",
+                    "--repeat-prune-after",
+                    str(params.get("repeat_prune_after") or "2"),
+                ]
+            )
     for spec in params["specs"]:
         args.extend([f"--{spec['flag']}", spec["arg"]])
     if params["log_scale"]:

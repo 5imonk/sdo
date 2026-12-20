@@ -847,6 +847,7 @@ export async function mount(root) {
       ["trial", "num", "trial"],
       ...hp.map(([key, label]) => [label, "num", key]),
       ...metrics.map((item) => [item.label, "num", item.key]),
+      ...(kind === "search" ? [["Repeats", "num", "repeats_done"]] : []),
       ["Time", "num", "elapsed"],
       ["Viz", "run", ""],
     ];
@@ -888,6 +889,14 @@ export async function mount(root) {
           })
         ),
         ...metricCells,
+        ...(kind === "search"
+          ? [
+              el("td", {
+                className: "num",
+                text: repeatCell(row),
+              }),
+            ]
+          : []),
         el("td", { className: "num" }, [
           elapsedNode(elapsedForDisplay(row, row.elapsed_s), row.elapsed_min, row.elapsed_max),
         ]),
@@ -1408,6 +1417,13 @@ async function paintHorizon(summaryPath, canvas, wrap) {
     yTitle: "Score",
     xTitle: "End",
   });
+}
+
+function repeatCell(row) {
+  const done = row.repeats_done;
+  if (done == null || done === "") return "";
+  const pruned = row.repeat_pruned === true || row.repeat_pruned === "true" || row.repeat_pruned === "1";
+  return pruned ? `${done} pruned` : String(done);
 }
 
 function stem(file) {
