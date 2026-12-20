@@ -398,6 +398,7 @@ export const HELP = {
   "repeat-prune": "On by default for TPE and DE. After repeat-prune-after seeds, skip the remaining repeats when even the optimistic n-repeat KPI cannot beat the current best. Off runs every seed. Not used by grid or random.",
   "repeat-prune-after": "Completed repeats before repeat-prune may skip the rest. Default 2. Must be at least 1. The check stays off while n-repeats is not above this value.",
   viz: "viz writes the scatter; no-viz leaves it out. A search never writes a scatter.",
+  file: "Which evaluated ARFF the tables and charts score. all files keeps the mean across the glob. Random, grid, and a single evaluation use the same trial on every file. TPE and DE search each file on its own, so the trial numbers belong to the chosen file. Default all files, except TPE and DE which start on the first file.",
   preset: "Lists saved parameterizations of this Evaluation mode and loads the chosen one, including datasets and the Clustering or Outlier memory. A preset from another mode does not appear here. Loading switches Local or Remote to the place where it was saved. Save writes the current page; if no preset is loaded, a dialog asks for the name. Letters, digits, dot, underscore, hyphen. New clears the loaded name and leaves the form; the next Save asks for a new name. Not the Remote scenario name.",
 };
 

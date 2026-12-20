@@ -1,6 +1,6 @@
 import { barChart, boxChart, destroyChart, el, lineChart } from "../charts.js";
 import { REPORT_MODES, viewTitle } from "../modes.js";
-import { CLUSTREAM_FIELDS, DBSTREAM_FIELDS, DENSTREAM_FIELDS, paramLine } from "../params.js";
+import { CLUSTREAM_FIELDS, DBSTREAM_FIELDS, DENSTREAM_FIELDS, HELP, paramLine } from "../params.js";
 import { classifyReport, reportFilterBar } from "../report-path.js";
 import { rememberViz } from "./viz.js";
 import { loadCsv } from "../csv.js";
@@ -199,7 +199,9 @@ export async function mount(root) {
     btn.dataset.metric = key;
     return btn;
   });
-  let searchFile = "";
+  const ALL_FILES = "all";
+  let searchFile = ALL_FILES;
+  let reportFiles = [];
   let showGeneration = 0;
   let searchFamily = "sdostream-c";
   let searchReportId = "";
@@ -232,12 +234,13 @@ export async function mount(root) {
   const searchTitle = el("h3", { text: "Search" });
   const searchFileSelect = el("select");
   const searchFileWrap = el("div", { className: "control", hidden: true }, [
-    el("label", { text: "File" }),
+    bindHelp(el("label", { text: "File", tabindex: "0" }), "file"),
     searchFileSelect,
   ]);
+  picker.bar.appendChild(searchFileWrap);
   const searchWrap = el("div", { className: "chart-wrap" }, [
     el("div", { className: "chart-head" }, [
-      el("span", { className: "panel-head" }, [searchTitle, searchFileWrap, el("span", { className: "place-chips" }, [familyCluster, familyOutlier])]),
+      el("span", { className: "panel-head" }, [searchTitle, el("span", { className: "place-chips" }, [familyCluster, familyOutlier])]),
       el("div", { className: "chart-toggle-row" }, [
         el("div", { className: "chart-toggle-group" }, searchMetricBtns),
         el("div", { className: "chart-toggle-group" }, [searchBarBtn, searchBoxBtn]),
@@ -314,7 +317,7 @@ export async function mount(root) {
     if (!searchPlot) return;
     const view = searchSlice(searchPlot, searchMetrics, rankKey);
     const limited = searchMetrics.length > 1 && searchPlot.labels.length > 40;
-    const fileBit = !searchFileWrap.hidden && searchFile ? ` · ${searchFile}` : "";
+    const fileBit = filteringOneFile() ? ` · ${searchFile}` : "";
     searchTitle.textContent = `${limited ? "Search — best 40" : "Search"}${fileBit}`;
     const ctx = searchCanvas.getContext("2d");
     if (searchView === "box") {
@@ -384,6 +387,40 @@ export async function mount(root) {
     return classifyReport(report.id).algorithm === "sdostream";
   }
 
+  function optimizerReport(report) {
+    const mode = classifyReport(report?.id).mode;
+    return mode === "tpe" || mode === "de";
+  }
+
+  function filteringOneFile() {
+    return !searchFileWrap.hidden && Boolean(searchFile) && searchFile !== ALL_FILES;
+  }
+
+  function fillFileSelect(report, files) {
+    searchFileSelect.replaceChildren();
+    if (files.length <= 1) {
+      searchFile = files[0] || "";
+      searchFileWrap.hidden = true;
+      return;
+    }
+    const optimizer = optimizerReport(report);
+    if (optimizer) {
+      if (!files.includes(searchFile)) searchFile = files[0];
+    } else if (searchFile !== ALL_FILES && !files.includes(searchFile)) {
+      searchFile = ALL_FILES;
+    } else if (!searchFile) {
+      searchFile = ALL_FILES;
+    }
+    if (!optimizer) {
+      searchFileSelect.appendChild(el("option", { value: ALL_FILES, text: "all files" }));
+    }
+    for (const file of files) {
+      searchFileSelect.appendChild(el("option", { value: file, text: file }));
+    }
+    searchFileSelect.value = searchFile;
+    searchFileWrap.hidden = false;
+  }
+
   function outlierScoresOn(report) {
     if (isOutlierReport(report)) return true;
     return report.replay?.label_outliers !== false;
@@ -421,6 +458,7 @@ export async function mount(root) {
     outlierWrap.hidden = !outlierOn;
     if (!report || searchReportId === report.id) return;
     searchReportId = report.id;
+    searchFile = optimizerReport(report) ? "" : ALL_FILES;
     searchFamily = isOutlierReport(report) ? "sdostream" : "sdostream-c";
     rankKey = primary?.key || "";
     const familyItems = favoriteEntries(favorites, searchFamily);
@@ -440,6 +478,7 @@ export async function mount(root) {
       searchWrap.hidden = true;
       searchTable.hidden = true;
       appendWrap.hidden = true;
+      searchFileWrap.hidden = true;
       preview.textContent = "No report for these filters.";
       return;
     }
@@ -450,7 +489,7 @@ export async function mount(root) {
     loadReportLog(report.id);
 
     const hasActive = Boolean(report.summary);
-    const einzelRows = (report.trials || []).filter((row) => row.kind === "einzel");
+    let einzelRows = (report.trials || []).filter((row) => row.kind === "einzel");
     const hasSearch = Boolean(report.search);
     stats.hidden = !(hasActive || einzelRows.length || hasSearch);
     chartRow.hidden = !hasActive;
@@ -470,10 +509,27 @@ export async function mount(root) {
     activePlot = null;
     clearKpis();
 
-    if (hasActive) {
-      const { rows } = await loadCsv(`/${report.summary}`);
+    let searchRows = [];
+    let detailRows = [];
+    if (hasSearch) {
+      const loaded = await loadCsv(`/${report.search}`);
       if (stale()) return;
-      await paintHorizon(report.summary, horizonCanvas, horizonWrap);
+      searchRows = loaded.rows;
+      detailRows = await loadSearchDetail(report.search);
+      if (stale()) return;
+    }
+    reportFiles = await filesForReport(report, searchRows, detailRows, einzelRows);
+    if (stale()) return;
+    fillFileSelect(report, reportFiles);
+    const oneFile = filteringOneFile();
+    einzelRows = await einzelRowsForFile(einzelRows, oneFile ? searchFile : "");
+    if (stale()) return;
+
+    if (hasActive) {
+      let { rows } = await loadCsv(`/${report.summary}`);
+      if (stale()) return;
+      if (oneFile) rows = rows.filter((row) => sameFile(row.file, searchFile));
+      await paintHorizon(report.summary, horizonCanvas, horizonWrap, oneFile ? searchFile : "");
       if (stale()) return;
       const labels = rows.map((row) => stem(String(row.file || "")));
       const emptyStats = {};
@@ -484,9 +540,8 @@ export async function mount(root) {
       }
       activePlot = scorePlot(labels, samples, emptyStats);
       paintActive();
-      const fileCount = rows.length;
-      fillReportLinks(linkHost, fileNote, report, fileCount);
-      const kpi = await loadTrialKpi(report.summary);
+      fillReportLinks(linkHost, fileNote, report, oneFile ? 1 : rows.length, oneFile ? searchFile : "");
+      const kpi = oneFile ? null : await loadTrialKpi(report.summary);
       if (stale()) return;
       const vizOnly = kpi && Number(kpi.n_repeats) === 0;
       if (!vizOnly) {
@@ -510,32 +565,21 @@ export async function mount(root) {
     );
 
     if (hasSearch) {
-      const loaded = await loadCsv(`/${report.search}`);
-      if (stale()) return;
-      let rows = loaded.rows;
-      const files = [...new Set(rows.map((row) => row.file).filter(Boolean))];
-      searchFileSelect.replaceChildren();
-      if (files.length > 1) {
-        if (!files.includes(searchFile)) searchFile = files[0];
-        for (const file of files) {
-          searchFileSelect.appendChild(el("option", { value: file, text: file }));
-        }
-        searchFileSelect.value = searchFile;
-        searchFileWrap.hidden = false;
-        rows = rows.filter((row) => row.file === searchFile);
+      let rows = searchRows;
+      const searchHasFile = searchRows.some((row) => row.file);
+      if (searchHasFile && reportFiles.length > 1) {
+        rows = rows.filter((row) => sameFile(row.file, searchFile));
+        searchTitle.textContent = `Search · ${searchFile}`;
+      } else if (oneFile) {
         searchTitle.textContent = `Search · ${searchFile}`;
       } else {
-        searchFile = files[0] || "";
-        searchFileWrap.hidden = true;
         searchTitle.textContent = "Search";
       }
       const labels = rows.map((row) => String(row.trial));
-      let detailRows = await loadSearchDetail(report.search);
-      if (stale()) return;
-      if (searchFile && files.length > 1) {
-        detailRows = detailRows.filter((row) => String(row.file) === searchFile);
-      } else if (files.length === 1) {
-        detailRows = detailRows.filter((row) => !row.file || String(row.file) === files[0]);
+      if (oneFile) {
+        detailRows = detailRows.filter((row) => sameFile(row.file, searchFile));
+      } else if (reportFiles.length === 1) {
+        detailRows = detailRows.filter((row) => !row.file || sameFile(row.file, reportFiles[0]));
       }
       const boxes = boxStatsFromDetails(detailRows);
       const metricPoint = (row, name) => {
@@ -579,7 +623,7 @@ export async function mount(root) {
           activePlot = scorePlot(files.map((file) => stem(file)), samples, stats);
           chartRow.hidden = false;
           paintActive();
-          fillReportLinks(linkHost, fileNote, report, files.length);
+          fillReportLinks(linkHost, fileNote, report, oneFile ? 1 : files.length, oneFile ? searchFile : "");
         } else if (activePlot) {
           const byStem = new Map([...fileBuckets.entries()].map(([file, bucket]) => [stem(file), bucket]));
           const stats = {};
@@ -634,14 +678,13 @@ export async function mount(root) {
           elapsed_max: row.elapsed_max,
         };
       });
-      const elapsedByTrial = await loadSearchElapsedSpans(report.search);
-      if (stale()) return;
+      const elapsedByTrial = elapsedSpansFromDetails(detailRows);
       for (const row of merged) {
         const span = elapsedByTrial.get(String(row.trial));
         if (span) {
           row.elapsed_min = span.min;
           row.elapsed_max = span.max;
-          if (row.elapsed_s == null || row.elapsed_s === "" || !Number.isFinite(Number(row.elapsed_s))) {
+          if (oneFile || row.elapsed_s == null || row.elapsed_s === "" || !Number.isFinite(Number(row.elapsed_s))) {
             row.elapsed_s = (span.min + span.max) / 2;
           }
         }
@@ -660,11 +703,27 @@ export async function mount(root) {
       if (report.active_trial) {
         const active = merged.find((row) => String(row.trial) === String(report.active_trial));
         if (active) {
-          const folderKpi = active.summary ? await loadTrialKpi(active.summary) : null;
+          const folderKpi = !oneFile && active.summary ? await loadTrialKpi(active.summary) : null;
           if (stale()) return;
-          const headline = headlineScores([active], tableMetrics(report), folderKpi);
+          let headlineRows = [active];
+          if (oneFile && active.summary) {
+            try {
+              const summaryRows = (await loadCsv(`/${active.summary}`)).rows.filter((row) => sameFile(row.file, searchFile));
+              if (stale()) return;
+              if (summaryRows.length) headlineRows = summaryRows;
+            } catch {
+              /* keep the search row for this file */
+            }
+          }
+          const headline = headlineScores(headlineRows, tableMetrics(report), folderKpi);
           if (!report.summary && active.n_files != null && active.n_files !== "") {
-            fillReportLinks(linkHost, fileNote, report, Number(active.n_files));
+            fillReportLinks(
+              linkHost,
+              fileNote,
+              report,
+              oneFile ? 1 : Number(active.n_files),
+              oneFile ? searchFile : ""
+            );
           }
           setKpis({
             scores: headline.scores,
@@ -1083,9 +1142,10 @@ export async function mount(root) {
 
   async function visualize(report, row, { activate }) {
     if (vizBusy) return;
-    const targetId = targetIdFor(report.id, targets);
-    const target = targets.find((item) => item.id === targetId);
-    if (!target) {
+    const oneFile = filteringOneFile() ? searchFile : "";
+    const targetId = oneFile || targetIdFor(report.id, targets);
+    const target = oneFile ? { id: oneFile } : targets.find((item) => item.id === targetId);
+    if (!targetId || !target) {
       say("No dataset for this report.", "warn");
       return;
     }
@@ -1224,7 +1284,7 @@ export async function mount(root) {
     .catch(() => {});
 }
 
-function fillReportLinks(host, note, report, fileCount) {
+function fillReportLinks(host, note, report, fileCount, fileName) {
   const links = [
     fileLink(report.index, "index.html", "no index.html"),
     fileLink(report.search_html, "search.html", "no search.html"),
@@ -1235,6 +1295,10 @@ function fillReportLinks(host, note, report, fileCount) {
     links.push(el("a", { href: `/${path}`, text: "scatter.html", target: "_blank" }));
   }
   host.replaceChildren(...links);
+  if (fileName) {
+    note.textContent = fileName;
+    return;
+  }
   const n = Number(fileCount);
   note.textContent = Number.isFinite(n) ? (n === 1 ? "1 file" : `${n} files`) : "";
 }
@@ -1289,9 +1353,12 @@ function replayBody(report, row, targetId, opts) {
       log: false,
     };
   }
+  const info = classifyReport(report.id);
   return {
     targets: [targetId],
     search: "off",
+    algorithm: info.algorithm || report.replay?.algorithm || "sdostream-c",
+    task: info.algorithm === "sdostream" ? "outlier" : "cluster",
     out_dir: "out",
     seed: String(meta.seed ?? "0"),
     n_repeats: "1",
@@ -1381,7 +1448,7 @@ async function reloadReports(previous) {
   return (await res.json()).reports;
 }
 
-async function paintHorizon(summaryPath, canvas, wrap) {
+async function paintHorizon(summaryPath, canvas, wrap, fileName) {
   destroyChart(horizonChart);
   horizonChart = null;
   wrap.hidden = true;
@@ -1393,6 +1460,7 @@ async function paintHorizon(summaryPath, canvas, wrap) {
   } catch {
     return;
   }
+  if (fileName) rows = rows.filter((row) => sameFile(row.file, fileName));
   if (!rows.length) return;
   const byFile = new Map();
   for (const row of rows) {
@@ -1424,6 +1492,115 @@ function repeatCell(row) {
   if (done == null || done === "") return "";
   const pruned = row.repeat_pruned === true || row.repeat_pruned === "true" || row.repeat_pruned === "1";
   return pruned ? `${done} pruned` : String(done);
+}
+
+let paramTip = null;
+
+function bindHelp(node, key) {
+  const text = HELP[key];
+  if (!text) return node;
+  const show = () => {
+    if (!paramTip) {
+      paramTip = document.createElement("div");
+      paramTip.className = "param-tip";
+      paramTip.setAttribute("role", "tooltip");
+      document.body.appendChild(paramTip);
+    }
+    paramTip.textContent = text;
+    paramTip.hidden = false;
+    const rect = node.getBoundingClientRect();
+    const width = 260;
+    const left = Math.max(8, Math.min(rect.left, window.innerWidth - width - 8));
+    paramTip.style.width = `${width}px`;
+    paramTip.style.left = `${left}px`;
+    paramTip.style.top = `${rect.bottom + 6}px`;
+  };
+  const hide = () => {
+    if (paramTip) paramTip.hidden = true;
+  };
+  node.addEventListener("mouseenter", show);
+  node.addEventListener("mouseleave", hide);
+  node.addEventListener("focus", show);
+  node.addEventListener("blur", hide);
+  return node;
+}
+
+function sameFile(left, right) {
+  const a = String(left || "").replace(/\\/g, "/");
+  const b = String(right || "").replace(/\\/g, "/");
+  if (!a || !b) return false;
+  return a === b || a.endsWith(`/${b}`) || b.endsWith(`/${a}`);
+}
+
+function addFile(files, name) {
+  const text = String(name || "").trim();
+  if (text && !files.includes(text)) files.push(text);
+}
+
+async function filesForReport(report, searchRows, detailRows, einzelRows) {
+  const files = [];
+  for (const row of searchRows || []) addFile(files, row.file);
+  if (files.length <= 1) {
+    for (const row of detailRows || []) addFile(files, row.file);
+  }
+  if (files.length <= 1 && report.summary) {
+    try {
+      const { rows } = await loadCsv(`/${report.summary}`);
+      for (const row of rows) addFile(files, row.file);
+    } catch {
+      /* summary optional for the file list */
+    }
+  }
+  if (files.length <= 1) {
+    for (const row of einzelRows || []) {
+      if (!row.summary) continue;
+      try {
+        const { rows } = await loadCsv(`/${row.summary}`);
+        for (const item of rows) addFile(files, item.file);
+      } catch {
+        /* einzel summary optional */
+      }
+      if (files.length > 1) break;
+    }
+  }
+  return files;
+}
+
+function overlaySummaryFile(row, hit) {
+  const next = { ...row, n_files: 1, file: hit.file };
+  for (const [key] of METRICS) {
+    if (hit[key] != null && hit[key] !== "") {
+      next[key] = hit[key];
+      next[`median_${key}`] = hit[key];
+    }
+    if (hit[`${key}_min`] != null && hit[`${key}_min`] !== "") next[`min_${key}`] = hit[`${key}_min`];
+    if (hit[`${key}_max`] != null && hit[`${key}_max`] !== "") next[`max_${key}`] = hit[`${key}_max`];
+  }
+  if (hit.elapsed_s != null && hit.elapsed_s !== "") {
+    next.elapsed_s = hit.elapsed_s;
+    next.elapsed_min = hit.elapsed_s;
+    next.elapsed_max = hit.elapsed_s;
+  }
+  return next;
+}
+
+async function einzelRowsForFile(rows, fileName) {
+  if (!fileName) return rows;
+  const out = [];
+  for (const row of rows) {
+    if (!row.summary) {
+      out.push(row);
+      continue;
+    }
+    try {
+      const { rows: summaryRows } = await loadCsv(`/${row.summary}`);
+      const hit = summaryRows.find((item) => sameFile(item.file, fileName));
+      out.push(hit ? overlaySummaryFile(row, hit) : row);
+    } catch {
+      out.push(row);
+    }
+  }
+  return out;
 }
 
 function stem(file) {
@@ -1736,16 +1913,8 @@ function boxStatsFromDetails(rows) {
   return out;
 }
 
-async function loadSearchElapsedSpans(searchPath) {
+function elapsedSpansFromDetails(rows) {
   const out = new Map();
-  if (!searchPath) return out;
-  const detailPath = String(searchPath).replace(/search\.csv$/, "search_detail.csv");
-  let rows = [];
-  try {
-    rows = (await loadCsv(`/${detailPath}`)).rows;
-  } catch {
-    return out;
-  }
   const byTrial = new Map();
   for (const row of rows) {
     const trial = String(row.trial);

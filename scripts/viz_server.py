@@ -781,11 +781,22 @@ def apply_replay_trial(body: dict) -> dict:
     if trial is None or str(trial).strip() == "":
         raise ValueError("replay_trial.trial is missing")
     hp = read_search_trial(report_id.strip(), trial)
-    meta = search_replay(report_folder(report_id.strip())) or {}
+    folder = report_folder(report_id.strip())
+    meta = search_replay(folder) or {}
+    algorithm = meta.get("algorithm") or ""
+    if not algorithm:
+        parts = report_id.strip().replace("\\", "/").split("/")
+        for part in reversed(parts):
+            if part in ALGORITHMS or part == "sdo":
+                algorithm = "sdostream-c" if part == "sdo" else part
+                break
     sampling = meta.get("weighted_sampling", True) is not False
     observe = meta.get("weighted_observe") is True
     out = dict(body)
     out["search"] = "off"
+    if algorithm:
+        out["algorithm"] = algorithm
+        out["task"] = "outlier" if algorithm == "sdostream" else "cluster"
     out["seed"] = str(meta.get("seed", out.get("seed", "0")))
     # Scatter from the report view is one visualization run, not the KPI repeats.
     # A fresh seed is drawn here so the logged command can reproduce that scatter.
@@ -2150,13 +2161,48 @@ def report_id_for_target(target: dict) -> str:
     return str(target.get("file") or target["id"]).replace(".arff", "")
 
 
-def build_commands(target_ids: list[str], params: dict) -> list[list[str]]:
+def glob_member_target(target_id: str) -> dict | None:
+    """A single ARFF inside a glob folder, e.g. external/skab/valve1_10.arff."""
+    rel = str(target_id or "").strip().replace("\\", "/")
+    if not rel or rel.startswith("/") or ".." in rel.split("/"):
+        return None
+    if not rel.endswith(".arff"):
+        rel = f"{rel}.arff"
+    path = (data_dir() / rel).resolve()
+    try:
+        path.relative_to(data_dir().resolve())
+    except ValueError:
+        return None
+    if not path.is_file():
+        return None
+    parent = path.parent.relative_to(data_dir().resolve()).as_posix()
     catalog = {item["id"]: item for item in scan_targets()}
+    folder = catalog.get(parent)
+    if not folder or folder.get("kind") != "glob":
+        return None
+    return {
+        "id": rel,
+        "kind": "file",
+        "label": rel,
+        "file": rel,
+        "n_files": 1,
+    }
+
+
+def resolve_target(target_id: str) -> dict:
+    catalog = {item["id"]: item for item in scan_targets()}
+    if target_id in catalog:
+        return catalog[target_id]
+    member = glob_member_target(target_id)
+    if member:
+        return member
+    raise ValueError("unbekannter Datensatz: " + target_id)
+
+
+def build_commands(target_ids: list[str], params: dict) -> list[list[str]]:
     if not target_ids:
         raise ValueError("at least one dataset")
-    unknown = [item for item in target_ids if item not in catalog]
-    if unknown:
-        raise ValueError("unbekannter Datensatz: " + ", ".join(unknown))
+    catalog = {item: resolve_target(item) for item in target_ids}
     if params.get("experiment"):
         arms = params.get("arms") or []
         custom = len(arms) > 1 or any(len(arm) > 2 for arm in arms)
@@ -2324,9 +2370,8 @@ def write_scenario(body: dict, params: dict) -> dict:
     if experiment:
         n_experiments = max(1, int(params.get("n_experiments") or 1))
         shards["experiments"] = min(shards["experiments"], n_experiments, 60)
-    catalog = {item["id"]: item for item in scan_targets()}
     commands = [_strip_run_flags(cmd) for cmd in build_commands(targets, params)]
-    shards["file_counts"] = [int(catalog[item].get("n_files") or 1) for item in targets]
+    shards["file_counts"] = [int(resolve_target(item).get("n_files") or 1) for item in targets]
     jobs = (
         shards["trials"]
         * shards["files"]

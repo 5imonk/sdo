@@ -827,6 +827,62 @@ fn resolve_trial_id(args: &Args, report_root: &Path) -> Result<TrialId> {
     }
 }
 
+fn search_csv_has_trial(dir: &Path, trial: &str) -> bool {
+    let Ok(text) = fs::read_to_string(dir.join("search.csv")) else {
+        return false;
+    };
+    let mut lines = text.lines();
+    let header = split_csv_line(lines.next().unwrap_or(""));
+    let trial_at = header.iter().position(|name| name == "trial").unwrap_or(0);
+    for line in lines {
+        if line.is_empty() {
+            continue;
+        }
+        let cells = split_csv_line(line);
+        if cells.get(trial_at).map(|value| value.trim()) == Some(trial) {
+            return true;
+        }
+    }
+    false
+}
+
+/// Search materializations (`--trial-out 12`) belong in the search folder, not the glob root.
+fn search_slot_for_trial(args: &Args, files: &[PathBuf], base: &Path, trial: &str) -> Option<PathBuf> {
+    let algo = if args.algorithm.is_empty() {
+        "sdostream-c"
+    } else {
+        args.algorithm.as_str()
+    };
+    let mut roots = vec![base.to_path_buf()];
+    if args.glob.is_none() {
+        if let Some(parent) = base.parent() {
+            roots.push(parent.to_path_buf());
+        }
+        if let Some(path) = files.first() {
+            let glob_dir = args.out_dir.join(
+                rel_path(&args.data_dir, path)
+                    .parent()
+                    .unwrap_or_else(|| Path::new("")),
+            );
+            if !roots.iter().any(|root| root == &glob_dir) {
+                roots.push(glob_dir);
+            }
+        }
+    }
+    for root in roots {
+        if search_csv_has_trial(&root, trial) {
+            return Some(root);
+        }
+        for mode in ["random", "tpe", "de", "grid"] {
+            let nested = root.join(algo).join(mode);
+            if search_csv_has_trial(&nested, trial) {
+                return Some(nested);
+            }
+        }
+    }
+    None
+}
+
 fn resolve_no_viz(args: &Args, n_files: usize) -> Result<bool> {
     if args.viz && args.no_viz {
         bail!("--viz and --no-viz cannot be combined");
@@ -4156,6 +4212,12 @@ fn main() -> Result<()> {
     }
 
     let trial = resolve_trial_id(&args, &report_root)?;
+    let report_root = if trial.is_einzel() {
+        report_root
+    } else {
+        search_slot_for_trial(&args, &files, &report_root, trial.as_str()).unwrap_or(report_root)
+    };
+    fs::create_dir_all(&report_root).with_context(|| format!("mkdir {}", report_root.display()))?;
     let write_root = trial_dir(&report_root, &trial);
     // Replace only this trial folder (never the report-root eval slot).
     prepare_trial_folder(&write_root, true)?;
