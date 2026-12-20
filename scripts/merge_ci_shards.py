@@ -11,6 +11,7 @@ from __future__ import annotations
 import csv
 import json
 import math
+import os
 import sys
 from collections import defaultdict
 from pathlib import Path
@@ -204,6 +205,15 @@ def _shard_dirs(root: Path) -> list[Path]:
     return found or [root]
 
 
+def scenario_name(raw: str) -> str:
+    text = str(raw or "").strip()
+    if text.endswith(".json"):
+        text = text[: -len(".json")]
+    if not text or any(part in text for part in ("/", "\\", "..")):
+        return ""
+    return text
+
+
 def _expected_ids(path: Path | None) -> list[str]:
     if path is None:
         return []
@@ -256,6 +266,10 @@ def main() -> None:
     meta["shards_expected"] = len(expected) if expected else len(shards)
     meta["shards_missing"] = missing
     meta["shards_incomplete"] = incomplete
+    scenario = scenario_name(os.environ.get("SCENARIO", ""))
+    if scenario:
+        meta["scenario"] = scenario
+        (dest / "scenario.txt").write_text(scenario + "\n", encoding="utf-8")
     (dest / "parallel.json").write_text(json.dumps(meta, indent=2) + "\n", encoding="utf-8")
 
 

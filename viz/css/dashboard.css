@@ -494,7 +494,7 @@ details.panel.stack > :not(summary) {
   display: flex;
   flex-wrap: wrap;
   gap: 0.85rem 1.15rem;
-  align-items: end;
+  align-items: start;
 }
 
 .filter-group-params {
@@ -524,13 +524,50 @@ details.panel.stack > :not(summary) {
   align-items: center;
   justify-content: space-between;
   gap: 0.4rem;
+  min-height: 1.25rem;
 }
 
-.file-note {
+.file-note,
+.report-origin {
   margin-top: 0.15rem;
   color: var(--muted);
   font-size: 0.68rem;
   line-height: 1.2;
+}
+
+.report-origin {
+  opacity: 0.8;
+}
+
+.report-pick {
+  display: flex;
+  flex-wrap: nowrap;
+  align-items: flex-start;
+  gap: 0.85rem 1.15rem;
+  flex: 1 1 100%;
+  min-width: 100%;
+}
+
+.report-pick .report-select {
+  flex: 1 1 12rem;
+  max-width: none;
+  min-width: 9rem;
+}
+
+.control.file-select {
+  flex: 1 1 13rem;
+  min-width: 10rem;
+  max-width: 24rem;
+}
+
+.control.file-select select {
+  width: 100%;
+}
+
+.report-pick .file-select label {
+  min-height: 1.25rem;
+  display: flex;
+  align-items: center;
 }
 
 .kpi-select {
@@ -592,8 +629,9 @@ details.panel.stack > :not(summary) {
 }
 
 .report-select {
-  flex: 1 1 100%;
-  max-width: 36rem;
+  flex: 1 1 12rem;
+  max-width: none;
+  min-width: 10rem;
 }
 
 .control.report-select select {
@@ -1503,10 +1541,22 @@ label.report-check {
   min-width: 0;
 }
 
+.searchspace-pickers .report-pick {
+  flex: 1 1 100%;
+  min-width: 0;
+  flex-wrap: wrap;
+}
+
 .searchspace-pickers .report-select {
   flex: 1 1 12rem;
   max-width: none;
   min-width: 10rem;
+}
+
+.searchspace-pickers .file-select {
+  flex: 1 1 10rem;
+  min-width: 8rem;
+  max-width: none;
 }
 
 .searchspace-compare {

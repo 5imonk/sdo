@@ -109,7 +109,6 @@ export async function mount(root) {
   const fileNote = el("div", { className: "file-note" });
   const disposeRow = searchIcons(() => select.value, () => reports);
   picker.headTools.appendChild(disposeRow);
-  picker.bar.querySelector(".report-select").appendChild(fileNote);
   const linkHost = el("div", { className: "kpi-links" });
   const favorites = await loadFavorites();
   const clusterFavorites = favoriteEntries(favorites, "sdostream-c");
@@ -233,11 +232,12 @@ export async function mount(root) {
   paintSearchFamily();
   const searchTitle = el("h3", { text: "Search" });
   const searchFileSelect = el("select");
-  const searchFileWrap = el("div", { className: "control", hidden: true }, [
+  const searchFileWrap = el("div", { className: "control file-select", hidden: true }, [
     bindHelp(el("label", { text: "File", tabindex: "0" }), "file"),
     searchFileSelect,
+    fileNote,
   ]);
-  picker.bar.appendChild(searchFileWrap);
+  picker.reportPick.appendChild(searchFileWrap);
   const searchWrap = el("div", { className: "chart-wrap" }, [
     el("div", { className: "chart-head" }, [
       el("span", { className: "panel-head" }, [searchTitle, el("span", { className: "place-chips" }, [familyCluster, familyOutlier])]),
@@ -401,6 +401,7 @@ export async function mount(root) {
     if (files.length <= 1) {
       searchFile = files[0] || "";
       searchFileWrap.hidden = true;
+      fileNote.textContent = "";
       return;
     }
     const optimizer = optimizerReport(report);
@@ -419,6 +420,7 @@ export async function mount(root) {
     }
     searchFileSelect.value = searchFile;
     searchFileWrap.hidden = false;
+    fileNote.textContent = `${files.length} files`;
   }
 
   function outlierScoresOn(report) {
@@ -479,13 +481,14 @@ export async function mount(root) {
       searchTable.hidden = true;
       appendWrap.hidden = true;
       searchFileWrap.hidden = true;
+      fileNote.textContent = "";
       preview.textContent = "No report for these filters.";
       return;
     }
     layoutFor(report);
     indexTrials(report);
     disposeRow.sync();
-    fillReportLinks(linkHost, fileNote, report, null);
+    fillReportLinks(linkHost, report);
     loadReportLog(report.id);
 
     const hasActive = Boolean(report.summary);
@@ -540,7 +543,7 @@ export async function mount(root) {
       }
       activePlot = scorePlot(labels, samples, emptyStats);
       paintActive();
-      fillReportLinks(linkHost, fileNote, report, oneFile ? 1 : rows.length, oneFile ? searchFile : "");
+      fillReportLinks(linkHost, report);
       const kpi = oneFile ? null : await loadTrialKpi(report.summary);
       if (stale()) return;
       const vizOnly = kpi && Number(kpi.n_repeats) === 0;
@@ -623,7 +626,7 @@ export async function mount(root) {
           activePlot = scorePlot(files.map((file) => stem(file)), samples, stats);
           chartRow.hidden = false;
           paintActive();
-          fillReportLinks(linkHost, fileNote, report, oneFile ? 1 : files.length, oneFile ? searchFile : "");
+          fillReportLinks(linkHost, report);
         } else if (activePlot) {
           const byStem = new Map([...fileBuckets.entries()].map(([file, bucket]) => [stem(file), bucket]));
           const stats = {};
@@ -717,13 +720,7 @@ export async function mount(root) {
           }
           const headline = headlineScores(headlineRows, tableMetrics(report), folderKpi);
           if (!report.summary && active.n_files != null && active.n_files !== "") {
-            fillReportLinks(
-              linkHost,
-              fileNote,
-              report,
-              oneFile ? 1 : Number(active.n_files),
-              oneFile ? searchFile : ""
-            );
+            fillReportLinks(linkHost, report);
           }
           setKpis({
             scores: headline.scores,
@@ -1284,7 +1281,7 @@ export async function mount(root) {
     .catch(() => {});
 }
 
-function fillReportLinks(host, note, report, fileCount, fileName) {
+function fillReportLinks(host, report) {
   const links = [
     fileLink(report.index, "index.html", "no index.html"),
     fileLink(report.search_html, "search.html", "no search.html"),
@@ -1295,12 +1292,6 @@ function fillReportLinks(host, note, report, fileCount, fileName) {
     links.push(el("a", { href: `/${path}`, text: "scatter.html", target: "_blank" }));
   }
   host.replaceChildren(...links);
-  if (fileName) {
-    note.textContent = fileName;
-    return;
-  }
-  const n = Number(fileCount);
-  note.textContent = Number.isFinite(n) ? (n === 1 ? "1 file" : `${n} files`) : "";
 }
 
 function fileLink(path, ready, missing) {

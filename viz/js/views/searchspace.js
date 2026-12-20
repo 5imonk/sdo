@@ -14,12 +14,13 @@ import { REPORT_MODES, viewTitle } from "../modes.js";
 import { loadCsv } from "../csv.js";
 import {
   BASELINE_FIELDS,
+  HELP,
   REPEAT_AGG_DEFAULTS,
   REPEAT_AGG_HELP,
   REPEAT_AGGS,
 } from "../params.js";
 import { favoriteEntries, loadFavorites } from "../kpis.js";
-import { classifyReport, reportFilterBar } from "../report-path.js";
+import { classifyReport, reportFilterBar, shortReportLabel } from "../report-path.js";
 import {
   hpColumns,
   METRIC_KEYS,
@@ -37,6 +38,7 @@ import {
 } from "../stats.js";
 
 const STATE_KEY = "sdo-searchspace-ui";
+const ALL_FILES = "all";
 const EVAL_KEYS = ["hist", "scatter", "importance", "corr", "par", "rate"];
 const TOP_FRAC_KEYS = new Set(["hist", "scatter", "importance", "corr", "par"]);
 const EVAL_DEFAULT = {
@@ -149,6 +151,7 @@ export async function mount(root) {
     compareDataset: stored.compareDataset || "all",
     compareAlgorithm: stored.compareAlgorithm || "all",
     compareMode: stored.compareMode || "all",
+    comparePlace: stored.comparePlace || "all",
     scatterHp: "chi",
     runtimeHp: "k",
     hpImportance: null,
@@ -167,6 +170,8 @@ export async function mount(root) {
   if (Array.isArray(ui.compare)) ui.compare = ui.compare.find((id) => id !== ui.primary) || "";
   if (!reports.some((r) => r.id === ui.primary)) ui.primary = reports[0].id;
   if (ui.compare === ui.primary || !reports.some((r) => r.id === ui.compare)) ui.compare = "";
+  if (typeof ui.primaryFile !== "string" || !ui.primaryFile) ui.primaryFile = ALL_FILES;
+  if (typeof ui.compareFile !== "string" || !ui.compareFile) ui.compareFile = ALL_FILES;
 
   const picker = reportFilterBar(el, reports, {
     reportLabel: "Search",
@@ -180,9 +185,26 @@ export async function mount(root) {
       dataset: ui.compareDataset,
       algorithm: ui.compareAlgorithm,
       mode: ui.compareMode,
+      place: ui.comparePlace,
     },
   });
   comparePicker.bar.classList.add("searchspace-compare");
+  const primaryFileSelect = el("select");
+  const primaryFileNote = el("div", { className: "file-note" });
+  const primaryFileWrap = el("div", { className: "control file-select", hidden: true }, [
+    bindHelp(el("label", { text: "File", tabindex: "0" }), "file"),
+    primaryFileSelect,
+    primaryFileNote,
+  ]);
+  const compareFileSelect = el("select");
+  const compareFileNote = el("div", { className: "file-note" });
+  const compareFileWrap = el("div", { className: "control file-select", hidden: true }, [
+    bindHelp(el("label", { text: "File", tabindex: "0" }), "file"),
+    compareFileSelect,
+    compareFileNote,
+  ]);
+  picker.reportPick.appendChild(primaryFileWrap);
+  comparePicker.reportPick.appendChild(compareFileWrap);
 
   function fillReports() {
     Object.assign(ui, picker.values());
@@ -194,6 +216,7 @@ export async function mount(root) {
     ui.compareDataset = values.dataset;
     ui.compareAlgorithm = values.algorithm;
     ui.compareMode = values.mode;
+    ui.comparePlace = values.place;
     let id = comparePicker.fill(reports, ui.compare);
     if (id && id === reportSelect.value) id = comparePicker.fill(reports, "");
     ui.compare = id || "";
@@ -246,6 +269,13 @@ export async function mount(root) {
     return reports.find((r) => r.id === id);
   }
 
+  function fileChoice(report) {
+    if (!report) return "";
+    if (report.id === reportSelect.value) return ui.primaryFile;
+    if (report.id === ui.compare) return ui.compareFile;
+    return ALL_FILES;
+  }
+
   function readEval(key) {
     const base = String(key).split("::")[0];
     const spec = { ...EVAL_DEFAULT, ...(ui.eval[base] || {}) };
@@ -284,6 +314,7 @@ export async function mount(root) {
     ui.compareDataset = compareValues.dataset;
     ui.compareAlgorithm = compareValues.algorithm;
     ui.compareMode = compareValues.mode;
+    ui.comparePlace = compareValues.place;
     ui.compare = comparePicker.reportSelect.value;
     if (ui.compare === ui.primary) ui.compare = "";
     Object.assign(ui, picker.values());
@@ -296,6 +327,8 @@ export async function mount(root) {
       compareDataset: ui.compareDataset,
       compareAlgorithm: ui.compareAlgorithm,
       compareMode: ui.compareMode,
+      comparePlace: ui.comparePlace,
+      place: ui.place,
       eval: ui.eval,
       scatterHp: ui.scatterHp,
       runtimeHp: ui.runtimeHp,
@@ -303,20 +336,14 @@ export async function mount(root) {
       hpCorr: ui.hpCorr,
       hpPar: ui.hpPar,
       hpLocal: ui.hpLocal,
+      primaryFile: ui.primaryFile,
+      compareFile: ui.compareFile,
     });
   }
 
   async function seriesFor(report, colorIndex, spec) {
     const loaded = await loadReportData(report);
-    const files = [...new Set(loaded.detailRows.map((row) => row.file).filter(Boolean))];
-    const file = files[0];
-    const data = file
-      ? {
-          ...loaded,
-          searchRows: loaded.searchRows.filter((row) => !row.file || row.file === file),
-          detailRows: loaded.detailRows.filter((row) => row.file === file),
-        }
-      : loaded;
+    const data = filterLoaded(loaded, fileChoice(report));
     let scoreByTrial;
     const notes = [];
     if (data.hasDetail) {
@@ -338,7 +365,7 @@ export async function mount(root) {
     });
     return {
       id: data.report.id,
-      label: data.report.id,
+      label: shortReportLabel(data.report.id, reports),
       color: colorAt(colorIndex),
       hasDetail: data.hasDetail,
       trials,
@@ -407,11 +434,32 @@ export async function mount(root) {
     }
     const compareReport = ui.compare ? reportById(ui.compare) : null;
     status.textContent = compareReport
-      ? `${primaryReport.id} · Vergleich ${compareReport.id}`
-      : primaryReport.id;
+      ? `${shortReportLabel(primaryReport.id, reports)} · Vergleich ${shortReportLabel(compareReport.id, reports)}`
+      : shortReportLabel(primaryReport.id, reports);
 
     const primaryData = await loadReportData(primaryReport);
     if (stale()) return;
+    ui.primaryFile = fillFileSelect(
+      primaryFileWrap,
+      primaryFileSelect,
+      primaryReport,
+      filesFromLoaded(primaryData),
+      ui.primaryFile
+    );
+    if (compareReport) {
+      const compareLoaded = await loadReportData(compareReport);
+      if (stale()) return;
+      ui.compareFile = fillFileSelect(
+        compareFileWrap,
+        compareFileSelect,
+        compareReport,
+        filesFromLoaded(compareLoaded),
+        ui.compareFile
+      );
+    } else {
+      compareFileWrap.hidden = true;
+      compareFileNote.textContent = "";
+    }
     primaryHasDetail = primaryData.hasDetail;
     showRate = hpColumns(primaryData.headers).includes("target_sampling_rate");
     if (compareReport) {
@@ -488,6 +536,14 @@ export async function mount(root) {
     syncArchive(comparePicker, picker);
     fillReports();
     fillCompare();
+    refresh();
+  });
+  primaryFileSelect.addEventListener("change", () => {
+    ui.primaryFile = primaryFileSelect.value;
+    refresh();
+  });
+  compareFileSelect.addEventListener("change", () => {
+    ui.compareFile = compareFileSelect.value;
     refresh();
   });
 
@@ -592,36 +648,16 @@ export async function mount(root) {
       ...(key === base ? {} : ui.eval[key] || {}),
     };
     const metricSelect = el("select");
-    let metricFamily = classifyReport(ui.primary).algorithm === "sdostream" ? "sdostream" : "sdostream-c";
-    function fillMetrics() {
-      metricSelect.replaceChildren();
-      for (const item of favoriteEntries(favorites, metricFamily)) {
-        metricSelect.appendChild(el("option", { value: item.key, text: item.label }));
-      }
-      if (![...metricSelect.options].some((option) => option.value === spec.metric)) {
-        spec.metric = metricSelect.value;
-      } else {
-        metricSelect.value = spec.metric;
-      }
+    const metricFamily = classifyReport(ui.primary).algorithm === "sdostream" ? "sdostream" : "sdostream-c";
+    metricSelect.replaceChildren();
+    for (const item of favoriteEntries(favorites, metricFamily)) {
+      metricSelect.appendChild(el("option", { value: item.key, text: item.label }));
     }
-    const clusterChip = el("button", { type: "button", className: "chip place-chip on", text: "sdostream-c" });
-    const outlierChip = el("button", { type: "button", className: "chip place-chip", text: "sdostream" });
-    function paintFamily() {
-      clusterChip.classList.toggle("on", metricFamily === "sdostream-c");
-      outlierChip.classList.toggle("on", metricFamily === "sdostream");
-      fillMetrics();
+    if (![...metricSelect.options].some((option) => option.value === spec.metric)) {
+      spec.metric = metricSelect.value;
+    } else {
+      metricSelect.value = spec.metric;
     }
-    clusterChip.addEventListener("click", () => {
-      metricFamily = "sdostream-c";
-      paintFamily();
-    });
-    outlierChip.addEventListener("click", () => {
-      metricFamily = "sdostream";
-      paintFamily();
-    });
-    paintFamily();
-    const familyChips = el("span", { className: "place-chips" }, [clusterChip, outlierChip]);
-    metricSelect.value = spec.metric;
 
     const aggSelect = el("select");
     for (const [token, label] of REPEAT_AGGS) {
@@ -702,7 +738,6 @@ export async function mount(root) {
 
     const fields = [
       fieldLabel("Kennzahl", "metric"),
-      familyChips,
       metricSelect,
       fieldLabel("Repeat-Agg", "agg", aggHelp),
       aggSelect,
@@ -890,13 +925,13 @@ export async function mount(root) {
   async function renderRuntime(host) {
     const series = [];
     const primaryReport = reportById(reportSelect.value);
-    const reports = [primaryReport];
+    const picked = [primaryReport];
     if (ui.compare) {
       const compareReport = reportById(ui.compare);
-      if (compareReport) reports.push(compareReport);
+      if (compareReport) picked.push(compareReport);
     }
-    for (let i = 0; i < reports.length; i++) {
-      const data = await loadReportData(reports[i]);
+    for (let i = 0; i < picked.length; i++) {
+      const data = filterLoaded(await loadReportData(picked[i]), fileChoice(picked[i]));
       const keys = hpColumns(data.headers);
       const fromDetail = elapsedByTrial(data.detailRows);
       const trials = joinTrials(data.searchRows, new Map(), keys)
@@ -908,7 +943,7 @@ export async function mount(root) {
         .filter((t) => Number.isFinite(t.elapsed));
       series.push({
         id: data.report.id,
-        label: data.report.id,
+        label: shortReportLabel(data.report.id, reports),
         color: colorAt(i),
         trials,
         logScale: String(data.report.replay?.log_scale || "")
@@ -1295,5 +1330,100 @@ function openSplit() {
 
 function loggedParam(series, hpKey) {
   return series.some((item) => (item.logScale || []).includes(hpKey));
+}
+
+function addFile(files, name) {
+  const text = String(name || "").trim();
+  if (text && !files.includes(text)) files.push(text);
+}
+
+function filesFromLoaded(loaded) {
+  const files = [];
+  for (const row of loaded.searchRows || []) addFile(files, row.file);
+  if (files.length <= 1) {
+    for (const row of loaded.detailRows || []) addFile(files, row.file);
+  }
+  return files;
+}
+
+function optimizerReport(report) {
+  const mode = classifyReport(report?.id).mode;
+  return mode === "tpe" || mode === "de";
+}
+
+function sameFile(left, right) {
+  const a = String(left || "").replace(/\\/g, "/");
+  const b = String(right || "").replace(/\\/g, "/");
+  if (!a || !b) return false;
+  return a === b || a.endsWith(`/${b}`) || b.endsWith(`/${a}`);
+}
+
+function fillFileSelect(wrap, select, report, files, current) {
+  const note = wrap.querySelector(".file-note");
+  select.replaceChildren();
+  if (files.length <= 1) {
+    wrap.hidden = true;
+    if (note) note.textContent = "";
+    return files[0] || "";
+  }
+  const optimizer = optimizerReport(report);
+  let next = current;
+  if (optimizer) {
+    if (!files.includes(next)) next = files[0];
+  } else if (next !== ALL_FILES && !files.includes(next)) {
+    next = ALL_FILES;
+  } else if (!next) {
+    next = ALL_FILES;
+  }
+  if (!optimizer) {
+    select.appendChild(el("option", { value: ALL_FILES, text: "all files" }));
+  }
+  for (const file of files) {
+    select.appendChild(el("option", { value: file, text: file }));
+  }
+  select.value = next;
+  wrap.hidden = false;
+  if (note) note.textContent = `${files.length} files`;
+  return next;
+}
+
+function filterLoaded(loaded, file) {
+  if (!file || file === ALL_FILES) return loaded;
+  return {
+    ...loaded,
+    searchRows: loaded.searchRows.filter((row) => !row.file || sameFile(row.file, file)),
+    detailRows: loaded.detailRows.filter((row) => sameFile(row.file, file)),
+  };
+}
+
+let paramTip = null;
+
+function bindHelp(node, key) {
+  const text = HELP[key];
+  if (!text) return node;
+  const show = () => {
+    if (!paramTip) {
+      paramTip = document.createElement("div");
+      paramTip.className = "param-tip";
+      paramTip.setAttribute("role", "tooltip");
+      document.body.appendChild(paramTip);
+    }
+    paramTip.textContent = text;
+    paramTip.hidden = false;
+    const rect = node.getBoundingClientRect();
+    const width = 260;
+    const left = Math.max(8, Math.min(rect.left, window.innerWidth - width - 8));
+    paramTip.style.width = `${width}px`;
+    paramTip.style.left = `${left}px`;
+    paramTip.style.top = `${rect.bottom + 6}px`;
+  };
+  const hide = () => {
+    if (paramTip) paramTip.hidden = true;
+  };
+  node.addEventListener("mouseenter", show);
+  node.addEventListener("mouseleave", hide);
+  node.addEventListener("focus", show);
+  node.addEventListener("blur", hide);
+  return node;
 }
 

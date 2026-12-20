@@ -4,6 +4,7 @@ import { loadCsv } from "../csv.js";
 import { askDelete, askRestore } from "../dialog.js";
 import { eyeToggle, iconButton } from "../icons.js";
 import { favoriteEntries, loadFavorites } from "../kpis.js";
+import { experimentChoiceLabels, originCaption } from "../report-path.js";
 
 const AGGS = [
   ["penalized-median", "penalized-median"],
@@ -95,12 +96,14 @@ export async function mount(root) {
   const archive = iconButton("archive", { title: "Archive" });
   const restore = iconButton("restore", { title: "Restore" });
   const remove = iconButton("trash", { title: "Delete", danger: true, gap: true });
+  const experimentOrigin = el("div", { className: "file-note report-origin" });
   const experimentField = el("div", { className: "control report-select" }, [
     el("div", { className: "report-field-head" }, [
       el("label", { text: "Experiment" }),
       el("span", { className: "icon-quiet-row" }, [showArchive, archive, restore, remove]),
     ]),
     experiment,
+    experimentOrigin,
   ]);
   root.appendChild(
     el("div", { className: "controls experiment-filters" }, [
@@ -428,21 +431,27 @@ export async function mount(root) {
       tableHost.replaceChildren(el("div", { className: "msg warn", text: String(err) }));
     });
   });
+  function paintExperimentOrigin(visible, labels) {
+    const item = visible.find((row) => row.id === experiment.value);
+    experimentOrigin.textContent = item ? originCaption(item, labels.get(item.id)) : "";
+    experimentOrigin.hidden = !experimentOrigin.textContent;
+  }
   function fillExperiments(preferred) {
     const visible = items.filter((item) => showArchive.checked || !item.archived);
     const current = preferred ?? experiment.value;
+    const labels = experimentChoiceLabels(visible);
     experiment.replaceChildren();
     if (!visible.length) {
       experiment.appendChild(el("option", { value: "", text: "no experiment" }));
+      paintExperimentOrigin(visible, labels);
       syncDispose();
       return;
     }
     for (const item of visible) {
-      const origin = item.source === "remote" ? `CI ${item.run_id}` : "local";
-      const label = item.archived ? `${origin} · ${item.id} (archive)` : `${origin} · ${item.id}`;
-      experiment.appendChild(el("option", { value: item.id, text: label }));
+      experiment.appendChild(el("option", { value: item.id, text: labels.get(item.id) || item.id }));
     }
     experiment.value = visible.some((item) => item.id === current) ? current : visible[0].id;
+    paintExperimentOrigin(visible, labels);
     syncDispose();
   }
   function syncDispose() {
@@ -451,7 +460,11 @@ export async function mount(root) {
     restore.hidden = !item || !item.archived;
     remove.hidden = !item;
   }
-  experiment.addEventListener("change", syncDispose);
+  experiment.addEventListener("change", () => {
+    const visible = items.filter((item) => showArchive.checked || !item.archived);
+    paintExperimentOrigin(visible, experimentChoiceLabels(visible));
+    syncDispose();
+  });
   showArchive.addEventListener("change", () => {
     sessionStorage.setItem(EXP_ARCHIVE_KEY, showArchive.checked ? "1" : "0");
     fillExperiments();

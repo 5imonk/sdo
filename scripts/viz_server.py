@@ -22,6 +22,8 @@ from http.server import ThreadingHTTPServer, SimpleHTTPRequestHandler
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
+from recover_ci_scenario import ensure_scenario, remote_folder
+
 ROOT = Path(__file__).resolve().parents[1]
 _DATA = (ROOT / ".." / "data").resolve()
 _OUT = ROOT / "out"
@@ -1316,6 +1318,15 @@ def list_experiments() -> list[dict]:
         first = item["datasets"][0]
         item["budget"] = first["budget"]
         item["arms"] = first["arms"]
+        item["scenario"] = ""
+        remote = remote_folder(out_dir(), item["id"])
+        if remote is not None:
+            folder, run_id = remote
+            item["scenario"] = ensure_scenario(
+                folder,
+                run_id,
+                [row["id"] for row in item["datasets"]],
+            )
     found.sort(key=lambda item: item["id"])
     return found
 

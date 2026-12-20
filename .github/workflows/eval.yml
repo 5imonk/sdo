@@ -136,6 +136,8 @@ jobs:
           name: matrix-ids
           path: matrix-ids
       - run: python3 scripts/merge_ci_shards.py shards merged matrix-ids/shard-ids.txt
+        env:
+          SCENARIO: ${{ inputs.scenario }}
       - uses: actions/upload-artifact@v4
         with:
           name: eval-merged
