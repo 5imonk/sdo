@@ -394,6 +394,7 @@ export const HELP = {
   "stop-plateau-window": "Window of finished trials for the relative plateau. Used with stop-plateau-rel. Empty turns the rule off.",
   "stop-plateau-rel": "Stop when the relative gain of the best so far over the window is below this. 0.01 is one percent.",
   viz: "viz writes the scatter; no-viz leaves it out. A search never writes a scatter.",
+  preset: "Lists saved parameterizations of this Evaluation mode and loads the chosen one, including datasets and the Clustering or Outlier memory. A preset from another mode does not appear here. Loading switches Local or Remote to the place where it was saved. Save writes the current page; if no preset is loaded, a dialog asks for the name. Letters, digits, dot, underscore, hyphen. New clears the loaded name and leaves the form; the next Save asks for a new name. Not the Remote scenario name.",
 };
 
 export function specsFrom(values) {

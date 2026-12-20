@@ -10,8 +10,10 @@ A new control or a later redesign is recorded here first. The code follows this 
 | `view-header`, `title-row`, `h2`, `header-actions` | Page title, mode chips beside it, start and stop on the right. | Every view |
 | `chip`, `place-chip` | A few mutually exclusive modes. | Mode chips in the title row; log/list on search fields |
 | `primary icon-btn`, `danger icon-btn` | The one primary action and the cancel. | Start and stop. Local/Remote sits in `header-actions`, to the left of those buttons. |
-| `icon-quiet` | A side action that does not leave the page. | Star (active trial), archive, eye |
+| `icon-quiet` | A side action that does not leave the page. | Star (active trial), archive, eye; New, Save, and Delete on the preset bar |
 | `control` with a label | One parameter: text, number, or select. | Start forms, filters. Not paths. |
+| preset bar of `control` fields | One Preset select lists the named parameterizations of the current Evaluation mode and loads the chosen one. New, Save, and Delete sit beside it as `icon-quiet`. Save asks for a name when none is loaded. New clears only the loaded name. | Below the Evaluation header, all Evaluation modes, Local and Remote. |
+| remote bar of `control` fields | Scenario, Commands, and shards for a GitHub start. | Below the preset bar, Remote only. |
 | `path-row` | A directory path, wide enough to read, with Browse. | Settings |
 | `button.star` | Include or favorite one item. A favorite group stops at its cap and keeps at least one. | Search fields; KPI favorites in Settings |
 | `radio-row` | A small fixed choice. | on/off, sampling, batch, algorithm |

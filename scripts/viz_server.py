@@ -60,6 +60,11 @@ def form_state_path() -> Path:
     return out_dir() / ".form-state.json"
 
 
+PRESET_PAGES = ("trial", "random", "optimizer", "experiment")
+PRESET_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}")
+PRESET_MAX = 512_000
+
+
 _FAVORITES = {
     "sdostream-c": ["ari", "nmi", "purity", "v_measure", "ts"],
     "sdostream": ["outlier_roc_auc", "outlier_ap", "outlier_p_at_k"],
@@ -971,6 +976,122 @@ def save_form_state(payload: dict) -> None:
     text = json.dumps(payload, ensure_ascii=False, indent=2) + "\n"
     tmp.write_text(text, encoding="utf-8")
     tmp.replace(form_state_path())
+
+
+def presets_dir() -> Path:
+    return out_dir() / ".presets"
+
+
+def preset_page(raw: object) -> str:
+    page = str(raw or "").strip()
+    if page not in PRESET_PAGES:
+        raise ValueError("preset page is invalid")
+    return page
+
+
+def preset_name(raw: object) -> str:
+    name = str(raw or "").strip()
+    if not PRESET_NAME.fullmatch(name):
+        raise ValueError("preset name: letters, digits, dot, underscore, hyphen")
+    return name
+
+
+def preset_path(page: str, name: str) -> Path:
+    return presets_dir() / preset_page(page) / f"{preset_name(name)}.json"
+
+
+def list_preset_names(page: str) -> list[str]:
+    folder = presets_dir() / preset_page(page)
+    if not folder.is_dir():
+        return []
+    names = []
+    for path in sorted(folder.glob("*.json")):
+        if PRESET_NAME.fullmatch(path.stem):
+            names.append(path.stem)
+    return names
+
+
+def normalize_preset(raw: object) -> dict:
+    if not isinstance(raw, dict):
+        raise ValueError("JSON object expected")
+    page = preset_page(raw.get("page"))
+    name = preset_name(raw.get("name"))
+    place = raw.get("place")
+    if place not in ("local", "github"):
+        raise ValueError("preset place is invalid")
+    params = raw.get("params")
+    if not isinstance(params, dict):
+        raise ValueError("preset params are missing")
+    selected = raw.get("selected")
+    if selected is None:
+        selected = []
+    if not isinstance(selected, list) or not all(isinstance(item, str) for item in selected):
+        raise ValueError("preset selected must be a list of ids")
+    tasks_raw = raw.get("tasks")
+    tasks = {"cluster": None, "outlier": None}
+    if isinstance(tasks_raw, dict):
+        for key in ("cluster", "outlier"):
+            item = tasks_raw.get(key)
+            if item is None:
+                continue
+            if not isinstance(item, dict):
+                raise ValueError("preset tasks are invalid")
+            tasks[key] = item
+    scenario = raw.get("scenario")
+    if scenario is None:
+        scenario = ""
+    if not isinstance(scenario, str):
+        raise ValueError("preset scenario is invalid")
+    shards_raw = raw.get("shards")
+    shards: dict[str, str] = {}
+    if isinstance(shards_raw, dict):
+        for key in ("file", "trial", "repeat", "arm", "experiment"):
+            if shards_raw.get(key) is None:
+                continue
+            shards[key] = str(shards_raw[key])
+    elif shards_raw is not None:
+        raise ValueError("preset shards are invalid")
+    return {
+        "name": name,
+        "page": page,
+        "place": place,
+        "params": params,
+        "selected": selected,
+        "tasks": tasks,
+        "scenario": scenario.strip(),
+        "shards": shards,
+    }
+
+
+def read_preset(page: str, name: str) -> dict:
+    path = preset_path(page, name)
+    if not path.is_file():
+        raise ValueError("preset is missing")
+    try:
+        raw = json.loads(path.read_text(encoding="utf-8"))
+    except json.JSONDecodeError as exc:
+        raise ValueError("preset JSON is invalid") from exc
+    doc = normalize_preset(raw)
+    if doc["page"] != preset_page(page) or doc["name"] != preset_name(name):
+        raise ValueError("preset JSON is invalid")
+    return doc
+
+
+def write_preset(body: dict) -> dict:
+    doc = normalize_preset(body)
+    path = preset_path(doc["page"], doc["name"])
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(".tmp")
+    tmp.write_text(json.dumps(doc, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    tmp.replace(path)
+    return doc
+
+
+def delete_preset(page: str, name: str) -> None:
+    path = preset_path(page, name)
+    if not path.is_file():
+        raise ValueError("preset is missing")
+    path.unlink()
 
 
 def eval_slot_occupied(folder: Path) -> bool:
@@ -2391,6 +2512,7 @@ class Handler(SimpleHTTPRequestHandler):
             str(args[0]).startswith("GET /api/run ")
             or str(args[0]).startswith("GET /api/form ")
             or str(args[0]).startswith("POST /api/form ")
+            or str(args[0]).startswith("GET /api/presets")
         ):
             return
         super().log_message(fmt, *args)
@@ -2447,6 +2569,26 @@ class Handler(SimpleHTTPRequestHandler):
             return
         if path == "/api/form":
             self.end_json(200, load_form_state())
+            return
+        if path == "/api/presets":
+            query = parse_qs(urlparse(self.path).query)
+            try:
+                page = preset_page((query.get("page") or [""])[0])
+                self.end_json(200, {"page": page, "presets": list_preset_names(page)})
+            except ValueError as exc:
+                self.end_json(400, {"error": str(exc)})
+            return
+        if path.startswith("/api/presets/"):
+            rest = path.removeprefix("/api/presets/")
+            parts = rest.split("/")
+            if len(parts) != 2:
+                self.end_json(404, {"error": "unknown"})
+                return
+            try:
+                self.end_json(200, read_preset(parts[0], parts[1]))
+            except ValueError as exc:
+                status = 404 if "missing" in str(exc) else 400
+                self.end_json(status, {"error": str(exc)})
             return
         if path == "/api/ui-log":
             query = parse_qs(urlparse(self.path).query)
@@ -2548,6 +2690,54 @@ class Handler(SimpleHTTPRequestHandler):
                 self.end_json(500, {"error": f"Speichern fehlgeschlagen: {exc}"})
                 return
             self.end_json(200, state)
+            return
+        if path == "/api/presets":
+            try:
+                length = read_content_length(self, PRESET_MAX)
+            except ValueError as exc:
+                self.end_json(400, {"error": str(exc)})
+                return
+            try:
+                body = json.loads(self.rfile.read(length).decode("utf-8"))
+            except (UnicodeDecodeError, json.JSONDecodeError):
+                self.end_json(400, {"error": "invalid JSON"})
+                return
+            if not isinstance(body, dict):
+                self.end_json(400, {"error": "JSON object expected"})
+                return
+            try:
+                self.end_json(200, write_preset(body))
+            except ValueError as exc:
+                self.end_json(400, {"error": str(exc)})
+            except OSError as exc:
+                self.end_json(500, {"error": f"Speichern fehlgeschlagen: {exc}"})
+            return
+        if path == "/api/presets/delete":
+            try:
+                length = read_content_length(self, 8192)
+            except ValueError as exc:
+                self.end_json(400, {"error": str(exc)})
+                return
+            try:
+                body = json.loads(self.rfile.read(length).decode("utf-8"))
+            except (UnicodeDecodeError, json.JSONDecodeError):
+                self.end_json(400, {"error": "invalid JSON"})
+                return
+            if not isinstance(body, dict):
+                self.end_json(400, {"error": "JSON object expected"})
+                return
+            try:
+                page = preset_page(body.get("page"))
+                name = preset_name(body.get("name"))
+                delete_preset(page, name)
+            except ValueError as exc:
+                status = 404 if "missing" in str(exc) else 400
+                self.end_json(status, {"error": str(exc)})
+                return
+            except OSError as exc:
+                self.end_json(500, {"error": f"delete failed: {exc}"})
+                return
+            self.end_json(200, {"page": page, "name": name})
             return
         if path == "/api/ui-log":
             try:

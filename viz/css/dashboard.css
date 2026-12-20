@@ -461,6 +461,20 @@ details.panel.stack > :not(summary) {
   margin-bottom: 1rem;
 }
 
+.controls.pack {
+  justify-content: flex-start;
+}
+
+.preset-tools {
+  display: flex;
+  align-items: center;
+  gap: 0.35rem;
+}
+
+.preset-tools select {
+  width: 11rem;
+}
+
 .filter-cluster {
   display: flex;
   flex-direction: column;
@@ -1344,6 +1358,18 @@ button.linkish:hover {
   margin: 0 0 1rem;
   color: var(--muted);
   font-size: 0.9rem;
+}
+
+.modal input[type="text"] {
+  width: 100%;
+  box-sizing: border-box;
+  margin: 0 0 1rem;
+  background: var(--bg);
+  color: var(--text);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 0.35rem 0.5rem;
+  font: inherit;
 }
 
 .modal.wide {

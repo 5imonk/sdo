@@ -1,7 +1,8 @@
 import { el } from "../charts.js";
 import { KPI_CATALOG, loadFavorites, searchMetrics } from "../kpis.js";
 import { EVAL_MODES, viewTitle } from "../modes.js";
-import { askSeedChoice, askSlotAction, askVizChoice, showGithubCommands, showJobLimit } from "../dialog.js";
+import { askDelete, askOverwrite, askPresetName, askSeedChoice, askSlotAction, askVizChoice, showGithubCommands, showJobLimit } from "../dialog.js";
+import { iconButton } from "../icons.js";
 import { mountLogDock, unmountLogDock } from "../logdock.js";
 import {
   ADVANCED,
@@ -96,6 +97,10 @@ export async function mount(root, pageMode = "trial") {
       taskMemory.outlier = cell.tasks?.outlier || null;
     }
   }
+  let loadedPreset =
+    typeof opened?.preset === "string" && /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(opened.preset)
+      ? opened.preset
+      : "";
 
   function snapshotStore(commitSlots) {
     const form = JSON.parse(JSON.stringify(state.params));
@@ -112,6 +117,7 @@ export async function mount(root, pageMode = "trial") {
     store.pages = store.pages || {};
     const bucket = store.pages[pageMode] || {};
     bucket.place = place;
+    bucket.preset = loadedPreset;
     bucket[place] = {
       params: form,
       selected: store.selected,
@@ -253,13 +259,36 @@ export async function mount(root, pageMode = "trial") {
     ]);
     return { key, input, wrap };
   });
-  const scenarioPick = el("select");
-  scenarioPick.appendChild(el("option", { value: "", text: "Load draft" }));
   const cliBtn = el("button", { type: "button", text: "Commands" });
-  const remoteBar = el("div", { className: "controls" }, [
-    el("div", { className: "control", id: "scenario-name" }, [el("label", { text: "Scenario" }), scenarioName]),
-    el("div", { className: "control", id: "scenario-pick" }, [el("label", { text: "Draft" }), scenarioPick]),
-    el("div", { className: "control", id: "scenario-cli" }, [el("label", { text: "CLI" }), cliBtn]),
+  const scenarioNameWrap = el("div", { className: "control", id: "scenario-name" }, [
+    el("label", { text: "Scenario" }),
+    scenarioName,
+  ]);
+  const scenarioCliWrap = el("div", { className: "control", id: "scenario-cli" }, [
+    el("label", { text: "CLI" }),
+    cliBtn,
+  ]);
+  const presetPick = el("select");
+  presetPick.appendChild(el("option", { value: "", text: "—" }));
+  if (loadedPreset) {
+    presetPick.appendChild(el("option", { value: loadedPreset, text: loadedPreset }));
+    presetPick.value = loadedPreset;
+  }
+  const presetNew = iconButton("plus", { title: "New" });
+  const presetSave = iconButton("save", { title: "Save" });
+  const presetDelete = iconButton("trash", { title: "Delete", danger: true });
+  const presetBar = el("div", { className: "controls pack" }, [
+    el("div", { className: "control" }, [
+      paramLabel("Preset", "preset"),
+      el("div", { className: "preset-tools" }, [
+        presetPick,
+        el("div", { className: "icon-quiet-row" }, [presetNew, presetSave, presetDelete]),
+      ]),
+    ]),
+  ]);
+  const remoteBar = el("div", { className: "controls pack" }, [
+    scenarioNameWrap,
+    scenarioCliWrap,
     ...shardInputs.map((item) => item.wrap),
   ]);
   const startBtn = el("button", {
@@ -288,6 +317,8 @@ export async function mount(root, pageMode = "trial") {
       ]),
     ])
   );
+  remoteBar.hidden = store.ui.place !== "github";
+  root.appendChild(presetBar);
   root.appendChild(remoteBar);
 
   const datasetPanel = el("div", { className: "panel" }, [
@@ -1549,6 +1580,8 @@ export async function mount(root, pageMode = "trial") {
     const sequential = sequentialSearch();
     const nextExperimentDefault = experimentShardDefault();
     remoteBar.hidden = !github;
+    scenarioNameWrap.hidden = !github;
+    scenarioCliWrap.hidden = !github;
     stopBtn.hidden = false;
     startBtn.textContent = "▶";
     startBtn.title = "Start";
@@ -1676,10 +1709,9 @@ export async function mount(root, pageMode = "trial") {
       command: body.command,
       commands: body.commands,
     });
-    fillScenarios().catch(() => {});
+    fillBranch().catch(() => {});
   }
 
-  const LOAD_KEY = "sdo-eval.load-scenario";
   let gitBranch = "HEAD";
 
   function scenarioCli(name) {
@@ -1693,72 +1725,190 @@ export async function mount(root, pageMode = "trial") {
     ].join("\n");
     return { name, command, commands };
   }
-  const SHARD_FIELDS = {
-    file: "files",
-    trial: "trials",
-    repeat: "repeats",
-    arm: "arms",
-    experiment: "experiments",
-  };
-
-  function applyLoaded(doc) {
-    const form = doc.form;
-    restoring = true;
-    applyStored(form.params);
-    restoring = false;
-    scenarioName.value = doc.name || "";
-    store.ui.scenario = scenarioName.value.trim();
-    const shards = doc.shards || {};
-    for (const item of shardInputs) {
-      const raw = shards[SHARD_FIELDS[item.key]];
-      if (raw != null) item.input.value = String(raw);
-    }
-    const wanted = Array.isArray(form.targets) ? form.targets : [];
-    const ids = wanted.filter((id) => known.has(id));
-    const missing = wanted.filter((id) => !known.has(id));
-    setSelection(ids);
-    state.statusHold = true;
-    logDock.setStatus(
-      missing.length
-        ? `Loaded draft ${doc.name}. Unknown datasets: ${missing.join(", ")}.`
-        : `Entwurf ${doc.name} geladen.`,
-      missing.length ? "warn" : "info"
-    );
-  }
-
-  async function fillScenarios() {
+  async function fillBranch() {
     const res = await fetch("/api/scenarios");
     if (!res.ok) return;
     const body = await res.json();
     if (body.branch) gitBranch = body.branch;
-    const current = scenarioPick.value;
-    scenarioPick.replaceChildren(el("option", { value: "", text: "Load draft" }));
-    for (const name of body.scenarios || []) {
-      scenarioPick.appendChild(el("option", { value: name, text: name }));
-    }
-    scenarioPick.value = [...scenarioPick.options].some((option) => option.value === current) ? current : "";
   }
 
-  async function loadScenario(name) {
-    const res = await fetch(`/api/scenarios/${encodeURIComponent(name)}`);
+  const PRESET_NAME = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
+  let presetNames = [];
+
+  function presetNameValue() {
+    return loadedPreset;
+  }
+
+  function setLoadedPreset(name) {
+    loadedPreset = name || "";
+    presetPick.value = loadedPreset && [...presetPick.options].some((option) => option.value === loadedPreset)
+      ? loadedPreset
+      : "";
+  }
+
+  function applyPreset(doc) {
+    const params = sanitizeParams(doc.params);
+    if (!params) {
+      state.statusHold = true;
+      logDock.setStatus(`Preset ${doc.name || ""} has no form state and cannot be loaded.`, "warn");
+      return;
+    }
+    const nextPlace = doc.place === "github" ? "github" : "local";
+    if (store.ui.place !== nextPlace) setPlace(nextPlace);
+    restoring = true;
+    applyStored(params);
+    taskMemory.cluster = sanitizeParams(doc.tasks?.cluster);
+    taskMemory.outlier = sanitizeParams(doc.tasks?.outlier);
+    rememberTaskParams();
+    scenarioName.value = typeof doc.scenario === "string" ? doc.scenario : "";
+    store.ui.scenario = scenarioName.value.trim();
+    const shards = doc.shards && typeof doc.shards === "object" ? doc.shards : {};
+    for (const item of shardInputs) {
+      if (shards[item.key] != null) item.input.value = String(shards[item.key]);
+    }
+    const wanted = Array.isArray(doc.selected) ? doc.selected.filter((id) => typeof id === "string") : [];
+    const ids = wanted.filter((id) => known.has(id));
+    const missing = wanted.filter((id) => !known.has(id));
+    setSelection(ids);
+    paintTask();
+    syncAlgorithms();
+    syncSearch();
+    refreshPreview();
+    restoring = false;
+    setLoadedPreset(doc.name || presetNameValue());
+    persist(true);
+    state.statusHold = true;
+    logDock.setStatus(
+      missing.length
+        ? `Loaded preset ${doc.name}. Unknown datasets: ${missing.join(", ")}.`
+        : `Loaded preset ${doc.name}.`,
+      missing.length ? "warn" : "info"
+    );
+  }
+
+  async function fillPresets() {
+    const res = await fetch(`/api/presets?page=${encodeURIComponent(pageMode)}`);
+    if (!res.ok) return;
+    const body = await res.json();
+    presetNames = Array.isArray(body.presets) ? body.presets.filter((name) => typeof name === "string") : [];
+    presetPick.replaceChildren(el("option", { value: "", text: "—" }));
+    for (const name of presetNames) {
+      presetPick.appendChild(el("option", { value: name, text: name }));
+    }
+    setLoadedPreset(presetNames.includes(loadedPreset) ? loadedPreset : "");
+  }
+
+  async function savePreset() {
+    let name = presetNameValue();
+    if (!name) {
+      const asked = await askPresetName();
+      if (asked == null) return;
+      name = asked.trim();
+    }
+    if (!PRESET_NAME.test(name)) {
+      state.statusHold = true;
+      logDock.setStatus("Preset name is missing or has invalid characters.", "warn");
+      return;
+    }
+    if (presetNames.includes(name) && !(await askOverwrite(`Preset ${name}`))) return;
+    rememberTaskParams();
+    snapshotStore(true);
+    const place = store.ui.place === "github" ? "github" : "local";
+    const cell = store.pages?.[pageMode]?.[place] || {};
+    const payload = {
+      name,
+      page: pageMode,
+      place,
+      params: JSON.parse(JSON.stringify(state.params)),
+      selected: [...state.selected].filter((id) => known.has(id)),
+      tasks: {
+        cluster: taskMemory.cluster,
+        outlier: taskMemory.outlier,
+      },
+      scenario: cell.scenario || scenarioName.value.trim(),
+      shards: cell.shards || Object.fromEntries(shardInputs.map((item) => [item.key, item.input.value])),
+    };
+    let res;
+    let body = {};
+    try {
+      res = await fetch("/api/presets", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify(payload),
+      });
+      body = await res.json().catch(() => ({}));
+    } catch (err) {
+      state.statusHold = true;
+      logDock.setStatus(err instanceof Error ? err.message : "Failed to save preset.", "warn");
+      return;
+    }
+    if (!res.ok) {
+      state.statusHold = true;
+      logDock.setStatus(body.error || `Preset save failed (HTTP ${res.status}).`, "warn");
+      return;
+    }
+    loadedPreset = name;
+    await fillPresets();
+    persist(true);
+    state.statusHold = true;
+    logDock.setStatus(`Saved preset ${name}.`, "info");
+  }
+
+  async function loadPreset(name) {
+    const res = await fetch(`/api/presets/${encodeURIComponent(pageMode)}/${encodeURIComponent(name)}`);
     const doc = await res.json().catch(() => ({}));
     if (!res.ok) {
       state.statusHold = true;
-      logDock.setStatus(doc.error || `Draft missing (HTTP ${res.status}).`, "warn");
+      logDock.setStatus(doc.error || `Preset missing (HTTP ${res.status}).`, "warn");
       return;
     }
-    if (!doc.form || typeof doc.form.params !== "object" || doc.form.params == null) {
+    if (doc.page && doc.page !== pageMode) {
       state.statusHold = true;
-      logDock.setStatus(`Draft ${name} has no form state and cannot be loaded.`, "warn");
+      logDock.setStatus(`Preset ${name} belongs to ${doc.page} and cannot be loaded here.`, "warn");
       return;
     }
-    const page = doc.form.page;
-    if (page && page !== pageMode) {
-      sessionStorage.setItem(LOAD_KEY, JSON.stringify(doc));
-      location.hash = `#${page}`;
+    applyPreset(doc);
+  }
+
+  function newPreset() {
+    setLoadedPreset("");
+    persist(true);
+    state.statusHold = true;
+    logDock.setStatus("Cleared the loaded preset name. The form is unchanged.", "info");
+  }
+
+  async function deletePreset() {
+    const name = presetNameValue();
+    if (!PRESET_NAME.test(name)) {
+      state.statusHold = true;
+      logDock.setStatus("No preset is loaded.", "warn");
       return;
     }
-    applyLoaded(doc);
+    if (!(await askDelete(`preset ${name}`))) return;
+    let res;
+    let body = {};
+    try {
+      res = await fetch("/api/presets/delete", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ page: pageMode, name }),
+      });
+      body = await res.json().catch(() => ({}));
+    } catch (err) {
+      state.statusHold = true;
+      logDock.setStatus(err instanceof Error ? err.message : "Failed to delete preset.", "warn");
+      return;
+    }
+    if (!res.ok) {
+      state.statusHold = true;
+      logDock.setStatus(body.error || `Preset delete failed (HTTP ${res.status}).`, "warn");
+      return;
+    }
+    setLoadedPreset("");
+    await fillPresets();
+    persist(true);
+    state.statusHold = true;
+    logDock.setStatus(`Deleted preset ${name}.`, "info");
   }
 
   function refreshPreview() {
@@ -1983,17 +2133,33 @@ export async function mount(root, pageMode = "trial") {
     }
     await showGithubCommands(scenarioCli(name));
   });
-  scenarioPick.addEventListener("change", () => {
-    const name = scenarioPick.value;
-    if (!name) return;
-    loadScenario(name)
-      .catch((err) => {
-        state.statusHold = true;
-        logDock.setStatus(err instanceof Error ? err.message : "Failed to load draft.", "warn");
-      })
-      .finally(() => {
-        scenarioPick.value = "";
-      });
+  presetNew.addEventListener("click", () => {
+    newPreset();
+  });
+  presetSave.addEventListener("click", () => {
+    savePreset().catch((err) => {
+      state.statusHold = true;
+      logDock.setStatus(err instanceof Error ? err.message : "Failed to save preset.", "warn");
+    });
+  });
+  presetPick.addEventListener("change", () => {
+    const name = presetPick.value;
+    if (!name) {
+      setLoadedPreset("");
+      persist(true);
+      return;
+    }
+    loadedPreset = name;
+    loadPreset(name).catch((err) => {
+      state.statusHold = true;
+      logDock.setStatus(err instanceof Error ? err.message : "Failed to load preset.", "warn");
+    });
+  });
+  presetDelete.addEventListener("click", () => {
+    deletePreset().catch((err) => {
+      state.statusHold = true;
+      logDock.setStatus(err instanceof Error ? err.message : "Failed to delete preset.", "warn");
+    });
   });
   startBtn.addEventListener("click", async () => {
     if (store.ui.place === "github") {
@@ -2082,18 +2248,7 @@ export async function mount(root, pageMode = "trial") {
     await refreshStatus();
   });
 
-  let pending = null;
-  const pendingRaw = sessionStorage.getItem(LOAD_KEY);
-  if (pendingRaw) {
-    sessionStorage.removeItem(LOAD_KEY);
-    try {
-      pending = JSON.parse(pendingRaw);
-    } catch {
-      pending = null;
-    }
-  }
-  const pendingHere = pending?.form?.params && pending.form.page === pageMode;
-  if (!pendingHere && store.form) {
+  if (store.form) {
     restoring = true;
     applyStored(store.form);
     restoring = false;
@@ -2106,17 +2261,15 @@ export async function mount(root, pageMode = "trial") {
       }
     }
     paintTask();
-  } else if (!pendingHere) {
+  } else {
     syncSearch();
     refreshPreview();
   }
-  if (!pendingHere) {
-    setSelection(store.selected.filter((id) => known.has(id)));
-    if (!store.form) applyScatterDefault(true);
-  }
+  setSelection(store.selected.filter((id) => known.has(id)));
+  if (!store.form) applyScatterDefault(true);
   ready = true;
-  if (pendingHere) applyLoaded(pending);
-  fillScenarios().catch(() => {});
+  fillBranch().catch(() => {});
+  fillPresets().catch(() => {});
   await refreshStatus();
   pollTimer = window.setInterval(() => {
     refreshStatus().catch(() => { });
@@ -2474,6 +2627,9 @@ function parseFormStore(raw) {
       pages[page] = { place: bucket.place === "github" ? "github" : "local" };
       if (local) pages[page].local = local;
       if (github) pages[page].github = github;
+      if (typeof bucket.preset === "string" && /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(bucket.preset)) {
+        pages[page].preset = bucket.preset;
+      }
     }
   } else if (form) {
     const page = form.experiment
