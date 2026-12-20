@@ -176,6 +176,71 @@ export function askRestore(label) {
   });
 }
 
+/** Ask for a preset name. Resolves to the name, or null when cancelled. */
+export function askPresetName() {
+  return new Promise((resolve) => {
+    const backdrop = el("div", { className: "modal-backdrop" });
+    const finish = (value) => {
+      backdrop.remove();
+      resolve(value);
+    };
+    const input = el("input", { type: "text" });
+    const saveBtn = el("button", { type: "button", className: "primary", text: "Save" });
+    const cancelBtn = el("button", { type: "button", text: "Cancel" });
+    const submit = () => finish(input.value);
+    saveBtn.addEventListener("click", submit);
+    cancelBtn.addEventListener("click", () => finish(null));
+    input.addEventListener("keydown", (event) => {
+      if (event.key === "Enter") {
+        event.preventDefault();
+        submit();
+      }
+    });
+    backdrop.addEventListener("click", (event) => {
+      if (event.target === backdrop) finish(null);
+    });
+    backdrop.appendChild(
+      el("div", { className: "modal" }, [
+        el("h3", { text: "Save preset" }),
+        el("p", {
+          text: "Name this parameterization. Letters, digits, dot, underscore, hyphen.",
+        }),
+        input,
+        el("div", { className: "row-actions" }, [saveBtn, cancelBtn]),
+      ])
+    );
+    document.body.appendChild(backdrop);
+    input.focus();
+  });
+}
+
+/** Ask whether to overwrite a named preset. Resolves to true or false. */
+export function askOverwrite(label) {
+  return new Promise((resolve) => {
+    const backdrop = el("div", { className: "modal-backdrop" });
+    const finish = (value) => {
+      backdrop.remove();
+      resolve(value);
+    };
+    const overwriteBtn = el("button", { type: "button", className: "danger", text: "Overwrite" });
+    const cancelBtn = el("button", { type: "button", text: "Cancel" });
+    overwriteBtn.addEventListener("click", () => finish(true));
+    cancelBtn.addEventListener("click", () => finish(false));
+    backdrop.addEventListener("click", (event) => {
+      if (event.target === backdrop) finish(false);
+    });
+    backdrop.appendChild(
+      el("div", { className: "modal" }, [
+        el("h3", { text: "Overwrite" }),
+        el("p", { text: `${label} already exists. Overwrite it with the current form?` }),
+        el("div", { className: "row-actions" }, [overwriteBtn, cancelBtn]),
+      ])
+    );
+    document.body.appendChild(backdrop);
+    cancelBtn.focus();
+  });
+}
+
 /** Ask whether to delete. Resolves to true or false. */
 export function askDelete(label) {
   return new Promise((resolve) => {
