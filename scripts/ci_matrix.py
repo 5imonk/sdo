@@ -20,6 +20,30 @@ def _flag(args: list[str], name: str) -> str | None:
         return None
 
 
+def _arg_needs_external(value: object) -> bool:
+    if not isinstance(value, str):
+        return False
+    path = value.replace("\\", "/")
+    return path == "external" or path.startswith("external/")
+
+
+def scenario_needs_external(doc: dict) -> bool:
+    commands = doc.get("commands") or [doc.get("args") or []]
+    for args in commands:
+        if not isinstance(args, list):
+            continue
+        for index, arg in enumerate(args):
+            if arg in ("--file", "--glob") and index + 1 < len(args) and _arg_needs_external(args[index + 1]):
+                return True
+            if _arg_needs_external(arg):
+                return True
+    form = doc.get("form") or {}
+    targets = form.get("targets") if isinstance(form, dict) else None
+    if isinstance(targets, list) and any(_arg_needs_external(item) for item in targets):
+        return True
+    return False
+
+
 def matrix_for(doc: dict) -> dict:
     shards = doc.get("shards") or {}
     commands = doc.get("commands") or [doc.get("args") or []]
@@ -86,6 +110,11 @@ def main() -> None:
             handle.write("matrix<<EOF\n")
             handle.write(payload + "\n")
             handle.write("EOF\n")
+            handle.write(
+                "need_external="
+                + ("true" if scenario_needs_external(doc) else "false")
+                + "\n"
+            )
 
 
 if __name__ == "__main__":

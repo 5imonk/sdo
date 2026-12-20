@@ -22,7 +22,7 @@ A new control or a later redesign is recorded here first. The code follows this 
 | `summary.with-choice` | Chips directly beside the heading text. | Task, search, stream, outlier score, complementarity, KPI |
 | `spec-row` | Search space of one parameter: fixed, list, or range. | Analysis and Search |
 | `fork` | One parameter becomes an arm of an experiment. | Experiment form |
-| `dataset-columns` | Dataset choice, grouped. | Start forms |
+| `dataset-columns` | Dataset choice, grouped as `real`, `synthetic`, `example`, and `external` when those folders exist. | Start forms |
 | `dice` in `seed-field` | Roll a new seed. | Seed fields |
 | `meta` | Side information, not an input. | Data path, trial count |
 | `param-tip` | Short help on a label: what it does, the default, and how it differs from a similarly named flag. A label whose flag name does not carry the effect needs one. | Parameter labels (`HELP` in `viz/js/params.js`) |

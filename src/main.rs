@@ -18,7 +18,7 @@ use std::time::Instant;
 
 use arff::{
     apply_unit_box, feature_span, feature_span_prefix, load_arff, load_initial_arff,
-    scale_features_unit_box,
+    reverse_warmup_times, scale_features_unit_box, stream_times,
 };
 use grid::{
     expand_grid, mean_std, median_min_max, pad_repeats, repeat_optimistic_bound, repeat_reduce,
@@ -197,6 +197,7 @@ struct Args {
     out_dir: PathBuf,
 
     /// Single ARFF path relative to --data-dir (or absolute).
+    /// A column named `time` or `timestamp` is the clock, not a feature.
     #[arg(long)]
     file: Option<PathBuf>,
 
@@ -547,6 +548,9 @@ struct Args {
     /// Reverse-stream warmup on the same model, then forward eval.
     /// Metrics / SVGs / predictions use the forward pass only; scatter keeps both
     /// (warmup hidden by default, toggle in the player).
+    /// Without a `time`/`timestamp` column the reverse pass uses `1 … n` and the
+    /// forward pass continues at `n+1 … 2n`. With that column the same gaps are
+    /// mirrored, then the original clock continues after the warmup.
     #[arg(long, default_value_t = false)]
     reverse_warmup: bool,
     /// Validation search, then one test evaluation of the winning hyperparameters.
@@ -880,6 +884,7 @@ struct PendingScore {
     y_pred: Vec<i64>,
     ranking: Vec<f64>,
     features: Vec<f64>,
+    times: Vec<f64>,
     n_features: usize,
     cluster: bool,
     outlier: bool,
@@ -927,8 +932,7 @@ fn fill_pending_eval(args: &Args, eval: &mut PointEval, item: &PendingScore) {
         eval.scores = scores_after(&item.y_true, &item.y_pred, args.score_offset);
     }
     if item.cluster && args.compute_ts && eval.scores.ts.is_nan() && !item.features.is_empty() {
-        let n = item.y_true.len().min(item.y_pred.len());
-        let ts_times: Vec<f64> = (1..=n - start).map(|i| i as f64).collect();
+        let ts_times = item.times[start.min(item.times.len())..].to_vec();
         eval.scores.ts = temporal_silhouette(
             &item.features[start * item.n_features..],
             item.n_features,
@@ -1215,6 +1219,9 @@ fn eval_baseline_file(
         if cut.start != 0 || cut.end != table.n_rows {
             table.features = table.features[cut.start * d..cut.end * d].to_vec();
             table.labels = table.labels[cut.start..cut.end].to_vec();
+            if let Some(times) = table.times.as_mut() {
+                *times = times[cut.start..cut.end].to_vec();
+            }
             table.n_rows = cut.end - cut.start;
         }
         apply_unit_box(&mut table.features, d, &col_min, &col_max);
@@ -1225,6 +1232,7 @@ fn eval_baseline_file(
     };
     let n_features = table.n_features;
     let n_rows = table.n_rows;
+    let times = stream_times(table.times.as_deref(), n_rows);
     let resolved = baselines::search::resolve(params, n_rows, kappa)?;
     let detail = baselines::search::detail_values(params.algorithm, &resolved);
     let t0 = Instant::now();
@@ -1274,11 +1282,10 @@ fn eval_baseline_file(
     let mut sc = scores_after(&table.labels, &y_pred, score_offset);
     let start = score_offset.min(n_rows);
     if args.compute_ts {
-        let ts_times: Vec<f64> = (1..=n_rows - start).map(|i| i as f64).collect();
         sc.ts = temporal_silhouette(
             &table.features[start * n_features..],
             n_features,
-            &ts_times,
+            &times[start..],
             &y_pred[start..],
             UNASSIGNED_LABEL,
             TsParams {
@@ -1344,6 +1351,9 @@ fn eval_file_with_preds(
         if cut.start != 0 || cut.end != table.n_rows {
             table.features = table.features[cut.start * d..cut.end * d].to_vec();
             table.labels = table.labels[cut.start..cut.end].to_vec();
+            if let Some(times) = table.times.as_mut() {
+                *times = times[cut.start..cut.end].to_vec();
+            }
             table.n_rows = cut.end - cut.start;
         }
         apply_unit_box(&mut table.features, d, &col_min, &col_max);
@@ -1410,9 +1420,14 @@ fn eval_file_with_preds(
 
     let mut warmup_y_pred: Option<Vec<i64>> = None;
     let mut warmup_frames: Option<Vec<Vec<ObserverScatterPoint>>> = None;
+    let clock = stream_times(table.times.as_deref(), n_rows);
+    let (times_rev, times_fwd) = if args.reverse_warmup {
+        reverse_warmup_times(&clock)
+    } else {
+        (Vec::new(), clock)
+    };
     if args.reverse_warmup {
         let rev_features = reverse_row_major(&table.features, n_rows, n_features);
-        let times_rev: Vec<f64> = (1..=n_rows).map(|i| i as f64).collect();
         if snapshot_observers {
             let (outcomes, frames) = model
                 .learn_with_observer_scatter(
@@ -1432,11 +1447,6 @@ fn eval_file_with_preds(
         }
     }
 
-    let times_fwd: Vec<f64> = if args.reverse_warmup {
-        ((n_rows + 1)..=(2 * n_rows)).map(|i| i as f64).collect()
-    } else {
-        (1..=n_rows).map(|i| i as f64).collect()
-    };
     let times_fwd_ref = Some(times_fwd.as_slice());
 
     let (outcomes, forward_frames) = if snapshot_observers {
@@ -1472,11 +1482,10 @@ fn eval_file_with_preds(
     };
     let start = score_offset.min(n_rows);
     if args.compute_ts && want_now(|metric| metric.needs_ts()) {
-        let ts_times: Vec<f64> = (1..=n_rows - start).map(|i| i as f64).collect();
         sc.ts = temporal_silhouette(
             &table.features[start * n_features..],
             n_features,
-            &ts_times,
+            &times_fwd[start..],
             &y_pred[start..],
             UNASSIGNED_LABEL,
             TsParams {
@@ -1517,6 +1526,11 @@ fn eval_file_with_preds(
             ranking: ranking.clone(),
             features: if args.compute_ts && !want_now(|metric| metric.needs_ts()) {
                 table.features.clone()
+            } else {
+                Vec::new()
+            },
+            times: if args.compute_ts && !want_now(|metric| metric.needs_ts()) {
+                times_fwd.clone()
             } else {
                 Vec::new()
             },
@@ -1621,18 +1635,18 @@ fn eval_outlier_loaded(
     }
     let mut model = SdoStream::new(config).context("construct SdoStream")?;
     let t0 = Instant::now();
+    let clock = stream_times(table.times.as_deref(), n_rows);
+    let (times_rev, times_fwd) = if args.reverse_warmup {
+        reverse_warmup_times(&clock)
+    } else {
+        (Vec::new(), clock)
+    };
     if args.reverse_warmup {
         let rev_features = reverse_row_major(&table.features, n_rows, n_features);
-        let times_rev: Vec<f64> = (1..=n_rows).map(|i| i as f64).collect();
         model
             .learn(&rev_features, n_rows, Some(&times_rev))
             .context("reverse warmup learn")?;
     }
-    let times_fwd: Vec<f64> = if args.reverse_warmup {
-        ((n_rows + 1)..=(2 * n_rows)).map(|i| i as f64).collect()
-    } else {
-        (1..=n_rows).map(|i| i as f64).collect()
-    };
     let outcomes = model
         .learn(&table.features, n_rows, Some(&times_fwd))
         .context("learn")?;
@@ -1678,6 +1692,7 @@ fn eval_outlier_loaded(
             y_pred: y_pred.clone(),
             ranking,
             features: Vec::new(),
+            times: Vec::new(),
             n_features,
             cluster: false,
             outlier: true,

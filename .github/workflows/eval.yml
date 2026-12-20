@@ -28,6 +28,7 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       matrix: ${{ steps.gen.outputs.matrix }}
+      need_external: ${{ steps.gen.outputs.need_external }}
     steps:
       - uses: actions/checkout@v4
       - id: gen
@@ -68,6 +69,10 @@ jobs:
           ref: ${{ inputs.data_ref }}
           path: data
           token: ${{ secrets.DATA_TOKEN || github.token }}
+      - name: Build external ARFF cuts
+        if: needs.prepare.outputs.need_external == 'true'
+        working-directory: data
+        run: python3 providers/fetch.py
       - uses: dtolnay/rust-toolchain@stable
       - name: Evaluate shard
         working-directory: sdo-eval
