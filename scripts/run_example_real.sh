@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
-# Run sdostream-clust-eval on ../data/example and ../data/real.
+# Run sdostream-clust-eval on ../data/example, ../data/real, and ../data/external.
 # ARFF files in those folders use --file (report: out/<rel>/<stem>/).
 # Immediate subfolders with .arff files use --glob like run_synthetic.sh.
 # Extra flags after the script name are forwarded to the binary (e.g. --k 50).
+# Outlier cuts under external/ (SKAB, GECCO, SMD) need --task outlier from the caller.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -27,7 +28,7 @@ run_eval() {
     "$@"
 }
 
-for top in example real; do
+for top in example real external; do
   base="${DATA_DIR}/${top}"
   if [[ ! -d "$base" ]]; then
     echo "skip ${top}/ (missing: ${base})" >&2

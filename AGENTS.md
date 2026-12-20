@@ -71,7 +71,7 @@ Align a new surface with [DESIGN.md](DESIGN.md). A new control or a later redesi
 | Scatter | `src/scatter.rs` and the player in `viz/js/views/viz.js` |
 | Dashboard | `viz/index.html`, `viz/js/views/{run,results,viz,searchspace,experiments}.js`, `viz/js/params.js`, [DESIGN.md](DESIGN.md) |
 | Server | `scripts/viz_server.py` (one run, `out/`, form state) |
-| Shell runs | `scripts/run_synthetic.sh`, `scripts/run_example_real.sh` |
+| Shell runs | `scripts/run_synthetic.sh`, `scripts/run_example_real.sh` (`example/`, `real/`, `external/`) |
 
 Typical couplings that hit more than the named file:
 

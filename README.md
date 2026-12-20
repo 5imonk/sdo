@@ -78,9 +78,9 @@ DATA_DIR=/path/to/data OUT_DIR=out ./scripts/run_synthetic.sh --k 80 --t 200
 
 This can take a while (eight families × ~20 ARFFs).
 
-### Example and real datasets
+### Example, real, and external datasets
 
-[`scripts/run_example_real.sh`](scripts/run_example_real.sh) covers `../data/example` and `../data/real`. Loose `.arff` files are run with `--file` (report under `out/<dir>/<stem>/`). Immediate subfolders with ARFFs use `--glob`, same as synthetic.
+[`scripts/run_example_real.sh`](scripts/run_example_real.sh) covers `../data/example`, `../data/real`, and `../data/external`. Loose `.arff` files are run with `--file` (report under `out/<dir>/<stem>/`). Immediate subfolders with ARFFs use `--glob`, same as synthetic. Cuts under `external/` are built by `python3 providers/fetch.py` in the data tree; they are not in git. SKAB, GECCO, and SMD need `--task outlier`.
 
 ```bash
 ./scripts/run_example_real.sh
@@ -110,7 +110,7 @@ The navigation has four pages: Evaluation, Reports, Visualization, and Settings.
 
 Local starts `cargo run --release` as before. GitHub Actions writes `ci/scenarios/<name>.json`. The play button asks whether to draw fresh seeds, then stores the form state and shows copyable `git add` / `commit` / `push` plus `gh workflow run eval.yml` for the current branch. **Commands** shows the same snippet without rewriting the file. The preset bar under the Evaluation header saves and loads the form on Local and on Remote. Remote keeps Scenario, Commands, and shards on the bar below. Shard counts split files, repeats, experiment arms, and experiment repetitions (`--n-experiments`). If that product times the number of datasets exceeds 256, play shows a warning and does not write the scenario file. Trial shards apply to random and grid only, as every k-th draw of one `--search-seed`. TPE and DE keep the trial loop and the repeat seeds on one runner per file, because the next proposal needs the full trial score.
 
-The workflow is [`.github/workflows/eval.yml`](.github/workflows/eval.yml). It checks out this repo, `sdo`, `mtree`, and the private dataset repo [`sdo-data`](https://github.com/5imonk/sdo-data) (the local folder stays `../data`). A fine-grained PAT in the Actions secret `DATA_TOKEN` needs read access to those private repos. Each shard stops itself after 330 minutes, writes `shard.json` with `status` `ok`, `timeout`, or `error`, and uploads that tree even when the eval exits non-zero. The merge job still runs after a failed shard and records missing or incomplete shard ids in `parallel.json`. It does not run when the workflow is cancelled. Finished runs come back with `scripts/pull_ci.sh <run-id>` into `out/remote/<run-id>/`. The dashboard labels those rows `CI <run-id>`.
+The workflow is [`.github/workflows/eval.yml`](.github/workflows/eval.yml). It checks out this repo, `sdo`, `mtree`, and the private dataset repo [`sdo-data`](https://github.com/5imonk/sdo-data) (the local folder stays `../data`). When the scenario names `external/…`, each shard runs `python3 providers/fetch.py` in that checkout before the eval binary. A fine-grained PAT in the Actions secret `DATA_TOKEN` needs read access to those private repos. Each shard stops itself after 330 minutes, writes `shard.json` with `status` `ok`, `timeout`, or `error`, and uploads that tree even when the eval exits non-zero. The merge job still runs after a failed shard and records missing or incomplete shard ids in `parallel.json`. It does not run when the workflow is cancelled. Finished runs come back with `scripts/pull_ci.sh <run-id>` into `out/remote/<run-id>/`. The dashboard labels those rows `CI <run-id>`.
 
 `#trial` sets the eval flags and starts `cargo run --release` when the place is local. A local start forwards `--sample-repair` and `--initial-points` from the form. `#random` fixes the draw to random (uniform or Sobol). `#optimizer` offers TPE and DE. The Stop group holds patience, plateau, and repeat-prune: prune is on by default and skips leftover KPI repeats of a weak trial after `repeat-prune-after` seeds. An experiment toggle on those two pages compares arms and then shows the same optimizer choice. Several datasets in one start share `experiments/exp-<n>/`. `--n-experiments` (default 1) repeats the validation search and the test step; repetition `r` uses `--search-seed + r` and model seeds from `--seed + r * --n-repeats`, and with more than one repetition each copy is `run-<r>/` under the dataset. Random and TPE use a core of `k`, `x`, `t`, `chi`, `zeta`, `rho`, `rate` (fixed or a range) and optional `neutral`, `max w`, `e` under More; float ranges can be log-scaled. `--score-offset` drops the first points from ARI / NMI / purity on every run. Scatter defaults to **on** for a single file and **off** when a target has multiple ARFFs (override with the checkbox / `--viz` / `--no-viz`). The form remembers each start mode separately for Local and Remote in `out/.form-state.json` (gitignored `out/`): parameters, datasets, scenario name, and shard counts. Switching Clustering | Outliers on the same page keeps the other task's parameters. Each Evaluation mode can also save a named preset of the current page (parameters, Clustering/Outlier memory, datasets; Remote also scenario and shards) under `out/.presets/<mode>/`. The Preset select lists only presets of that mode and loads the chosen one, including Local or Remote as saved. After a load the name stays in the select. Save writes that name after an overwrite confirmation; if no name is loaded, a dialog asks for it. New clears only the loaded name and leaves the form, so the next Save asks for a new name. Delete removes the loaded preset after confirmation. The session file `out/.form-state.json` still restores the last visit, including the loaded preset name. `#settings` stores the data and report directories in `.dashboard.json`. The path fields are full width, and Browse lists folders through the local server.
 
@@ -122,11 +122,13 @@ Each report folder keeps **search** artifacts at the root (`search.*`) and **all
 
 ## Expected data
 
-Numeric ARFF: `@data` then comma-separated floats, **last column = class**. There is no time attribute; timestamps are `1, 2, …, n`. With `--reverse-warmup` the reversed pass uses `1 … n` and the forward pass continues at `n+1 … 2n`. After load, each feature column is min-max scaled to `[0, 1]` (constant columns become `0.5`) so points sit in the same box as the random unit-square observer init. Source ARFF files are not rewritten.
+Numeric ARFF: `@data` then comma-separated floats, **last column = class**. A column named `time` or `timestamp` is the clock passed to SDOstream and SDOstream-clust; it is not a feature and is not min-max scaled. Without that column, timestamps are `1, 2, …, n`. With `--reverse-warmup` and no clock, the reversed pass uses `1 … n` and the forward pass continues at `n+1 … 2n`. With a clock, the reverse pass mirrors the same gaps and the forward pass continues after the warmup. After load, each remaining feature column is min-max scaled to `[0, 1]` (constant columns become `0.5`) so points sit in the same box as the random unit-square observer init. Source ARFF files are not rewritten. `T` and `--target-sampling-rate` use the unit of that clock (seconds when the cut stores seconds).
 
 Typical layout under `--data-dir`:
 
 - `synthetic/{moving,nonstat,sequential}_{clean,normal}/*.arff`
+- `example/`, `real/`
+- `external/` after `python3 providers/fetch.py` in the data tree (`covertype`, `insects`, `sensor`, Munich, SKAB, Rialto, Powersupply, GECCO, SMD)
 - `*_normal`: class `-1` is treated as **noise** and dropped from ARI / NMI / purity (`n_noise_true` in the summary).
 - `*_clean`: no noise labels.
 
@@ -181,7 +183,7 @@ Defaults match a first clustering pass, not a paper grid search.
 |------|---------|------|
 | `--k` | 100 | Observer count |
 | `--x` | 5 | Neighbours for fit / score / labelling |
-| `--t` | 250 | Memory length `T` (fading) |
+| `--t` | 250 | Memory length `T` (fading), in the stream clock: row index, or the `time`/`timestamp` column when the file has one |
 | `--chi` | 0.15 | Graph cutoff `χ`: proportion of `k` in `(0, 1]` (resolved as `max(3, ⌊χ·k⌋)`), or absolute integer rank `≥ 3` |
 | `--zeta` | 0.5 | Mix `ζ`: `final = ζ · graph_cutoff + (1 − ζ) · median` of the χ-neighbor graph cutoffs |
 | `--rho` | 0.1 | Idle-observer fraction |
@@ -208,7 +210,7 @@ Defaults match a first clustering pass, not a paper grid search.
 | `--weighted-observe` | `false` | Complementarity weight `w(o)` on observe hits (`true` or `false`) |
 | `--sample-repair` | `full` | Mid-batch `w(p)` repair: `full`, `candidate`, or `frozen` |
 | `--initial-points` | unset | ARFF; the first `k` rows are the initial observers (random counts). A `time` or `timestamp` column sets `t0`, otherwise `t0 = 0`. Coordinates use the eval file's unit-box |
-| `--reverse-warmup` | off | Same model: learn the stream reversed first, then forward. ARI/NMI/purity, SVGs, and `predictions.csv` use **forward only**. Scatter embeds both passes; **show warmup** is off by default |
+| `--reverse-warmup` | off | Same model: learn the stream reversed first, then forward. ARI/NMI/purity, SVGs, and `predictions.csv` use **forward only**. Scatter embeds both passes; **show warmup** is off by default. Without a clock the reverse pass uses `1 … n` and the forward pass continues at `n+1 … 2n`. With `time` or `timestamp` the reverse pass mirrors those gaps and the forward clock continues after the warmup |
 
 Example: exact incremental learn + predictions dump:
 

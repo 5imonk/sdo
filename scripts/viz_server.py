@@ -256,7 +256,7 @@ def scan_targets() -> list[dict]:
                     "n_files": len(files),
                 }
             )
-    for top in ("example", "real"):
+    for top in ("example", "real", "external"):
         base = data_dir() / top
         if not base.is_dir():
             continue

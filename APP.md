@@ -10,7 +10,7 @@ One binary, `sdostream-clust-eval`, evaluates stream clustering and pure outlier
 
 The default algorithm is **SDOstream-clust** (path dependency `../sdo`). `--task outlier` starts **SDOstream** without clustering and ranks `outlier-roc-auc` by default. The same CLI can instead score the baselines **DBSTREAM**, **DenStream**, and **CluStream** for clustering (`--baseline`). The app does not train the models as a library and does not change the library API.
 
-Input: `@data` with comma-separated floats, last column = class. After load, each feature column is min-max scaled to `[0, 1]`. There is no time attribute; the index is `1 … n`. Class `−1` counts as noise and drops out of ARI, NMI, and purity.
+Input: `@data` with comma-separated floats, last column = class. A column named `time` or `timestamp` is the clock for SDOstream and SDOstream-clust and is not a feature. Without that column the index is `1 … n`. After load, each remaining feature column is min-max scaled to `[0, 1]`. Class `−1` counts as noise and drops out of ARI, NMI, and purity. Cuts under `external/` come from the data tree (`providers/fetch.py`); the dashboard lists them when that folder exists.
 
 ## Three run kinds
 
@@ -20,7 +20,7 @@ The same CLI, distinguished by flags:
 2. **Hyperparameter search** (`--search grid|random|tpe|de`). Lists and ranges are allowed only here. No SVGs, no prediction CSV, no scatter. Ranking uses `--metric` (default `ari`); for a glob, the mean over the files. `--n-trials` lies in `1..=10000`. A grid stops above 1_000_000 combinations. TPE and DE stop before `--n-trials` once the KPI reaches its upper bound (currently 1 for every ranking metric), and optionally by patience or plateau. With `--n-repeats` above `--repeat-prune-after` (default 2), they skip the remaining repeats of a trial once the optimistic n-repeat KPI cannot beat the current best; `--repeat-prune false` turns that off. A pruned trial keeps a pessimistic KPI: missing seeds are filled with the metric floor. `search.csv` records `repeats_done` and `repeat_pruned`.
 3. **Experiment** (`--experiment`). Compares arms (SDO and/or baselines) on one dataset: search budget, seeds, aggregators (including penalized-median, CVaR). `--n-experiments` repeats the validation search and the test with shifted search and model seeds (`run-<r>/` once there is more than one run). Artifacts live in their own experiment folder (`budget.csv`, seed tables), not in the search slot of a single run.
 
-Shell loops: `scripts/run_synthetic.sh` (every family under `synthetic/`) and `scripts/run_example_real.sh` (`example/` and `real/`). Extra flags are forwarded.
+Shell loops: `scripts/run_synthetic.sh` (every family under `synthetic/`) and `scripts/run_example_real.sh` (`example/`, `real/`, and `external/`). Extra flags are forwarded. Outlier cuts under `external/` need `--task outlier`.
 
 ## What a run measures and writes
 

@@ -335,7 +335,7 @@ export async function mount(root, pageMode = "trial") {
     if (!groups.has(top)) groups.set(top, []);
     groups.get(top).push(target);
   }
-  const groupOrder = ["real", "synthetic", "example"];
+  const groupOrder = ["real", "synthetic", "example", "external"];
   const ordered = [
     ...groupOrder.filter((name) => groups.has(name)),
     ...[...groups.keys()].filter((name) => !groupOrder.includes(name)),

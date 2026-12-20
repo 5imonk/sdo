@@ -1,6 +1,6 @@
 # Datasets
 
-A collection of possible sources, not wired up yet. New, very long streams with real cluster labels are rare. For clustering the classics and plain GPS movement data remain the better choice. The TU Wien SDOstreamclust evaluation tests are not listed here; they are already available.
+A collection of possible sources. Cuts that are already built live in the sibling data tree (`../data`, remote `sdo-data`): committed streams under `synthetic/`, `real/`, and `example/`, and fetched cuts under `external/`. New, very long streams with real cluster labels are rare. For clustering the classics and plain GPS movement data remain the better choice. The TU Wien SDOstreamclust evaluation tests are not listed here; they are already available.
 
 ## Long streams with timestamps
 

@@ -4,21 +4,27 @@ use std::io::{BufRead, BufReader};
 use std::path::Path;
 
 /// Numeric ARFF table: last column is the class label.
+/// An attribute named `time` or `timestamp` is not a feature.
 pub struct ArffTable {
     pub n_rows: usize,
     pub n_features: usize,
     pub features: Vec<f64>,
     pub labels: Vec<i64>,
+    /// One timestamp per row when the file names a time column.
+    pub times: Option<Vec<f64>>,
 }
 
 pub fn load_arff(path: &Path) -> Result<ArffTable> {
     let file = File::open(path).with_context(|| format!("open {}", path.display()))?;
     let reader = BufReader::new(file);
     let mut in_data = false;
+    let mut names: Vec<String> = Vec::new();
     let mut n_features: Option<usize> = None;
     let mut features = Vec::new();
     let mut labels = Vec::new();
+    let mut times = Vec::new();
     let mut n_rows = 0usize;
+    let mut saw_time = false;
 
     for (line_no, line) in reader.lines().enumerate() {
         let line = line.with_context(|| format!("{}:{}", path.display(), line_no + 1))?;
@@ -29,6 +35,10 @@ pub fn load_arff(path: &Path) -> Result<ArffTable> {
         if !in_data {
             if trimmed.eq_ignore_ascii_case("@data") {
                 in_data = true;
+                continue;
+            }
+            if let Some(name) = attribute_name(trimmed) {
+                names.push(name);
             }
             continue;
         }
@@ -50,8 +60,35 @@ pub fn load_arff(path: &Path) -> Result<ArffTable> {
                 line_no + 1
             );
         }
-        let class = cols.pop().unwrap();
-        let n_cols = cols.len();
+        let time_idx = time_column(&names, cols.len());
+        let class_idx = cols.len() - 1;
+        if let Some(idx) = time_idx {
+            if idx == class_idx {
+                bail!(
+                    "{}:{}: time column cannot be the class",
+                    path.display(),
+                    line_no + 1
+                );
+            }
+        }
+        let mut row = Vec::new();
+        for (i, &v) in cols.iter().enumerate() {
+            if i == class_idx {
+                continue;
+            }
+            if Some(i) == time_idx {
+                continue;
+            }
+            row.push(v);
+        }
+        if row.is_empty() {
+            bail!(
+                "{}:{}: expected at least one feature besides time and class",
+                path.display(),
+                line_no + 1
+            );
+        }
+        let n_cols = row.len();
         match n_features {
             None => n_features = Some(n_cols),
             Some(n) if n != n_cols => bail!(
@@ -61,8 +98,12 @@ pub fn load_arff(path: &Path) -> Result<ArffTable> {
             ),
             Some(_) => {}
         }
-        features.extend(cols);
-        labels.push(class.round() as i64);
+        if let Some(idx) = time_idx {
+            saw_time = true;
+            times.push(cols[idx]);
+        }
+        features.extend(row);
+        labels.push(cols[class_idx].round() as i64);
         n_rows += 1;
     }
 
@@ -77,7 +118,45 @@ pub fn load_arff(path: &Path) -> Result<ArffTable> {
         n_features: n_features.unwrap(),
         features,
         labels,
+        times: if saw_time { Some(times) } else { None },
     })
+}
+
+/// Clock passed to `learn`. File times when present, otherwise `1 … n`.
+pub fn stream_times(file_times: Option<&[f64]>, n_rows: usize) -> Vec<f64> {
+    match file_times {
+        Some(times) if times.len() == n_rows => times.to_vec(),
+        _ => (1..=n_rows).map(|i| i as f64).collect(),
+    }
+}
+
+/// Reverse-warmup clocks. Gaps of `forward` are mirrored and rise again.
+/// The forward pass continues after the warmup end, shifted by the first gap.
+pub fn reverse_warmup_times(forward: &[f64]) -> (Vec<f64>, Vec<f64>) {
+    let n = forward.len();
+    if n == 0 {
+        return (Vec::new(), Vec::new());
+    }
+    let mut rev = Vec::with_capacity(n);
+    rev.push(forward[0]);
+    for i in 1..n {
+        let gap = (forward[n - i] - forward[n - i - 1]).max(0.0);
+        rev.push(rev[i - 1] + gap);
+    }
+    let reverse_end = *rev.last().unwrap();
+    let step = if n > 1 {
+        let gap = forward[1] - forward[0];
+        if gap > 0.0 {
+            gap
+        } else {
+            1.0
+        }
+    } else {
+        1.0
+    };
+    let shift = reverse_end + step - forward[0];
+    let fwd = forward.iter().map(|t| t + shift).collect();
+    (rev, fwd)
 }
 
 /// Per-column min and max of an unscaled table.
@@ -266,6 +345,14 @@ fn time_column(names: &[String], n_cols: usize) -> Option<usize> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::io::Write;
+
+    fn write_temp(name: &str, text: &str) -> std::path::PathBuf {
+        let path = std::env::temp_dir().join(name);
+        let mut file = File::create(&path).unwrap();
+        file.write_all(text.as_bytes()).unwrap();
+        path
+    }
 
     #[test]
     fn scale_features_unit_box_minmax_and_constant() {
@@ -278,6 +365,7 @@ mod tests {
                 4.0, 20.0, 5.0,
             ],
             labels: vec![0, 1, 0],
+            times: None,
         };
         let labels = table.labels.clone();
         scale_features_unit_box(&mut table);
@@ -290,6 +378,55 @@ mod tests {
                 1.0, 0.5, 0.5,
             ]
         );
+    }
+
+    #[test]
+    fn load_arff_strips_time_before_class() {
+        let path = write_temp(
+            "sdo-eval-arff-time.arff",
+            "\
+@relation t
+@attribute x numeric
+@attribute time numeric
+@attribute class {0,1}
+@data
+0,10,0
+4,30,1
+8,20,0
+",
+        );
+        let table = load_arff(&path).unwrap();
+        assert_eq!(table.n_rows, 3);
+        assert_eq!(table.n_features, 1);
+        assert_eq!(table.features, vec![0.0, 4.0, 8.0]);
+        assert_eq!(table.times.unwrap(), vec![10.0, 30.0, 20.0]);
+        assert_eq!(table.labels, vec![0, 1, 0]);
+    }
+
+    #[test]
+    fn load_arff_without_attribute_list_keeps_all_features() {
+        let path = write_temp("sdo-eval-arff-no-attrs.arff", "@data\n1,2,0\n3,4,1\n");
+        let table = load_arff(&path).unwrap();
+        assert_eq!(table.n_features, 2);
+        assert!(table.times.is_none());
+        assert_eq!(table.features, vec![1.0, 2.0, 3.0, 4.0]);
+    }
+
+    #[test]
+    fn reverse_warmup_times_match_unit_index() {
+        let forward = stream_times(None, 4);
+        assert_eq!(forward, vec![1.0, 2.0, 3.0, 4.0]);
+        let (rev, fwd) = reverse_warmup_times(&forward);
+        assert_eq!(rev, vec![1.0, 2.0, 3.0, 4.0]);
+        assert_eq!(fwd, vec![5.0, 6.0, 7.0, 8.0]);
+    }
+
+    #[test]
+    fn reverse_warmup_times_mirror_clock_gaps() {
+        let forward = vec![0.0, 1.0, 3.0, 6.0];
+        let (rev, fwd) = reverse_warmup_times(&forward);
+        assert_eq!(rev, vec![0.0, 3.0, 5.0, 6.0]);
+        assert_eq!(fwd, vec![7.0, 8.0, 10.0, 13.0]);
     }
 
     #[test]
