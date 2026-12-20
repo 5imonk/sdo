@@ -1,6 +1,6 @@
 # SDO performance suite
 
-Orphan branch `benches/standalone` with **only** Criterion benches and phase-profile tooling. The library lives in the main `sdo` tree (GitHub or a local sibling checkout).
+Orphan branch `benches/standalone` with Criterion benches, a reduced Gungraun/Callgrind suite, and phase-profile tooling. The library lives in the main `sdo` tree (GitHub or a local sibling checkout).
 
 Expected layout:
 
@@ -22,6 +22,7 @@ Measured against sibling checkouts **`sdo` `5031147`** (`feature/mtree-rknn-2.1.
 | Instant phases + M-Tree visits | [`out/phase_profile.md`](out/phase_profile.md), [`out/phase_profile.tsv`](out/phase_profile.tsv) |
 | Criterion HTML | `target/criterion/report/index.html` |
 | Criterion table dump | [`out/criterion_summary.md`](out/criterion_summary.md) |
+| Callgrind table dump | [`out/callgrind_summary.md`](out/callgrind_summary.md) |
 | Interpretation / backlog | [`PROFILE_FINDINGS.md`](PROFILE_FINDINGS.md), [`OPTIMIZATION_IDEAS.md`](OPTIMIZATION_IDEAS.md) |
 | `perf` status | [`out/perf_status.md`](out/perf_status.md) |
 | RkNN replace / refresh | [`out/rknn_replace.csv`](out/rknn_replace.csv) |
@@ -129,6 +130,21 @@ The API field is **samples per time unit** (`> 0`), not a hard `[0,1]` bound. Be
 - **Criterion samples** (default `sample_size=10`): repeated timing of the **same** config+data — measurement noise.
 - **Seeds `{42,43,44}`** on the primary matrix: same hyperparameters, different RNG/data — **data/model variance**. IDs always include `seed…`. Aggregate as mean ± range over seeds for the same `(k, rate, …)`; never treat seeds as different hyperparameters.
 
+## Callgrind / Gungraun
+
+Criterion remains the wall-clock source (including chunk scaling and seed variance). The Callgrind suite records deterministic instruction and cache counts for a **reduced** matrix: seed `42`, default `chunk=256`, no `baseline`. `learn` / `fit` / `score` run with **`RAYON_NUM_THREADS=1`** so counts stay comparable across machines. Gungraun clears the process environment, so that pin lives in the bench config.
+
+Callgrind IDs use underscores (`k200_rate0_2_seed42`) because bench ids must be Rust identifiers. Criterion keeps the dotted form (`k200_rate0.2_seed42`).
+
+Needs Valgrind (`valgrind` in `PATH`) and `gungraun-runner` (`cargo install gungraun-runner --version 0.20.1`). The benches sit behind `--features callgrind`, so `./scripts/run_matrix.sh` stays Criterion-only.
+
+| Bench | Groups |
+|-------|--------|
+| `callgrind_stream` | `k_rate` (`k` × `rate`), `dim`, `x` |
+| `callgrind_clust` | `k_rate`, `chi`, `dim`, `x` |
+| `callgrind_batch` | `sdo_fit` / `sdo_score` (`k` × `dim`) |
+| `callgrind_rknn` | `replace` / `refresh_graph` / `refresh_knn` |
+
 ## Commands
 
 ```bash
@@ -145,6 +161,12 @@ cargo bench --bench batch -- sdo_fit
 
 # Markdown + CSV dump of Criterion means → out/criterion_summary.{md,csv}
 python3 scripts/summarize_criterion.py
+
+# Reduced Callgrind suite (needs valgrind + gungraun-runner) → target/gungraun/
+./scripts/run_callgrind.sh
+# Filters:
+cargo bench --features callgrind --bench callgrind_stream -- sdostream_k_rate
+python3 scripts/summarize_gungraun.py   # → out/callgrind_summary.{md,csv}
 
 # RkNN replace vs graph refresh vs forward kNN → out/rknn_replace.csv
 ./scripts/run_rknn_report.sh

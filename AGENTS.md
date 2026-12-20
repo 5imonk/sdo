@@ -1,13 +1,13 @@
 # sdo-benches — Standalone Benchmark-Repo
 
-Dieses Repo repräsentiert den **`benches/standalone`**-Branch. Es enthält ausschließlich Criterion-Benchmarks und Phase-Profiling-Tooling (keine Library-Code).
+Dieses Repo repräsentiert den **`benches/standalone`**-Branch. Es enthält Criterion-Benchmarks, eine reduzierte Gungraun/Callgrind-Suite und Phase-Profiling-Tooling (kein Library-Code).
 
 ## Struktur der Standalone-Branches
 
 | Pfad | Branch | Zweck |
 |------|--------|-------|
 | `~/Documents/Repos/rust/sdo` | `main` | Haupt-Repo mit Library-Code (`sdostream`, `sdostream-clust`, `mtree`, …) |
-| `~/Documents/Repos/rust/sdo-benches` | `benches/standalone` | Criterion-Benchmarks, Basis-Messungen, Phase-Profile (dieses Repo) |
+| `~/Documents/Repos/rust/sdo-benches` | `benches/standalone` | Criterion-Benchmarks, Callgrind/Gungraun, Basis-Messungen, Phase-Profile (dieses Repo) |
 | `~/Documents/Repos/rust/sdo-eval` | `eval/standalone` | Evaluations-Scripts, Baseline-Algorithmen, Ergebnis-Auswertung |
 
 `sdo-benches` hat eine `path`-Dependency auf `../sdo/crates/*` und `../mtree` aus dem `sdo`-Haupt-Repo.
