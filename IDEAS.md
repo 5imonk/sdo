@@ -2,6 +2,10 @@
 
 Ablage für noch nicht umgesetzte Ideen.
 
+## KPIs: Qualität × Sampling-Rate × Durchsatz
+
+[KPI_QUALITY_THROUGHPUT.md](KPI_QUALITY_THROUGHPUT.md) — Konzept und Roadmap, um Laufzeit, Ankunftsrate λ, `target_sampling_rate` und AMI/CMM/Outlier-KPIs zu koppeln (Kapazität μ/λ, Budget-/Pareto-Evaluierung, zeitbasierte Horizonte). Umsetzung noch offen; Prioritäten P1–P5 im Dokument.
+
 ## Alle Features im Scatter
 
 x- und y-Achse im Player wählbar machen, ohne den Lauf neu zu starten.
