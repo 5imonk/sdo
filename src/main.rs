@@ -5,7 +5,7 @@ use rand::SeedableRng;
 use rand_chacha::ChaCha8Rng;
 use sdostream::{OutlierScoreMode, SdoStream, SdoStreamConfig};
 use sdostream_clust::{
-    ComplementarityRatioAgg, InitialCounts, InitialModelSpec, InitialPoints, ObserverScatterPoint,
+    ComplementarityRatioAgg, InitialCounts, InitialModelSpec, InitialPoints, ObserverScatterTrace,
     SampleRepair, SdoStreamClust, SdoStreamClustConfig, StreamBatchMode, UNASSIGNED_LABEL,
 };
 use sdostream_clust_eval::{
@@ -31,10 +31,10 @@ use metrics::{
     OutlierDetection, TsParams,
 };
 use report::{
-    load_prior_trials, plot_clusters_over_time, plot_label_hist, plot_scores_over_time,
-    prior_detail_lines, record_einzel_search, write_predictions, write_search_reports,
-    extra_scores, point_rank_score, split_csv_line, write_summaries, FileResult, PointEval,
-    ScoreSpan, SearchDetailRow, SearchMeta, SearchTrialRow, SummaryFile, TrialKpi,
+    extra_scores, load_prior_trials, plot_clusters_over_time, plot_label_hist,
+    plot_scores_over_time, point_rank_score, prior_detail_lines, record_einzel_search,
+    split_csv_line, write_predictions, write_search_reports, write_summaries, FileResult,
+    PointEval, ScoreSpan, SearchDetailRow, SearchMeta, SearchTrialRow, SummaryFile, TrialKpi,
 };
 use scatter::write_scatter_html;
 use slots::{
@@ -495,10 +495,10 @@ struct Args {
     /// Write per-point predictions.csv (large). Ignored with `--search`.
     #[arg(long, default_value_t = false)]
     write_predictions: bool,
-    /// Feature index for scatter x-axis (0-based). Ignored with `--search`.
+    /// Opening scatter x-axis feature index (0-based). The player can switch axes. Ignored with `--search`.
     #[arg(long, default_value_t = 0)]
     viz_x: usize,
-    /// Feature index for scatter y-axis (0-based). With one feature, y is the stream index.
+    /// Opening scatter y-axis feature index (0-based). With one feature, y is the stream index.
     #[arg(long, default_value_t = 1)]
     viz_y: usize,
     /// Skip the HTML scatter player. Ignored with `--search`.
@@ -847,7 +847,12 @@ fn search_csv_has_trial(dir: &Path, trial: &str) -> bool {
 }
 
 /// Search materializations (`--trial-out 12`) belong in the search folder, not the glob root.
-fn search_slot_for_trial(args: &Args, files: &[PathBuf], base: &Path, trial: &str) -> Option<PathBuf> {
+fn search_slot_for_trial(
+    args: &Args,
+    files: &[PathBuf],
+    base: &Path,
+    trial: &str,
+) -> Option<PathBuf> {
     let algo = if args.algorithm.is_empty() {
         "sdostream-c"
     } else {
@@ -983,7 +988,9 @@ fn note_pending(item: PendingScore) {
 }
 
 fn fill_pending_eval(args: &Args, eval: &mut PointEval, item: &PendingScore) {
-    let start = args.score_offset.min(item.y_true.len().min(item.y_pred.len()));
+    let start = args
+        .score_offset
+        .min(item.y_true.len().min(item.y_pred.len()));
     if item.cluster && eval.scores.ari.is_nan() {
         eval.scores = scores_after(&item.y_true, &item.y_pred, args.score_offset);
     }
@@ -1014,7 +1021,11 @@ fn fill_pending_eval(args: &Args, eval: &mut PointEval, item: &PendingScore) {
     if item.outlier && eval.outlier_roc_auc.is_nan() {
         let n = item.y_true.len().min(item.ranking.len());
         let start = args.score_offset.min(n);
-        let detected = outlier_detection(&item.y_true[start..n], &item.ranking[start..n], args.outlier_fpr);
+        let detected = outlier_detection(
+            &item.y_true[start..n],
+            &item.ranking[start..n],
+            args.outlier_fpr,
+        );
         eval.outlier_roc_auc = detected.roc_auc;
         eval.outlier_ap = detected.average_precision;
         eval.outlier_p_at_k = detected.precision_at_k;
@@ -1056,7 +1067,11 @@ fn fill_pending_eval(args: &Args, eval: &mut PointEval, item: &PendingScore) {
     }
 }
 
-fn finish_deferred_scores(args: &Args, details: &mut [SearchDetailRow], rows: &mut [SearchTrialRow]) {
+fn finish_deferred_scores(
+    args: &Args,
+    details: &mut [SearchDetailRow],
+    rows: &mut [SearchTrialRow],
+) {
     let pending = PENDING.with(|pending| std::mem::take(&mut *pending.borrow_mut()));
     EAGER_METRIC.with(|cell| cell.set(None));
     if pending.is_empty() {
@@ -1064,7 +1079,9 @@ fn finish_deferred_scores(args: &Args, details: &mut [SearchDetailRow], rows: &m
     }
     for item in &pending {
         if let Some(detail) = details.iter_mut().find(|detail| {
-            detail.trial == item.trial && detail.seed == item.seed && detail.eval.rel_path == item.rel_path
+            detail.trial == item.trial
+                && detail.seed == item.seed
+                && detail.eval.rel_path == item.rel_path
         }) {
             fill_pending_eval(args, &mut detail.eval, item);
         }
@@ -1128,6 +1145,21 @@ fn batch_mode(args: &Args) -> Result<Option<StreamBatchMode>> {
             chunk_size: args.chunk_size,
         })),
         other => bail!("batch_mode must be incremental or parallel, got {other}"),
+    }
+}
+
+fn concat_scatter_trace(
+    warm: ObserverScatterTrace,
+    forward: ObserverScatterTrace,
+) -> ObserverScatterTrace {
+    let offset = warm.frames.len();
+    let mut frames = warm.frames;
+    frames.extend(forward.frames);
+    let mut frame_of_row = warm.frame_of_row;
+    frame_of_row.extend(forward.frame_of_row.into_iter().map(|i| i + offset));
+    ObserverScatterTrace {
+        frames,
+        frame_of_row,
     }
 }
 
@@ -1224,7 +1256,7 @@ struct FileEval {
     viz_features: Vec<f64>,
     viz_y_true: Vec<i64>,
     viz_y_pred: Vec<i64>,
-    viz_frames: Option<Vec<Vec<ObserverScatterPoint>>>,
+    viz_frames: Option<ObserverScatterTrace>,
     warmup_n: usize,
     horizon_blocks: Vec<HorizonBlock>,
 }
@@ -1468,14 +1500,8 @@ fn eval_file_with_preds(
 
     let mut model = SdoStreamClust::new(config).context("construct SdoStreamClust")?;
     let t0 = Instant::now();
-    let y_idx = if n_features == 1 {
-        None
-    } else {
-        Some(args.viz_y)
-    };
-
     let mut warmup_y_pred: Option<Vec<i64>> = None;
-    let mut warmup_frames: Option<Vec<Vec<ObserverScatterPoint>>> = None;
+    let mut warmup_frames: Option<ObserverScatterTrace> = None;
     let clock = stream_times(table.times.as_deref(), n_rows);
     let (times_rev, times_fwd) = if args.reverse_warmup {
         reverse_warmup_times(&clock)
@@ -1486,13 +1512,7 @@ fn eval_file_with_preds(
         let rev_features = reverse_row_major(&table.features, n_rows, n_features);
         if snapshot_observers {
             let (outcomes, frames) = model
-                .learn_with_observer_scatter(
-                    &rev_features,
-                    n_rows,
-                    Some(&times_rev),
-                    args.viz_x,
-                    y_idx,
-                )
+                .learn_with_observer_scatter(&rev_features, n_rows, Some(&times_rev))
                 .context("reverse warmup learn")?;
             warmup_y_pred = Some(outcomes.iter().map(|o| o.label).collect());
             warmup_frames = Some(frames);
@@ -1507,7 +1527,7 @@ fn eval_file_with_preds(
 
     let (outcomes, forward_frames) = if snapshot_observers {
         let (outcomes, frames) = model
-            .learn_with_observer_scatter(&table.features, n_rows, times_fwd_ref, args.viz_x, y_idx)
+            .learn_with_observer_scatter(&table.features, n_rows, times_fwd_ref)
             .context("learn")?;
         (outcomes, Some(frames))
     } else {
@@ -1553,24 +1573,25 @@ fn eval_file_with_preds(
     } else {
         sc.ts = f64::NAN;
     }
-    let metrics = if want_now(|metric| metric.needs_cmm() || metric.is_outlier() || metric.needs_horizon()) {
-        stream_metrics(
-            args,
-            &table.labels,
-            &y_pred,
-            Some(ranking.as_slice()),
-            score_offset,
-            UNASSIGNED_LABEL,
-            true,
-            &mut sc,
-        )
-    } else {
-        StreamMetrics {
-            outlier: OutlierDetection::nan(),
-            horizon: HorizonMeans::nan(),
-            blocks: Vec::new(),
-        }
-    };
+    let metrics =
+        if want_now(|metric| metric.needs_cmm() || metric.is_outlier() || metric.needs_horizon()) {
+            stream_metrics(
+                args,
+                &table.labels,
+                &y_pred,
+                Some(ranking.as_slice()),
+                score_offset,
+                UNASSIGNED_LABEL,
+                true,
+                &mut sc,
+            )
+        } else {
+            StreamMetrics {
+                outlier: OutlierDetection::nan(),
+                horizon: HorizonMeans::nan(),
+                blocks: Vec::new(),
+            }
+        };
     if eager_metric().is_some() {
         let (trial, seed) = PENDING_KEY.with(|cell| cell.get());
         note_pending(PendingScore {
@@ -1611,8 +1632,7 @@ fn eval_file_with_preds(
             vt.extend_from_slice(&table.labels);
             let mut vp = warm_pred;
             vp.extend_from_slice(&y_pred);
-            let mut frames = warm_frames;
-            frames.extend(forward_frames.expect("forward frames"));
+            let frames = concat_scatter_trace(warm_frames, forward_frames.expect("forward frames"));
             (vf, vt, vp, Some(frames), n_rows)
         } else {
             (
@@ -1682,9 +1702,7 @@ fn eval_outlier_loaded(
         .with_sample_ratio_agg(args.ratio_agg.to_lib())
         .with_observe_ratio_agg(args.observe_ratio_agg.to_lib());
     if let Some(init_path) = &args.initial_points {
-        config = config.with_initial(initial_spec(
-            init_path, hp.k, n_features, col_min, col_max,
-        )?);
+        config = config.with_initial(initial_spec(init_path, hp.k, n_features, col_min, col_max)?);
     }
     if let Some(mode) = batch_mode(args)? {
         config = config.with_batch_mode(mode);
@@ -1847,7 +1865,8 @@ fn write_file_artifacts(
             args.window,
             viz_step,
             fe.warmup_n,
-            fe.viz_frames.as_deref(),
+            fe.viz_frames.as_ref().map(|tr| tr.frames.as_slice()),
+            fe.viz_frames.as_ref().map(|tr| tr.frame_of_row.as_slice()),
             outlier.then_some(fe.scores_vec.as_slice()),
         )?;
         Some(scatter_path)
@@ -1991,7 +2010,10 @@ fn prune_pad(pruned: bool, n_repeats: usize) -> Option<usize> {
 }
 
 fn seed_rank_score(evals: &[PointEval], metric: RankMetric) -> f64 {
-    let xs: Vec<f64> = evals.iter().map(|ev| point_rank_score(ev, metric)).collect();
+    let xs: Vec<f64> = evals
+        .iter()
+        .map(|ev| point_rank_score(ev, metric))
+        .collect();
     mean_std(&xs).0
 }
 
@@ -4121,7 +4143,8 @@ fn main() -> Result<()> {
         if args.baseline.is_some() || args.algorithm != "sdostream" {
             bail!("--task outlier only runs sdostream");
         }
-        let metric_set = std::env::args().any(|arg| arg == "--metric" || arg.starts_with("--metric="));
+        let metric_set =
+            std::env::args().any(|arg| arg == "--metric" || arg.starts_with("--metric="));
         if !metric_set {
             args.metric = RankMetric::OutlierRocAuc;
         } else if !args.metric.is_outlier() {

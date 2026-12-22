@@ -36,7 +36,7 @@ External scores on points whose true class is not `−1`: **ARI**, **NMI**, **pu
 | `trials/trial-<n>/` or `trials/trial-eN/` | materialized runs; `.active-trial` points at the active slot |
 | `validation.csv`, `test.csv`, `budget.csv` | experiment; seed rows include the dashboard KPI columns |
 
-Scatter (SDO observer pipeline only): two canvases (ground truth vs prediction), play/pause, window, observers (active/idle, `hard_label`, `cluster_of`, cutoff ellipse, complementarity). Higher dimensions via `--viz-x` / `--viz-y`.
+Scatter (SDO observer pipeline only): two canvases (ground truth vs prediction), play/pause, window, observers (active/idle, `hard_label`, `cluster_of`, cutoff ellipse, complementarity). The label table beside the plots keeps the plot height and scrolls. The player stores every feature and lets X/Y pick the two axes; `--viz-x` / `--viz-y` are the opening axes. Parallel runs keep one observer snapshot per chunk. The HTML holds one JSON block per field so a large run still parses in the browser.
 
 ## Dashboard
 
