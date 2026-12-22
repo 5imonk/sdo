@@ -25,9 +25,9 @@ pub struct ProcessCore {
 
 /// Query → sample/replace → observe (optional IPW). No predict/age.
 ///
-/// [`SampleRepair::Candidate`] and [`SampleRepair::Frozen`] run one seeded `requery`
-/// after sampling so observe sees live neighbors. [`SampleRepair::Full`] already
-/// maintained those lists inside `sample`.
+/// [`SampleRepair::Candidate`] and [`SampleRepair::Frozen`] run one seeded live `requery`
+/// after sampling so observe sees live neighbors, including when Learn passes
+/// `fit_only = false`. [`SampleRepair::Full`] already maintained those lists inside `sample`.
 pub fn process_core(
     model: &mut SdoStreamModel,
     config: &SdoStreamConfig,
@@ -72,11 +72,13 @@ pub fn process_core(
         &mut report,
     );
     if config.sample_repair != crate::config::SampleRepair::Full {
+        // Live x-NN like the start query and Full patches; predict filters actives later.
+        // Independent of caller `fit_only` (Learn passes false).
         requery(
             &mut nearest,
             model,
             points,
-            fit_only,
+            true,
             &replaces,
             #[cfg(feature = "profile")]
             &mut report,

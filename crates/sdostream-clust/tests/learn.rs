@@ -1,6 +1,6 @@
 use rand_chacha::rand_core::SeedableRng;
 use rand_chacha::ChaCha8Rng;
-use sdostream::{InitialCounts, InitialModelSpec, InitialPoints, StreamBatchMode};
+use sdostream::{InitialCounts, InitialModelSpec, InitialPoints, SampleRepair, StreamBatchMode};
 
 use sdostream_clust::{
     process_point, SdoStreamClust, SdoStreamClustConfig, StreamSession, UNASSIGNED_LABEL,
@@ -86,6 +86,25 @@ fn learn_parallel_returns_semantic_labels() {
     for out in outs {
         assert!(out.scores.absolute.unwrap().is_finite());
         assert!(out.label >= 1);
+    }
+}
+
+#[test]
+fn learn_parallel_candidate_and_frozen_do_not_panic() {
+    for repair in [SampleRepair::Candidate, SampleRepair::Frozen] {
+        let mut cfg = config();
+        cfg.stream = cfg
+            .stream
+            .with_batch_mode(StreamBatchMode::Parallel { chunk_size: 2 })
+            .with_importance_weighted_sampling(true)
+            .with_sample_repair(repair);
+        let mut clust = SdoStreamClust::new(cfg).unwrap();
+        let data = vec![0.1, 0.2, 0.3, 0.4];
+        let outs = clust.learn(&data, 4, None).unwrap();
+        assert_eq!(outs.len(), 4, "{repair:?}");
+        for out in outs {
+            assert!(out.scores.absolute.unwrap().is_finite());
+        }
     }
 }
 

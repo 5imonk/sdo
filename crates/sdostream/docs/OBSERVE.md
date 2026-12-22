@@ -55,9 +55,9 @@ for each point p_i:              # parallel wenn n > 1
     nearest[i] ← model.knn(p_i, x, seed=None)
 ```
 
-- Immer **live** `knn` (nicht `knn_active`) — Observe und Sampling-IPW brauchen live-`x`-NN.
+- Immer **live** `knn` — Observe und Sampling-IPW brauchen live-`x`-NN. Learn (`fit_only = false`) ändert das nicht.
 - Distanzen sind **ε-aware** (mtree Identity-ε über Tree / `distance_point_to_observer`).
-- Danach Sample. `SampleRepair::Full` liefert die gepflegte `nearest`-Liste. `Candidate` und `Frozen` lassen sie stehen; `process_core` macht ein Requery vor Observe. Details: [SAMPLE.md](SAMPLE.md).
+- Danach Sample. `SampleRepair::Full` liefert die gepflegte `nearest`-Liste. `Candidate` und `Frozen` lassen sie stehen; `process_core` macht ein live Requery vor Observe, ebenfalls unabhängig von Learn-`fit_only`. Details: [SAMPLE.md](SAMPLE.md).
 
 ---
 
@@ -112,7 +112,7 @@ OBSERVE_WITH(nearest, point, now, fit_only, weight_of):
 | | |
 | --- | --- |
 | Hits | bis zu `x` Einträge aus `to_observe` (Reihenfolge = Distanzordnung) |
-| Liste | `Full`: live aus Sample. `Candidate`/`Frozen`: ein `requery` nach Sample. Fallback wenn `len < x` |
+| Liste | `Full`: live aus Sample. `Candidate`/`Frozen`: ein live `requery` nach Sample. Fallback wenn `len < x` |
 | `fit_only` | Score-Pfad aus; Observe-IPW aus (`w(o)` nur wenn `!fit_only`) |
 | Side-effects | `obs_count`, `obs_at`, RankCache-Beiträge; ActiveCutoff **nur invalid**, nicht neu berechnet |
 
@@ -161,6 +161,7 @@ Observe selbst ist nie parallelisiert (mutiert `obs_count` / RankCache). Predict
 | Warm | `model.fit(t)` | Zeit | ActiveCutoff-Cache |
 | Query | `query` / `query_point(..., fit_only=true)` | model, points | live `nearest[i]` Länge `x` |
 | Sample | siehe SAMPLE | … | `(flags, replaces, nearest)` |
+| Requery | `requery(..., fit_only=true)` | nearest, replaces | nur `Candidate`/`Frozen`: live `nearest` vor Observe |
 | Observe | `pipeline::observe` → `observe_with` | nearest, points, ts, fit_only | `obs_count` / `obs_at` / RankCache-Beiträge; ActiveCutoff invalid |
 | Age | `model.age` | timestamps | `age` / `age_at` aller Observer |
 | Core | `process_core` | … | `ProcessCore` (nach Observe) |

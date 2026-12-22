@@ -648,6 +648,118 @@ mod tests {
         }
     }
 
+    /// Learn (`fit_only = false`) must requery Candidate/Frozen live after sample,
+    /// including the Rayon path (`n > 1`) with a cold Active-Cutoff after replace.
+    #[test]
+    fn learn_requery_is_live_after_candidate_or_frozen_replace() {
+        use crate::init::{InitialCounts, InitialModelSpec, InitialPoints};
+
+        for repair in [SampleRepair::Candidate, SampleRepair::Frozen] {
+            // Panic + new observer: same geometry as the deferred fit_only test.
+            {
+                let initial = InitialModelSpec {
+                    points: InitialPoints::Given(vec![0.0]),
+                    t0: 0.0,
+                    counts: InitialCounts::Given(vec![1.0]),
+                };
+                let config = SdoStreamConfig::new(1, 1, 0.0, 0, 100.0, 1)
+                    .with_initial(initial)
+                    .with_importance_weighted_sampling(true)
+                    .with_target_sampling_rate(100.0)
+                    .with_sample_repair(repair);
+                let mut rng = ChaCha8Rng::seed_from_u64(2);
+                let mut model = SdoStreamModel::from_initial(&config, &mut rng).unwrap();
+                let a = [5.0f64];
+                let b = [5.05];
+                let points: &[&[f64]] = &[&a, &b];
+                let ts = [1.0, 1.0];
+                let core = process_core(
+                    &mut model,
+                    &config,
+                    points,
+                    &ts,
+                    false,
+                    &mut rng,
+                    0.0,
+                    #[cfg(feature = "profile")]
+                    None,
+                );
+                assert_eq!(core.replaces.len(), 1, "k = 1 allows a single replace");
+                let inserted = core.replaces[0].inserted;
+                let other = core
+                    .sampled_flags
+                    .iter()
+                    .position(|f| !f)
+                    .expect("the second row stays unsampled");
+                assert!(
+                    core.nearest[other].iter().any(|&(o, _)| o == inserted),
+                    "learn requery must surface the new observer on the nearby unsampled row ({repair:?})"
+                );
+            }
+
+            // Live vs Active: rho > 0 leaves idle observers in live x-NN.
+            {
+                let initial = InitialModelSpec {
+                    points: InitialPoints::Given(vec![0.0, 0.1, 0.2, 0.3]),
+                    t0: 0.0,
+                    counts: InitialCounts::Given(vec![4.0, 3.0, 2.0, 1.0]),
+                };
+                let config = SdoStreamConfig::new(4, 3, 0.5, 0, 100.0, 1)
+                    .with_initial(initial)
+                    .with_importance_weighted_sampling(true)
+                    .with_target_sampling_rate(100.0)
+                    .with_sample_repair(repair);
+                let mut rng = ChaCha8Rng::seed_from_u64(7);
+                let mut model = SdoStreamModel::from_initial(&config, &mut rng).unwrap();
+                let a = [0.15f64];
+                let b = [5.0];
+                let c = [5.05];
+                let points: &[&[f64]] = &[&a, &b, &c];
+                let ts = [1.0, 1.0, 1.0];
+                let core = process_core(
+                    &mut model,
+                    &config,
+                    points,
+                    &ts,
+                    false,
+                    &mut rng,
+                    0.0,
+                    #[cfg(feature = "profile")]
+                    None,
+                );
+                assert!(
+                    !core.replaces.is_empty(),
+                    "high rate must replace at least once ({repair:?})"
+                );
+                model.fit(1.0);
+                let mut saw_idle = false;
+                let mut differs_from_active = false;
+                for (i, &point) in points.iter().enumerate() {
+                    let live = model.knn(point, config.x(), None);
+                    assert_nearest_eq(&core.nearest[i], &live, 1e-12);
+                    if core.nearest[i]
+                        .iter()
+                        .any(|&(obs, _)| !model.is_active(obs))
+                    {
+                        saw_idle = true;
+                    }
+                    let active = model.knn_active(point, config.x(), None);
+                    if core.nearest[i] != active {
+                        differs_from_active = true;
+                    }
+                }
+                assert!(
+                    saw_idle,
+                    "live observe lists must be able to contain idle observers ({repair:?})"
+                );
+                assert!(
+                    differs_from_active,
+                    "learn requery must not Active-filter nearest ({repair:?})"
+                );
+            }
+        }
+    }
+
     fn assert_nearest_eq(
         got: &[(ObserverIndex, f64)],
         expected: &[(ObserverIndex, f64)],

@@ -25,7 +25,7 @@ PIPELINE process(points, timestamps):
   0. model.fit(last_batch_end_time)     # ActiveCutoff-Snapshot
   1. nearest ← live QUERY(points, x)    # Rayon wenn n > 1
   2. SAMPLE → (flags, replaces, nearest)
-  3. wenn Repair ≠ Full: REQUERY(nearest)
+  3. wenn Repair ≠ Full: live REQUERY(nearest)  # wie Query; unabhängig von fit_only
   4. OBSERVE(nearest)                   # Hits; Active noch nicht neu
   5. scores ← PREDICT(nearest)          # ein fit(t_end), dann Score
   6. AGE(timestamps)
@@ -35,7 +35,7 @@ PIPELINE process(points, timestamps):
 - **`process_core`**: Schritte 0–4 (endet nach Observe). Liefert `ProcessCore { nearest, sampled_flags, sampled, replaces }`.
 - **`process`**: `process_core` + Predict + Age. Outcome pro Zeile: `StepOutcome { score, sampled }`.
 - **Incremental** = `n = 1` (`process_point` → `process`).
-- **Parallel `{ chunk_size }`**: dieselbe Folge auf Chunks. Query und Predict lesend mit Rayon bei `n > 1`. Sample, Observe und Age sequentiell.
+- **Parallel `{ chunk_size }`**: dieselbe Folge auf Chunks. Query, Requery und Predict lesend mit Rayon bei `n > 1`. Sample, Observe und Age sequentiell.
 
 ---
 

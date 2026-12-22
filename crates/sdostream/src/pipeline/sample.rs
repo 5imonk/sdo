@@ -90,8 +90,7 @@ pub(crate) fn inserted_would_enter_start(
 
 /// Apply one replace to a live working `nearest` for `w(p)`.
 ///
-/// - **Removed in list:** patch (drop + maybe insert); full seeded requery only if patch fails
-///   (e.g. list shorter than `x`).
+/// - **Removed in list:** list shorter than `x` → patch fails → full seeded live requery.
 /// - **Inserted closer than k-th:** local sorted insert / drop farthest — no full requery.
 /// - **Otherwise:** leave `nearest` unchanged (density-only dirty for `w`).
 ///

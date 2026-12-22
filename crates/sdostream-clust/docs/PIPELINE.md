@@ -1,6 +1,6 @@
 # Pipeline in SDOstream-clust
 
-Chunk-Pfad. Sample, Query, Requery, Observe und Age sind dieselben wie im Stream: [PIPELINE.md](../../sdostream/docs/PIPELINE.md).
+Chunk-Pfad. Sample, Query, live Requery (`Candidate`/`Frozen`), Observe und Age sind dieselben wie im Stream: [PIPELINE.md](../../sdostream/docs/PIPELINE.md). Learn ruft `process_core` mit `fit_only = false` auf; Observe-`nearest` bleibt trotzdem live. Active-Filter sitzt in Predict/Label nach dem Cluster-Fit.
 
 Eigen sind Cluster-Fit und Predict.
 

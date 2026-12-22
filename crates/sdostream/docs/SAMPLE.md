@@ -14,7 +14,7 @@ Kurzüberblick auch in [ARCHITECTURE.md](../../../ARCHITECTURE.md) (§ Complemen
 
 Reihenfolge des Chunks: [PIPELINE.md](PIPELINE.md). Sample liegt nach der Live-Query und vor Observe.
 
-`SampleRepair::Full` (Default) pflegt Observe-`nearest` im Sample. `Candidate` und `Frozen` lassen die Start-Query stehen; `process_core` ruft danach einmal `requery` auf. Ohne Sampling-IPW bewirken `Candidate` und `Frozen` nichts; `validate` warnt dann.
+`SampleRepair::Full` (Default) pflegt Observe-`nearest` im Sample. `Candidate` und `Frozen` lassen die Start-Query stehen; `process_core` ruft danach einmal live `requery` auf (wie Query und Full, unabhängig vom Learn-`fit_only`). Ohne Sampling-IPW bewirken `Candidate` und `Frozen` nichts; `validate` warnt dann.
 
 ---
 
@@ -149,11 +149,11 @@ SAMPLE(model, nearest, points, timestamps, last_batch_end):
   return (sampled_flags, replaces, nearest_w)
 ```
 
-Full-Patches: removed ∈ Liste → Layer C, Full-Requery nur wenn der Patch failt; inserted näher als k-ter → lokaler Insert; nur Density-`affected` → Liste bleibt, `w` wird lazy neu.
+Full-Patches: removed ∈ Liste → Loch in der `x`-Liste, Layer C failt, Full-Requery; inserted näher als k-ter → lokaler Insert; nur Density-`affected` → Liste bleibt, `w` wird lazy neu. Ein Loch wird nicht mit einem fernen Insert aufgefüllt: der frühere `(x+1)`-te Live-Nachbar kann näher sein.
 
 Candidate prüft die Nähe nur am Sieger und gegen die **Start**-Liste, nicht gegen eine schon gepatchte Working-Copy. Dafür reicht eine Distanz pro bisherigem Insert. Density-Änderungen ohne neuen Neighbor zählen nicht.
 
-Das Observe-Requery für Candidate/Frozen ist [`requery`](../src/pipeline.rs): pro Zeile `try_patch_nearest` über alle `ReplaceEvent`s, parallel bei `n > 1`. „removed ∈ nearest“ wäre per Index-Scan kostenlos erkennbar; „inserted wäre nearest“ braucht dieselbe Distanz und lässt sich nicht aus dem M-Tree lesen, weil Batch-Punkte nicht im Baum stehen. Der Candidate-Check ersetzt diesen Pass nicht.
+Das Observe-Requery für Candidate/Frozen ist [`requery`](../src/pipeline.rs): pro Zeile `try_patch_nearest` über alle `ReplaceEvent`s, parallel bei `n > 1`. `process_core` ruft das live auf (`fit_only = true`), auch wenn Learn `fit_only = false` übergibt. „removed ∈ nearest“ hinterlässt ein Loch; der Patch failt dann und die Zeile geht in live `knn`. „inserted wäre nearest“ braucht dieselbe Distanz und lässt sich nicht aus dem M-Tree lesen, weil Batch-Punkte nicht im Baum stehen. Der Candidate-Check ersetzt diesen Pass nicht.
 
 Distanzen nur über `distance_point_to_observer` / Tree-kNN (mtree-ε). Predict filtert Actives aus der Observe-Liste (Fallback `knn_active` wenn &lt; `m` Actives); Details: [PREDICT.md](PREDICT.md).
 
@@ -192,6 +192,7 @@ Config: `StreamBatchMode::{ Incremental | Parallel { chunk_size } }` (Default: I
 | --- | --- | --- |
 | Query | **Rayon** auf Snapshot | 1 Zeile |
 | Density / `w(p)` / Replace | **sequentiell** | sequentiell |
+| Requery (`Candidate`/`Frozen`) | **Rayon**, live `x`-NN | 1 Zeile |
 | Observe | sequentiell | sequentiell |
 | Predict | `fit` dann **Rayon** Score | 1 Zeile |
 | Age | sequentiell | sequentiell |
@@ -202,9 +203,9 @@ Config: `StreamBatchMode::{ Incremental | Parallel { chunk_size } }` (Default: I
 
 | Stufe | Funktion | Inputs | Outputs / Side-effects |
 | --- | --- | --- | --- |
-| Query | `query` / `query_point` | model, points, `fit_only` | `nearest[i]` = `x` Nachbarn |
+| Query | `query` / `query_point` | model, points, `fit_only` | `nearest[i]` = `x` Nachbarn; Pipeline übergibt live |
 | Sample | `sample` | model, config, nearest, points, ts, last_batch_end, rng | `(flags, ReplaceEvent[], nearest_w)` |
-| Requery | `requery` | nearest, replaces | nur `Candidate`/`Frozen`: ein Pass vor Observe |
+| Requery | `requery` | nearest, replaces | nur `Candidate`/`Frozen`: ein live Pass vor Observe |
 | Observe | `observe` | model, config, nearest, … | `obs_count`-Updates |
 | Predict | `predict` | model, nearest, flags, chunk_end | `Vec<(score, sampled)>` |
 | Core | `process_core` | … | `ProcessCore { nearest, sampled_flags, sampled, replaces }` |

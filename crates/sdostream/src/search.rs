@@ -79,6 +79,8 @@ pub fn requery_point(
 /// Patch `nearest` after observer replace events (Layer C).
 ///
 /// Returns `true` if the list is complete and consistent; `false` → caller should full-requery.
+/// A hole after dropping `removed` cannot be filled from the previous `x`-list alone: the
+/// former `(x+1)`-th live observer may be closer than `inserted`. That case returns `false`.
 pub fn try_patch_nearest(
     nearest: &mut Vec<(ObserverIndex, f64)>,
     model: &SdoStreamModel,
@@ -92,6 +94,9 @@ pub fn try_patch_nearest(
     let x = model.x();
     for ev in replaces {
         nearest.retain(|&(o, _)| o != ev.removed);
+        if nearest.len() < x {
+            return false;
+        }
         let include = fit_only || model.is_active(ev.inserted);
         if !include {
             continue;
@@ -99,12 +104,8 @@ pub fn try_patch_nearest(
         let Some(d) = model.distance_point_to_observer(point, ev.inserted) else {
             return false;
         };
-        let kth = if nearest.len() >= x {
-            nearest.get(x - 1).map(|(_, kd)| *kd)
-        } else {
-            None
-        };
-        let should_insert = nearest.len() < x || kth.map(|kd| d <= kd).unwrap_or(true);
+        let kth = nearest.get(x - 1).map(|(_, kd)| *kd);
+        let should_insert = kth.map(|kd| d <= kd).unwrap_or(true);
         if !should_insert {
             continue;
         }
@@ -118,10 +119,7 @@ pub fn try_patch_nearest(
             nearest.truncate(x);
         }
     }
-    if nearest.len() < x {
-        return false;
-    }
-    nearest.iter().all(|&(o, _)| model.has_observer(o))
+    nearest.len() >= x && nearest.iter().all(|&(o, _)| model.has_observer(o))
 }
 
 /// Patch when possible; otherwise seeded full re-query.

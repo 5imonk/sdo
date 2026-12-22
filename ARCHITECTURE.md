@@ -243,7 +243,7 @@ Sample-Phase ist **sequentiell**. `SampleRepair` (Default `Full`) steuert den Mi
 - **Candidate:** `w` nur für den aktuellen Sieger, und nur wenn ein in diesem Chunk neu eingesetzter Observer in dessen Start-`nearest` käme (`d ≤ k-te`, kürzere Liste immer). Danach neu ranken (`s/w`). Kein `l`-Update, kein Density-only-Dirty.
 - **Frozen:** `w` und `l` bleiben die Startwerte.
 
-Candidate und Frozen patchen `nearest` nicht im Sample-Loop. `process_core` macht danach **ein** paralleles `requery` (Layer C, Full nur wenn die Liste kürzer als `x` bleibt), dann Observe. Predict filtert Actives. Batch-Punkte liegen nicht im M-Tree, deshalb ist „neuer Observer wäre Neighbor“ ohne eine Distanz pro Zeile nicht markierbar.
+Candidate und Frozen patchen `nearest` nicht im Sample-Loop. `process_core` macht danach **ein** paralleles live-`requery` (Layer C, Full-`knn` nur wenn die Liste kürzer als `x` bleibt), unabhängig vom Learn-`fit_only`, dann Observe. Predict filtert Actives. Batch-Punkte liegen nicht im M-Tree, deshalb ist „neuer Observer wäre Neighbor“ ohne eine Distanz pro Zeile nicht markierbar.
 
 Detail (Pseudocode, Incremental vs Parallel, I/O): [crates/sdostream/docs/SAMPLE.md](crates/sdostream/docs/SAMPLE.md).
 
@@ -267,7 +267,7 @@ sequenceDiagram
   Note over U,S: Ein Punkt / Batch-Zeile
   U->>S: fit_predict / learn
   S->>L: process / process_core
-  L->>C: knn / knn_active query
+  L->>C: live knn query
   L->>M: sample? → replace + RkNN affected cutoffs
   L->>L: patch nearest (Layer C) else seeded requery
   L->>M: observe nearest
@@ -293,10 +293,11 @@ Optional: `learn_with_profile` bei Feature `profile`.
 ### Pipeline-Phasen (`process` / `process_core`)
 
 1. **Query** — live `x` Nachbarn (`knn`)
-2. **Sample/Replace** — sequentiell: Keys `s_i` einmal; live-`nearest_w` inkrementell patchen (ε via `distance_point_to_observer`); optional IPW + lazy `w(p)`; Budget-Recompute mit RNG-Snapshot; gibt `nearest_w` zurück (kein separates Post-Requery)
-3. **Observe** — bis `x` Hits auf Sample-`nearest`: `obs_count ← faded + w` (`w = w(o)` oder `1`)
-4. **Predict** — Actives aus live-`nearest` filtern wenn ≥ `m` (`m = ⌈x/2⌉`), sonst seeded `knn_active`
-5. **Batch age** — `age ← f^(T_end−age_at)·age + Σ_t f^(T_end−t)` für alle Observer
+2. **Sample/Replace** — sequentiell: Keys `s_i` einmal; live-`nearest_w` inkrementell patchen (ε via `distance_point_to_observer`); optional IPW + lazy `w(p)`; Budget-Recompute mit RNG-Snapshot; gibt `nearest_w` zurück (kein separates Post-Requery). `Candidate`/`Frozen` lassen die Start-Query stehen
+3. **Requery** — nur `Candidate`/`Frozen`: einmal live `x`-NN nach dem Sample (wie Query und Full), unabhängig vom Caller-`fit_only`. Learn übergibt `fit_only = false`; Active-Filter gehört in Predict
+4. **Observe** — bis `x` Hits auf Sample-`nearest`: `obs_count ← faded + w` (`w = w(o)` oder `1`)
+5. **Predict** — Actives aus live-`nearest` filtern wenn ≥ `m` (`m = ⌈x/2⌉`), sonst seeded `knn_active`
+6. **Batch age** — `age ← f^(T_end−age_at)·age + Σ_t f^(T_end−t)` für alle Observer
 
 Gesamtfluss: [crates/sdostream/docs/PIPELINE.md](crates/sdostream/docs/PIPELINE.md). Observe/Fit/Age: [crates/sdostream/docs/OBSERVE.md](crates/sdostream/docs/OBSERVE.md). Predict: [crates/sdostream/docs/PREDICT.md](crates/sdostream/docs/PREDICT.md). Sampling: [crates/sdostream/docs/SAMPLE.md](crates/sdostream/docs/SAMPLE.md).
 

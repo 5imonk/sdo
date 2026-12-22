@@ -9,6 +9,9 @@ use crate::model::SdoStreamModel;
 use crate::search::{requery_point_with_replaces, ReplaceEvent};
 
 /// Re-query each row's `nearest` after replaces: patch via [`ReplaceEvent`]s, full only on miss.
+///
+/// Observe lists are live `x`-NN. [`crate::process_core`] always passes `fit_only = true`
+/// so Candidate/Frozen match the start query and Full patches.
 pub fn requery(
     nearest: &mut [Vec<(ObserverIndex, f64)>],
     model: &SdoStreamModel,
