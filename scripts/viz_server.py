@@ -2706,15 +2706,7 @@ class Handler(SimpleHTTPRequestHandler):
         if not file_path.is_file():
             self.send_error(404)
             return
-        data = file_path.read_bytes()
-        ctype = self.guess_type(str(file_path))
-        self.send_response(200)
-        self.send_header("Content-Type", ctype)
-        self.send_header("Content-Length", str(len(data)))
-        if no_store:
-            self.send_header("Cache-Control", "no-store")
-        self.end_headers()
-        self.wfile.write(data)
+        self._send_file(file_path, no_store=no_store)
 
     def _serve_viz_static(self, path: str) -> None:
         rel = path[len("/viz/") :] if path.startswith("/viz/") else ""
@@ -2734,14 +2726,22 @@ class Handler(SimpleHTTPRequestHandler):
         if not file_path.is_file():
             self.send_error(404)
             return
-        data = file_path.read_bytes()
+        self._send_file(file_path, no_store=True)
+
+    def _send_file(self, file_path: Path, *, no_store: bool) -> None:
+        size = file_path.stat().st_size
         ctype = self.guess_type(str(file_path))
         self.send_response(200)
         self.send_header("Content-Type", ctype)
-        self.send_header("Content-Length", str(len(data)))
-        self.send_header("Cache-Control", "no-store")
+        self.send_header("Content-Length", str(size))
+        if no_store:
+            self.send_header("Cache-Control", "no-store")
         self.end_headers()
-        self.wfile.write(data)
+        try:
+            with file_path.open("rb") as fh:
+                shutil.copyfileobj(fh, self.wfile)
+        except (ConnectionResetError, BrokenPipeError):
+            self.log_message("client closed while sending %s", file_path.name)
 
     def do_POST(self) -> None:
         path = urlparse(self.path).path
