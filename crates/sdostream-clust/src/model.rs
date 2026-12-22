@@ -10,13 +10,11 @@ use crate::cutoff::ClusterGraph;
 use crate::error::Result;
 use crate::label::ClusterLabelState;
 
-/// One live observer projected for scatter visualization.
+/// One live observer for scatter visualization.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ObserverScatterPoint {
-    /// Feature coordinate for the scatter x-axis (viz only).
-    pub x: f64,
-    /// Feature coordinate or stream-index fallback for the scatter y-axis (viz only).
-    pub y: f64,
+    /// Observer coordinates in feature space (all dimensions).
+    pub coords: Vec<f64>,
     pub active: bool,
     /// Argmax of historical L_ω (active or idle).
     pub hard_label: i64,
@@ -146,9 +144,6 @@ impl SdoStreamClustModel {
     /// Live observers as [`ObserverScatterPoint`] rows for scatter viz.
     pub fn observer_scatter_snapshot(
         &self,
-        x_idx: usize,
-        y_idx: Option<usize>,
-        fallback_y: f64,
         now: f64,
         neutral_ratio: f64,
         max_weight: f64,
@@ -161,14 +156,6 @@ impl SdoStreamClustModel {
         for obs in self.stream.observer_indices() {
             let Some(coords) = self.stream.coords(obs) else {
                 continue;
-            };
-            if x_idx >= coords.len() {
-                continue;
-            }
-            let x = coords[x_idx];
-            let y = match y_idx {
-                Some(yi) if yi < coords.len() => coords[yi],
-                _ => fallback_y,
             };
             let active = self.stream.is_active(obs);
             let hard_label = self.labels.hard_label(obs).unwrap_or(UNASSIGNED_LABEL);
@@ -196,8 +183,7 @@ impl SdoStreamClustModel {
                 None
             };
             out.push(ObserverScatterPoint {
-                x,
-                y,
+                coords,
                 active,
                 hard_label,
                 cluster_of,
@@ -420,16 +406,10 @@ mod tests {
         model.fit(0.0, &[]);
         model.refresh_density(0.0);
         let k = model.stream.len();
-        let snap = model.observer_scatter_snapshot(
-            0,
-            None,
-            0.0,
-            0.0,
-            1.0,
-            2.0,
-            ComplementarityRatioAgg::GeometricMean,
-        );
+        let snap =
+            model.observer_scatter_snapshot(0.0, 1.0, 2.0, ComplementarityRatioAgg::GeometricMean);
         assert_eq!(snap.len(), k);
+        assert!(snap.iter().all(|p| p.coords.len() == 1));
         assert!(snap
             .iter()
             .all(|p| p.complementarity_weight.is_finite() && p.complementarity_weight > 0.0));

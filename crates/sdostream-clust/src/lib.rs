@@ -28,4 +28,5 @@ pub use sdostream::{
     ComplementarityRatioAgg, InitialCounts, InitialModelSpec, InitialPoints, SampleRepair,
     SdoStreamConfig, StreamBatchMode,
 };
+pub use stream::ObserverScatterTrace;
 pub use stream::SdoStreamClust;

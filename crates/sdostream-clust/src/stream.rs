@@ -11,6 +11,18 @@ use crate::learn::{learn, learn_point};
 use crate::model::{ObserverScatterPoint, SdoStreamClustModel};
 use crate::pipeline::{process_point, StreamSession};
 
+/// Compact observer snapshots for scatter viz.
+///
+/// Incremental mode stores one frame per row. Parallel mode stores one frame
+/// per chunk; [`Self::frame_of_row`] maps each stream row onto that frame.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ObserverScatterTrace {
+    /// One snapshot per model update.
+    pub frames: Vec<Vec<ObserverScatterPoint>>,
+    /// Frame index for each stream row (`frames[frame_of_row[i]]`).
+    pub frame_of_row: Vec<usize>,
+}
+
 /// Streaming SDOclust detector (cutoffs layer on SDOstream).
 pub struct SdoStreamClust {
     model: SdoStreamClustModel,
@@ -257,20 +269,24 @@ impl SdoStreamClust {
         Ok((outcomes, report))
     }
 
-    /// Like [`Self::learn`], plus a per-row observer snapshot for scatter viz.
+    /// Like [`Self::learn`], plus observer snapshots for scatter viz.
     ///
-    /// Parallel chunks share one snapshot (copied onto every row of the chunk).
-    /// `y_idx = None` uses the row index as y (1-D feature vs time).
+    /// Incremental mode records one frame per row. Parallel chunks share one
+    /// snapshot; [`ObserverScatterTrace::frame_of_row`] maps each row to it.
     pub fn learn_with_observer_scatter(
         &mut self,
         data: &[f64],
         n_rows: usize,
         times: Option<&[f64]>,
-        x_idx: usize,
-        y_idx: Option<usize>,
-    ) -> Result<(Vec<ClustStepOutcome>, Vec<Vec<ObserverScatterPoint>>)> {
+    ) -> Result<(Vec<ClustStepOutcome>, ObserverScatterTrace)> {
         if n_rows == 0 {
-            return Ok((Vec::new(), Vec::new()));
+            return Ok((
+                Vec::new(),
+                ObserverScatterTrace {
+                    frames: Vec::new(),
+                    frame_of_row: Vec::new(),
+                },
+            ));
         }
         let n_cols = data.len() / n_rows;
         let n_features = self.config.stream.n_features();
@@ -307,19 +323,11 @@ impl SdoStreamClust {
             None => (0..n_rows).map(|i| i as f64).collect(),
         };
 
-        let mut frames = vec![Vec::new(); n_rows];
-        let y_for = |i: usize| i as f64;
+        let mut frames = Vec::new();
+        let mut frame_of_row = vec![0usize; n_rows];
         let (neutral_ratio, max_weight, agg) = self.config.stream.resolved_observe_curve();
-        let snap = |model: &SdoStreamClustModel, i: usize, now: f64| {
-            model.observer_scatter_snapshot(
-                x_idx,
-                y_idx,
-                y_for(i),
-                now,
-                neutral_ratio,
-                max_weight,
-                agg,
-            )
+        let snap = |model: &SdoStreamClustModel, now: f64| {
+            model.observer_scatter_snapshot(now, neutral_ratio, max_weight, agg)
         };
 
         let outcomes = match self.config.stream.batch_mode {
@@ -336,7 +344,8 @@ impl SdoStreamClust {
                         &mut self.rng,
                         &mut self.session,
                     ));
-                    frames[i] = snap(&self.model, i, times_vec[i]);
+                    frame_of_row[i] = frames.len();
+                    frames.push(snap(&self.model, times_vec[i]));
                 }
                 outcomes
             }
@@ -389,15 +398,23 @@ impl SdoStreamClust {
                     if let Some(&last_i) = indices.last() {
                         self.session.advance(times_vec[last_i], indices.len());
                     }
+                    let frame_idx = frames.len();
+                    frames.push(snap(&self.model, batch_now));
                     for &i in &indices {
-                        frames[i] = snap(&self.model, i, batch_now);
+                        frame_of_row[i] = frame_idx;
                     }
                     row = chunk_end;
                 }
                 outcomes
             }
         };
-        Ok((outcomes, frames))
+        Ok((
+            outcomes,
+            ObserverScatterTrace {
+                frames,
+                frame_of_row,
+            },
+        ))
     }
 
     pub fn predict(&mut self, point: &[f64]) -> Result<sdostream::OutlierScores> {
