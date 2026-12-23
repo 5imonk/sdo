@@ -5,6 +5,7 @@ export const EVAL_MODES = [
   ["random", "Analysis"],
   ["optimizer", "Search"],
   ["experiment", "Experiment"],
+  ["pareo", "Pareo"],
 ];
 
 export const REPORT_MODES = [
@@ -24,6 +25,7 @@ const SECTION = {
   random: "trial",
   optimizer: "trial",
   experiment: "trial",
+  pareo: "trial",
   results: "results",
   experiments: "results",
   searchspace: "results",

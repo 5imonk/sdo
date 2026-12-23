@@ -2668,6 +2668,8 @@ function parseFormStore(raw) {
         pages[page].preset = bucket.preset;
       }
     }
+    const pareo = raw.pages.pareo;
+    if (pareo && typeof pareo === "object") pages.pareo = pareo;
   } else if (form) {
     const page = form.experiment
       ? "experiment"

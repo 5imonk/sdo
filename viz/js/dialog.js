@@ -98,27 +98,41 @@ export function showJobLimit({ jobs, trials, files, repeats, arms, experiments, 
 }
 
 /** Copyable git and gh commands for a manual Actions start. */
-export function showGithubCommands({ commands, command, name }) {
+export function showGithubCommands({ commands, command, name, notes, blocks, hint }) {
   return new Promise((resolve) => {
     const backdrop = el("div", { className: "modal-backdrop" });
     const finish = () => {
       backdrop.remove();
       resolve();
     };
-    const text = String(commands || command || "").trim();
-    const pre = el("pre", { className: "cli", text });
+    const sections = Array.isArray(blocks) && blocks.length
+      ? blocks
+      : [{ title: "", text: String(commands || command || "").trim() }];
+    const text = sections
+      .map((block) => String(block.text || "").trim())
+      .filter(Boolean)
+      .join("\n\n");
     const copyBtn = el("button", { type: "button", className: "primary", text: "Copy" });
     const closeBtn = el("button", { type: "button", text: "Close" });
+    const pres = sections.map((block) => {
+      const wrap = [];
+      if (block.title) wrap.push(el("p", { className: "meta", text: block.title }));
+      wrap.push(el("pre", { className: "cli", text: String(block.text || "").trim() }));
+      return wrap;
+    }).flat();
     copyBtn.addEventListener("click", async () => {
       try {
         await navigator.clipboard.writeText(text);
         copyBtn.textContent = "Copied";
       } catch {
-        const range = document.createRange();
-        range.selectNodeContents(pre);
-        const sel = window.getSelection();
-        sel.removeAllRanges();
-        sel.addRange(range);
+        const first = backdrop.querySelector("pre.cli");
+        if (first) {
+          const range = document.createRange();
+          range.selectNodeContents(first);
+          const sel = window.getSelection();
+          sel.removeAllRanges();
+          sel.addRange(range);
+        }
         copyBtn.textContent = "Selected";
       }
     });
@@ -127,16 +141,19 @@ export function showGithubCommands({ commands, command, name }) {
       if (event.target === backdrop) finish();
     });
     const title = name ? `Commands for ${name}` : "GitHub Actions";
-    backdrop.appendChild(
-      el("div", { className: "modal wide" }, [
-        el("h3", { text: title }),
-        el("p", {
-          text: "Commit and push yourself. If the file is already on the remote, the last line is enough.",
-        }),
-        pre,
-        el("div", { className: "row-actions" }, [copyBtn, closeBtn]),
-      ])
-    );
+    const children = [
+      el("h3", { text: title }),
+      el("p", {
+        text: hint || "Commit and push yourself. If the file is already on the remote, the last line is enough.",
+      }),
+    ];
+    if (Array.isArray(notes)) {
+      for (const note of notes) {
+        if (note) children.push(el("p", { text: String(note) }));
+      }
+    }
+    children.push(...pres, el("div", { className: "row-actions" }, [copyBtn, closeBtn]));
+    backdrop.appendChild(el("div", { className: "modal wide" }, children));
     document.body.appendChild(backdrop);
     copyBtn.focus();
   });

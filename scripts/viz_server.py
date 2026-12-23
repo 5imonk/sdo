@@ -62,7 +62,7 @@ def form_state_path() -> Path:
     return out_dir() / ".form-state.json"
 
 
-PRESET_PAGES = ("trial", "random", "optimizer", "experiment")
+PRESET_PAGES = ("trial", "random", "optimizer", "experiment", "pareo")
 PRESET_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}")
 PRESET_MAX = 512_000
 
@@ -2320,6 +2320,430 @@ def git_branch() -> str:
     return out or "HEAD"
 
 
+PAREO_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}")
+PAREO_INTEGER = {"k", "x", "e"}
+PAREO_SEARCH_KEYS = (
+    "k",
+    "x",
+    "rho",
+    "neutral_ratio",
+    "max_weight",
+    "observe_neutral_ratio",
+    "observe_max_weight",
+    "t",
+    "target_sampling_rate",
+    "outlier_ref_ratio",
+    "chi",
+    "zeta",
+    "e",
+    "chi_buffer",
+)
+PAREO_OBJECTIVES = {
+    "h_ami",
+    "h_ari",
+    "h_nmi",
+    "h_purity",
+    "h_v_measure",
+    "h_macro_f1",
+    "h_cmm",
+    "ami",
+    "ari",
+    "nmi",
+    "purity",
+    "v_measure",
+    "macro_f1",
+    "cmm",
+    "elapsed_s",
+    "ts",
+}
+
+
+def pareo_root() -> Path:
+    return (ROOT / ".." / "pareo").resolve()
+
+
+def require_pareo_root() -> Path:
+    root = pareo_root()
+    if not root.is_dir():
+        raise ValueError("Pareo checkout is missing at ../pareo")
+    return root
+
+
+def git_branch_at(cwd: Path) -> str:
+    out = subprocess.run(
+        ["git", "rev-parse", "--abbrev-ref", "HEAD"],
+        cwd=cwd,
+        check=False,
+        capture_output=True,
+        text=True,
+    ).stdout.strip()
+    return out or "HEAD"
+
+
+def git_status_at(cwd: Path, paths: list[str]) -> str:
+    try:
+        out = subprocess.run(
+            ["git", "status", "--porcelain", "--", *paths],
+            cwd=cwd,
+            check=False,
+            capture_output=True,
+            text=True,
+        )
+    except OSError:
+        return ""
+    return out.stdout.strip()
+
+
+def scan_pareo_files() -> list[dict]:
+    files: list[dict] = []
+    root = data_dir()
+    for top in ("synthetic", "example", "real", "external"):
+        base = root / top
+        if not base.is_dir():
+            continue
+        for path in sorted(base.rglob("*.arff")):
+            rel = path.relative_to(root).as_posix()
+            files.append({"id": rel, "kind": "file", "label": rel, "file": rel, "n_files": 1})
+    return files
+
+
+def list_pareo_scenario_names() -> list[str]:
+    folder = require_pareo_root() / "ci" / "scenarios"
+    if not folder.is_dir():
+        return []
+    names = []
+    for path in sorted(folder.glob("*.json")):
+        if PAREO_NAME.fullmatch(path.stem):
+            names.append(path.stem)
+    return names
+
+
+def pareo_binary() -> Path | None:
+    root = pareo_root()
+    for rel in ("target/release/pareo", "target/debug/pareo"):
+        path = root / rel
+        if path.is_file():
+            return path
+    found = shutil.which("pareo")
+    return Path(found) if found else None
+
+
+def _pareo_number(raw: object, label: str) -> float:
+    try:
+        value = float(str(raw).strip())
+    except (TypeError, ValueError) as exc:
+        raise ValueError(f"{label} is not a number") from exc
+    if not math.isfinite(value):
+        raise ValueError(f"{label} is not finite")
+    return value
+
+
+def _pareo_int(raw: object, label: str, minimum: int | None = None) -> int:
+    value = _pareo_number(raw, label)
+    if value != int(value):
+        raise ValueError(f"{label} must be an integer")
+    number = int(value)
+    if minimum is not None and number < minimum:
+        raise ValueError(f"{label} must be at least {minimum}")
+    return number
+
+
+def _pareo_optional_number(raw: object, label: str) -> float | None:
+    text = "" if raw is None else str(raw).strip()
+    if not text:
+        return None
+    return _pareo_number(text, label)
+
+
+def _json_number(value: float, integer: bool) -> int | float:
+    if integer and value == int(value):
+        return int(value)
+    return value
+
+
+def _pareo_file(raw: object) -> str:
+    rel = str(raw or "").strip().replace("\\", "/")
+    if not rel or "*" in rel or rel.endswith("/") or ".." in rel.split("/"):
+        raise ValueError("Pareo needs one ARFF file; a folder or glob is rejected")
+    path = (data_dir() / rel).resolve()
+    try:
+        path.relative_to(data_dir().resolve())
+    except ValueError as exc:
+        raise ValueError("dataset path is outside the data directory") from exc
+    if path.is_dir() or not path.is_file() or path.suffix.lower() != ".arff":
+        raise ValueError("Pareo needs one ARFF file; a folder or glob is rejected")
+    return rel
+
+
+def _pareo_objectives(raw: object, compute_ts: bool) -> list[dict]:
+    if not isinstance(raw, list) or len(raw) != 2:
+        raise ValueError("exactly two objectives are required")
+    allowed = set(PAREO_OBJECTIVES)
+    if not compute_ts:
+        allowed -= {"ts"}
+    out = []
+    names = []
+    for index, item in enumerate(raw):
+        if not isinstance(item, dict):
+            raise ValueError("objective is invalid")
+        name = str(item.get("name") or "").strip()
+        sense = str(item.get("sense") or "").strip()
+        if name not in allowed:
+            raise ValueError(f"objective {index + 1} is not a finite one-shot column")
+        if sense not in ("max", "min"):
+            raise ValueError(f"objective {name} needs sense max or min")
+        names.append(name)
+        out.append({"name": name, "sense": sense})
+    if names[0] == names[1]:
+        raise ValueError("objectives must have different names")
+    return out
+
+
+def _pareo_spec(key: str, raw: object) -> dict:
+    if not isinstance(raw, dict):
+        raise ValueError(f"{key}: spec is missing")
+    integer = key in PAREO_INTEGER
+    include = bool(raw.get("include"))
+    mode = str(raw.get("mode") or ("range" if include else "fixed"))
+    logged = bool(raw.get("log"))
+    if not include:
+        value = _pareo_number(raw.get("value"), f"{key} value")
+        return {
+            "name": key,
+            "role": "fixed",
+            "mode": "fixed",
+            "value": _json_number(value, integer),
+        }
+    if mode == "list":
+        parts = [part.strip() for part in str(raw.get("list") or "").split(",") if part.strip()]
+        if not parts:
+            raise ValueError(f"{key}: list needs values")
+        values = [_json_number(_pareo_number(part, f"{key} list"), integer) for part in parts]
+        return {"name": key, "role": "search", "mode": "list", "values": values}
+    lo = _pareo_number(raw.get("lo"), f"{key} lo")
+    hi = _pareo_number(raw.get("hi"), f"{key} hi")
+    if not (lo < hi):
+        raise ValueError(f"{key}: lo must be < hi")
+    spec: dict = {"name": key, "role": "search", "lo": lo, "hi": hi}
+    if logged:
+        if lo <= 0:
+            raise ValueError(f"{key}: log mode needs lo > 0")
+        spec["mode"] = "log_int" if integer else "log_range"
+        spec["log_base"] = 2
+        if integer:
+            spec["lo"] = _json_number(lo, True)
+            spec["hi"] = _json_number(hi, True)
+    else:
+        spec["mode"] = "range"
+        if integer:
+            spec["lo"] = _json_number(lo, True)
+            spec["hi"] = _json_number(hi, True)
+            spec["step"] = 1
+    return spec
+
+
+def pareo_commands(name: str, branch: str) -> dict:
+    rel = f"ci/scenarios/{name}.json"
+    round0 = "\n".join(
+        [
+            f"git add {rel}",
+            f'git commit -m "Add scenario {name}"',
+            "git push",
+            f"gh workflow run pareo-round.yml --ref {branch} -f scenario={name}.json -f round_index=0",
+        ]
+    )
+    follow = (
+        f"gh workflow run pareo-round.yml --ref {branch} "
+        f"-f scenario={name}.json -f round_index=<k+1> -f prior_workflow_run_id=<run-id>"
+    )
+    pull = "scripts/pull_ci.sh <run-id> <round-index>"
+    notes = [
+        "prior_workflow_run_id is the last green merge run.",
+        "round_index is last_round_index + 1.",
+        "After merge, read stop_recommended in merge_meta.json; if it is true, do not start a follow-up round without an override.",
+        "A wrong round_index aborts the plan job.",
+    ]
+    blocks = [
+        {"title": "Round 0", "text": round0},
+        {"title": "Follow-up round", "text": follow},
+        {"title": "Pull", "text": pull},
+    ]
+    commands = "\n\n".join(block["text"] for block in blocks)
+    return {
+        "branch": branch,
+        "command": follow,
+        "commands": commands,
+        "blocks": blocks,
+        "notes": notes,
+    }
+
+
+def write_pareo_scenario(body: dict) -> dict:
+    root = require_pareo_root()
+    name = str(body.get("scenario") or "").strip()
+    if not PAREO_NAME.fullmatch(name):
+        raise ValueError("scenario name: letters, digits, dot, underscore, hyphen")
+    study = body.get("study")
+    if not isinstance(study, dict):
+        raise ValueError("study is missing")
+    compute_ts = bool(study.get("compute_ts"))
+    file_rel = _pareo_file(body.get("file"))
+    objectives = _pareo_objectives(body.get("objectives"), compute_ts)
+    specs_raw = body.get("specs")
+    if not isinstance(specs_raw, dict):
+        raise ValueError("specs are missing")
+    specs = []
+    n_search = 0
+    for key in PAREO_SEARCH_KEYS:
+        spec = _pareo_spec(key, specs_raw.get(key) or {"include": False, "value": ""})
+        if spec["role"] == "search":
+            n_search += 1
+        specs.append(spec)
+    if n_search < 1:
+        raise ValueError("at least one search parameter is required")
+    seed = str(_pareo_int(study.get("seed", "0"), "seed", 0))
+    n_repeats = _pareo_int(study.get("n_repeats", "5"), "n-repeats", 1)
+    slug = str(study.get("scenario_slug") or "").strip() or name
+    scenario_seed = _pareo_int(study.get("scenario_seed", "11"), "scenario-seed", 0)
+    max_regions = _pareo_int(study.get("max_regions", "4"), "max-regions", 1)
+    trials_per_shard = _pareo_int(study.get("trials_per_shard", "8"), "trials-per-shard", 1)
+    profile = str(study.get("profile") or "fast").strip()
+    if profile not in ("fast", "slow", "custom"):
+        raise ValueError("profile must be fast, slow, or custom")
+    runner = str(study.get("runner_class") or "hosted").strip()
+    if runner not in ("hosted", "self_hosted"):
+        raise ValueError("runner-class must be hosted or self_hosted")
+    expected = _pareo_number(study.get("expected_trial_elapsed_s", "2"), "expected-trial-elapsed-s")
+    timeout = _pareo_number(study.get("trial_timeout_s", "60"), "trial-timeout-s")
+    shard_budget = _pareo_number(study.get("shard_wall_budget_s", "1800"), "shard-wall-budget-s")
+    if timeout > shard_budget:
+        raise ValueError("trial-timeout-s must not exceed shard-wall-budget-s")
+    epsilon = [
+        _pareo_number(study.get("epsilon0", "0"), "epsilon 1"),
+        _pareo_number(study.get("epsilon1", "0"), "epsilon 2"),
+    ]
+    if epsilon[0] < 0 or epsilon[1] < 0:
+        raise ValueError("pareto.epsilon must be ≥ 0")
+    hv_scale = str(study.get("hv_scale") or "fixed_after_round").strip()
+    if hv_scale not in ("running", "fixed_after_round"):
+        raise ValueError("hv-scale must be running or fixed_after_round")
+    pareto: dict = {"epsilon": epsilon, "hv_scale": hv_scale}
+    if hv_scale == "fixed_after_round":
+        pareto["hv_scale_fixed_after_round"] = _pareo_int(
+            study.get("hv_scale_fixed_after_round", "0"),
+            "hv-scale-fixed-after-round",
+            0,
+        )
+    stop: dict = {}
+    max_rounds = _pareo_optional_number(study.get("max_rounds"), "max-rounds")
+    max_evals = _pareo_optional_number(study.get("max_evals"), "max-evals")
+    hv_eps = _pareo_optional_number(study.get("hv_eps"), "hv-eps")
+    hv_patience = _pareo_optional_number(study.get("hv_patience"), "hv-patience")
+    compute_budget = _pareo_optional_number(study.get("compute_budget_s"), "compute-budget-s")
+    if max_rounds is not None:
+        stop["max_rounds"] = _pareo_int(max_rounds, "max-rounds", 1)
+    if max_evals is not None:
+        stop["max_evals"] = _pareo_int(max_evals, "max-evals", 1)
+    if hv_eps is not None:
+        stop["hv_eps"] = hv_eps
+    if hv_patience is not None:
+        stop["hv_patience"] = _pareo_int(hv_patience, "hv-patience", 1)
+    if compute_budget is not None:
+        stop["compute_budget_s"] = compute_budget
+    args = [
+        "--data-dir",
+        "__DATA_DIR__",
+        "--file",
+        file_rel,
+        "--out-dir",
+        "{out_dir}",
+        "--flat-summary",
+        "--no-viz",
+        "--compute-ts",
+        "true" if compute_ts else "false",
+        "--seed",
+        seed,
+        "--n-repeats",
+        str(n_repeats),
+    ]
+    doc = {
+        "scenario_slug": slug,
+        "space_version": "1",
+        "scenario_seed": scenario_seed,
+        "objectives": objectives,
+        "pareto": pareto,
+        "space": {"specs": specs},
+        "eval": {
+            "binary": "__EVAL_BINARY__",
+            "csv": "summary.csv",
+            "csv_columns": [objectives[0]["name"], objectives[1]["name"]],
+            "repeat_rows": "aggregated",
+            "n_repeats": n_repeats,
+            "identity": {"file": file_rel, "seed": seed, "n_repeats": str(n_repeats)},
+            "args": args,
+        },
+        "repeat_aggregation": {"source": "eval", "repeat_agg": "identity"},
+        "dataset": {"rel_path": file_rel},
+        "eval_timing": {
+            "profile": profile,
+            "runner_class": runner,
+            "expected_trial_elapsed_s": expected,
+            "trial_elapsed_upper_s": max(expected * 6, timeout / 5),
+            "trial_timeout_s": timeout,
+            "shard_wall_budget_s": int(shard_budget) if shard_budget == int(shard_budget) else shard_budget,
+            "job_overhead_s": 180,
+            "trials_per_shard": trials_per_shard,
+            "trials_per_shard_mode": "fixed",
+        },
+        "max_regions": max_regions,
+        "trials_per_shard": trials_per_shard,
+        "explore_fraction": 0.5,
+        "refine_fraction": 0.65,
+        "wide_fraction": 0.35,
+        "region": {"tau_fail": 1, "l_init": 0.8},
+        "stop": stop,
+        "max_proposal_resamples": 32,
+    }
+    folder = root / "ci" / "scenarios"
+    folder.mkdir(parents=True, exist_ok=True)
+    path = folder / f"{name}.json"
+    path.write_text(json.dumps(doc, indent=2) + "\n", encoding="utf-8")
+    binary = pareo_binary()
+    validation = ""
+    if binary is not None:
+        proc = subprocess.run(
+            [str(binary), "validate-space", "--scenario", str(path)],
+            cwd=root,
+            check=False,
+            capture_output=True,
+            text=True,
+        )
+        if proc.returncode != 0:
+            detail = (proc.stderr or proc.stdout or "validate-space failed").strip()
+            raise ValueError(detail)
+        validation = (proc.stdout or "").strip()
+    rel = path.relative_to(root).as_posix()
+    branch = git_branch_at(root)
+    cli = pareo_commands(name, branch)
+    warning = ""
+    dirty = git_status_at(root, [rel])
+    if dirty:
+        warning = "The scenario is not committed and pushed in the Pareo checkout yet. The remote run sees it only after that."
+    return {
+        "path": rel,
+        "scenario": doc,
+        "scenario_name": name,
+        "command": cli["command"],
+        "commands": cli["commands"],
+        "blocks": cli["blocks"],
+        "notes": cli["notes"],
+        "branch": branch,
+        "warning": warning,
+        "validation": validation,
+        "repo": "5imonk/pareo",
+    }
+
+
 def scenario_cli(name: str, branch: str) -> dict[str, str]:
     rel = f"ci/scenarios/{name}.json"
     run = f"gh workflow run eval.yml --ref {branch} -f scenario={name}.json"
@@ -2607,6 +3031,23 @@ class Handler(SimpleHTTPRequestHandler):
         path = urlparse(self.path).path
         if path == "/api/scenarios":
             self.end_json(200, {"scenarios": list_scenario_names(), "branch": git_branch()})
+            return
+        if path == "/api/pareo-files":
+            self.end_json(200, {"data_dir": str(data_dir()), "files": scan_pareo_files()})
+            return
+        if path == "/api/pareo-scenarios":
+            try:
+                root = require_pareo_root()
+                self.end_json(
+                    200,
+                    {
+                        "scenarios": list_pareo_scenario_names(),
+                        "branch": git_branch_at(root),
+                        "root": str(root),
+                    },
+                )
+            except ValueError as exc:
+                self.end_json(200, {"scenarios": [], "branch": "HEAD", "missing": str(exc)})
             return
         if path.startswith("/api/scenarios/"):
             name = path.removeprefix("/api/scenarios/")
@@ -3036,6 +3477,30 @@ class Handler(SimpleHTTPRequestHandler):
                 result = write_scenario(body, params)
             except ValueError as exc:
                 self.end_json(400, {"error": str(exc)})
+                return
+            self.end_json(200, result)
+            return
+        if path == "/api/pareo-scenario":
+            try:
+                length = read_content_length(self, 1_000_000)
+            except ValueError as exc:
+                self.end_json(400, {"error": str(exc)})
+                return
+            try:
+                body = json.loads(self.rfile.read(length).decode("utf-8"))
+            except json.JSONDecodeError:
+                self.end_json(400, {"error": "invalid JSON"})
+                return
+            if not isinstance(body, dict):
+                self.end_json(400, {"error": "JSON object expected"})
+                return
+            try:
+                result = write_pareo_scenario(body)
+            except ValueError as exc:
+                self.end_json(400, {"error": str(exc)})
+                return
+            except OSError as exc:
+                self.end_json(500, {"error": f"Pareo scenario write failed: {exc}"})
                 return
             self.end_json(200, result)
             return
