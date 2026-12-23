@@ -1,4 +1,5 @@
 import { mount as run, unmount as unmountRun } from "./views/run.js";
+import { mount as pareo, unmount as unmountPareo } from "./views/pareo.js";
 import { mount as results, unmount as unmountResults } from "./views/results.js";
 import { mount as viz, unmount as unmountViz } from "./views/viz.js";
 import { mount as experiments, unmount as unmountExperiments } from "./views/experiments.js";
@@ -13,6 +14,7 @@ const ROUTES = {
   random: runPage("random"),
   optimizer: runPage("optimizer"),
   experiment: runPage("experiment"),
+  pareo,
   results,
   viz,
   searchspace,
@@ -29,6 +31,7 @@ const navLinks = [...document.querySelectorAll("nav a.nav-link")];
 
 async function render() {
   unmountRun();
+  unmountPareo();
   unmountResults();
   unmountViz();
   unmountExperiments();

@@ -1385,6 +1385,8 @@ button.linkish:hover {
   width: min(28rem, calc(100vw - 2rem));
   box-shadow: 0 12px 40px rgba(0, 0, 0, 0.45);
   z-index: 10001;
+  max-height: calc(100vh - 4rem);
+  overflow: auto;
 }
 
 .modal h3 {
