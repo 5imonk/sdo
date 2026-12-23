@@ -22,7 +22,11 @@ const CLUSTER_KPIS = [
   ["macro_f1", "Macro-F1"],
   ["cmm", "CMM"],
   ["elapsed_s", "elapsed_s"],
+  ["k", "k"],
+  ["target_sampling_rate", "rate"],
 ];
+const MIN_OBJECTIVES = new Set(["elapsed_s", "k", "target_sampling_rate"]);
+const SEARCH_KEYS = new Set(SEARCH_FIELDS.map((field) => field.key));
 const SEARCH_DEFAULTS = {
   k: { include: true, mode: "range", value: "100", lo: "20", hi: "150", list: "", log: false },
   chi: { include: true, mode: "range", value: "0.15", lo: "0.005", hi: "0.4", list: "", log: true },
@@ -158,10 +162,28 @@ function chipChoice(options, current, onChange) {
   };
 }
 
+function defaultSense(name) {
+  return MIN_OBJECTIVES.has(name) ? "min" : "max";
+}
+
 function kpiOptions(computeTs) {
   const options = CLUSTER_KPIS.slice();
-  if (computeTs) options.splice(options.length - 1, 0, ["ts", "TS"]);
+  if (computeTs) {
+    const at = options.findIndex(([key]) => key === "elapsed_s");
+    options.splice(at < 0 ? options.length : at, 0, ["ts", "TS"]);
+  }
   return options;
+}
+
+function collapsedObjective(objectives, specs) {
+  for (const objective of objectives) {
+    const name = objective?.name;
+    if (!SEARCH_KEYS.has(name)) continue;
+    if (!specs?.[name]?.include) {
+      return `${name} is a hyperparameter objective and must be a search parameter; otherwise it stays constant and the front collapses.`;
+    }
+  }
+  return "";
 }
 
 export async function mount(root) {
@@ -617,6 +639,11 @@ export async function mount(root) {
       logDock.setStatus("Choose one ARFF file. A folder is not allowed.", "warn");
       return null;
     }
+    const collapsed = collapsedObjective(body.objectives, body.specs);
+    if (collapsed) {
+      logDock.setStatus(collapsed, "warn");
+      return null;
+    }
     let res;
     let result = {};
     try {
@@ -742,10 +769,14 @@ export async function mount(root) {
 
   obj0.addEventListener("change", () => {
     state.objectives[0].name = obj0.value;
+    state.objectives[0].sense = defaultSense(obj0.value);
+    sense0.value = state.objectives[0].sense;
     persist();
   });
   obj1.addEventListener("change", () => {
     state.objectives[1].name = obj1.value;
+    state.objectives[1].sense = defaultSense(obj1.value);
+    sense1.value = state.objectives[1].sense;
     persist();
   });
   seedInput.addEventListener("input", () => {

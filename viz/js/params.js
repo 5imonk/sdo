@@ -316,7 +316,7 @@ export const TRIAL_FIELDS = [
 
 /** Short description shown when the technical name is hovered. */
 export const HELP = {
-  k: "Number of observers. floor(rho·k) stay idle; the rest are active.",
+  k: "Number of observers. floor(rho·k) stay idle; the rest are active. As a Pareo objective this is model size and is usually min; then k must also be a search parameter.",
   x: "Active neighbors for the density cutoff: distance to the x-th active neighbor. Must lie between 1 and the number of active observers.",
   rho: "Share of idle observers, in [0, 1). Active count is k − floor(rho·k).",
   "neutral-ratio": "Density ratio r of the sampling curve where w(p) = 1. Only with weighted-sampling.",
@@ -324,7 +324,7 @@ export const HELP = {
   "observe-neutral-ratio": "Density ratio r of the observe curve where w(o) = 1. Only with weighted-observe.",
   "observe-max-weight": "Upper bound of w(o). Sparse regions approach this value. Only with weighted-observe.",
   t: "Memory length in the stream clock. Observations fade with exp(−1/t). Without a time or timestamp column the clock is the row index. With that column the unit is the file clock, seconds on SKAB and GECCO.",
-  "target-sampling-rate": "Expected new samples per time unit of the stream clock. When time is the row index, roughly the share that enters the sample. A time or timestamp column uses that clock instead.",
+  "target-sampling-rate": "Expected new samples per time unit of the stream clock. When time is the row index, roughly the share that enters the sample. A time or timestamp column uses that clock instead. As a Pareo objective this is sampling cost and is usually min; then target-sampling-rate must also be a search parameter.",
   "outlier-ref-ratio": "Multiple of the active-x cutoff where the relative score reaches outlier-ref-prob. Must be > 0. Also used for absolute when label-outliers is on.",
   chi: "Rank of the cluster edge. A fraction in (0, 1] becomes max(3, floor(chi·k)); an integer ≥ 3 is the rank itself.",
   zeta: "Edge mix: zeta · own cutoff plus (1 − zeta) · median of neighbor cutoffs. At 1 the chi-buffer is unused.",
@@ -402,9 +402,9 @@ export const HELP = {
   place: "Keeps local reports, remote CI reports, or both. Default all. The Report or Search field still names local or remote for the chosen row.",
   preset: "Lists saved parameterizations of this Evaluation mode and loads the chosen one, including datasets and the Clustering or Outlier memory. A preset from another mode does not appear here. Loading switches Local or Remote to the place where it was saved. Save writes the current page; if no preset is loaded, a dialog asks for the name. Letters, digits, dot, underscore, hyphen. New clears the loaded name and leaves the form; the next Save asks for a new name. Not the Remote scenario name.",
   "pareo-file": "One ARFF for this study. A folder or glob is rejected. Default is the first listed file when none is stored.",
-  "pareo-objective-0": "First Pareto objective and the tie-break preference when two points are otherwise equal. Default h_ami, sense max. Must differ from the second objective.",
-  "pareo-objective-1": "Second Pareto objective. Default elapsed_s, sense min. Must differ from the first objective.",
-  "pareo-sense": "max keeps the larger CSV value; min keeps the smaller. Quality columns are usually max. elapsed_s is usually min.",
+  "pareo-objective-0": "First Pareto objective and the tie-break preference when two points are otherwise equal. Default h_ami, sense max. Choices include quality columns, elapsed_s, ts, k, and rate (target_sampling_rate). Must differ from the second objective. A hyperparameter objective must also be searched.",
+  "pareo-objective-1": "Second Pareto objective. Default elapsed_s, sense min. Choices include quality columns, elapsed_s, ts, k, and rate (target_sampling_rate). Must differ from the first objective. A hyperparameter objective must also be searched.",
+  "pareo-sense": "max keeps the larger CSV value; min keeps the smaller. Quality columns are usually max. elapsed_s, k, and rate are usually min. Choosing k or rate sets min.",
   "scenario-slug": "Archive identity of this study. A changed slug starts a new archive. Default is the scenario file name.",
   "scenario-seed": "Seed of the Pareo proposals, not the eval model seed. Default 11.",
   "max-regions": "How many search regions a round may keep. Default 4.",

@@ -2355,6 +2355,8 @@ PAREO_OBJECTIVES = {
     "cmm",
     "elapsed_s",
     "ts",
+    "k",
+    "target_sampling_rate",
 }
 
 
@@ -2601,6 +2603,14 @@ def write_pareo_scenario(body: dict) -> dict:
         specs.append(spec)
     if n_search < 1:
         raise ValueError("at least one search parameter is required")
+    search_names = {spec["name"] for spec in specs if spec["role"] == "search"}
+    for objective in objectives:
+        obj_name = objective["name"]
+        if obj_name in PAREO_SEARCH_KEYS and obj_name not in search_names:
+            raise ValueError(
+                f"objective {obj_name} is a hyperparameter and must be a search parameter; "
+                "otherwise it stays constant and the front collapses"
+            )
     seed = str(_pareo_int(study.get("seed", "0"), "seed", 0))
     n_repeats = _pareo_int(study.get("n_repeats", "5"), "n-repeats", 1)
     slug = str(study.get("scenario_slug") or "").strip() or name
