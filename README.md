@@ -142,7 +142,7 @@ Plots and summaries are stored under `--out-dir` plus a path derived from the in
 | File | Content |
 |------|---------|
 | `index.html` | Summary table plus per-dataset plots and scatter player |
-| `summary.csv` | One row per ARFF, including hyperparameters (`target_sampling_rate`, `neutral_ratio`, `max_weight`, `batch_mode`, …) |
+| `summary.csv` | One row per ARFF, including hyperparameters (`target_sampling_rate`, `neutral_ratio`, `max_weight`, `batch_mode`, …). `--flat-summary` also copies this file to `--out-dir/summary.csv` |
 | `summary.md` | Same metrics as a Markdown table plus hyperparameter header |
 | `{stem}_hist.svg` | Histogram of predicted cluster labels |
 | `{stem}_clusters.svg` | Cumulative unique predicted labels vs. stream index |
@@ -206,6 +206,7 @@ Defaults match a first clustering pass, not a paper grid search.
 | `--overwrite` | off | Replace the active search slot (search mode) |
 | `--archive` | off | Move the search slot under `out/archive/…` before writing |
 | `--trial-out <id>` | next `eN` | Write eval under `trials/trial-<id>/` (`12` or `e3`); sets `.active-trial` |
+| `--flat-summary` | off | Also copy the aggregated `summary.csv` to `--out-dir/summary.csv`. Single evaluation of one `--file` only |
 | `--weighted-sampling` | `true` | Complementarity weight `w(p)` on sample keys (`true` or `false`) |
 | `--weighted-observe` | `false` | Complementarity weight `w(o)` on observe hits (`true` or `false`) |
 | `--sample-repair` | `full` | Mid-batch `w(p)` repair: `full`, `candidate`, or `frozen` |
@@ -237,6 +238,27 @@ cargo run --release -- \
 ```
 
 Then open `out/example/concept_drift/index.html` or `concept_drift_scatter.html`.
+
+## One-shot for an external driver
+
+A one-shot run is one invocation, one parameterization, no `--search`, and no `--experiment`. `--n-repeats` only repeats seeds inside that one run. Nested reports stay under `--out-dir/<dataset>/trials/trial-eN/`. `--flat-summary` additionally copies the aggregated `summary.csv` to `--out-dir/summary.csv`, so a driver can read `{out_dir}/summary.csv` without the dataset path.
+
+`--metric` is irrelevant for that reader: it names two columns in `summary.csv`, for example `h_ami` and `h_ari`, or `h_ami` and `elapsed_s`. With `--n-repeats` above 1 the file still has one data row. Quality columns are the median across seeds; `elapsed_s` is the mean. `--repeat-agg` does not rewrite those cells. A driver that trusts this aggregation (`source=eval`) must treat `sense: min` as outside its own sense-aware reducers. `n/a` is not a finite KPI (`ts` is `n/a` when `--compute-ts false`). `--glob` is not part of this contract: `summary.csv` then has one row per ARFF.
+
+When the driver starts the binary with cwd = trial directory, pass an absolute `--data-dir`. `--out-dir {out_dir}` is the trial directory.
+
+Smoke:
+
+```bash
+cargo run --release -- \
+  --data-dir ../data \
+  --out-dir /tmp/sdo-pareo-smoke \
+  --file example/smoke1/basedata_clean_1.arff \
+  --k 20 --x 3 --t 200 --seed 0 --n-repeats 2 \
+  --no-viz --compute-ts false --flat-summary
+```
+
+That writes `/tmp/sdo-pareo-smoke/summary.csv` with a header and one data row, and keeps the nested report under `/tmp/sdo-pareo-smoke/example/smoke1/basedata_clean_1/trials/trial-e1/`.
 
 ## Hyperparameter search
 

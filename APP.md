@@ -16,7 +16,7 @@ Input: `@data` with comma-separated floats, last column = class. A column named 
 
 The same CLI, distinguished by flags:
 
-1. **Single evaluation** (no `--search` and no `--experiment`). One `--file` or one `--glob` over a family. Fixed hyperparameters. Writes a summary, SVG plots, and optionally the scatter player.
+1. **Single evaluation** (no `--search` and no `--experiment`). One `--file` or one `--glob` over a family. Fixed hyperparameters. Writes a summary, SVG plots, and optionally the scatter player. `--flat-summary` is the one-shot contract for an external driver: one `--file`, no search, and an extra copy of the aggregated `summary.csv` at `--out-dir/summary.csv`. Nested reports stay under the dataset path.
 2. **Hyperparameter search** (`--search grid|random|tpe|de`). Lists and ranges are allowed only here. No SVGs, no prediction CSV, no scatter. Ranking uses `--metric` (default `ari`); for a glob, the mean over the files. `--n-trials` lies in `1..=10000`. A grid stops above 1_000_000 combinations. TPE and DE stop before `--n-trials` once the KPI reaches its upper bound (currently 1 for every ranking metric), and optionally by patience or plateau. With `--n-repeats` above `--repeat-prune-after` (default 2), they skip the remaining repeats of a trial once the optimistic n-repeat KPI cannot beat the current best; `--repeat-prune false` turns that off. A pruned trial keeps a pessimistic KPI: missing seeds are filled with the metric floor. `search.csv` records `repeats_done` and `repeat_pruned`.
 3. **Experiment** (`--experiment`). Compares arms (SDO and/or baselines) on one dataset: search budget, seeds, aggregators (including penalized-median, CVaR). `--n-experiments` repeats the validation search and the test with shifted search and model seeds (`run-<r>/` once there is more than one run). Artifacts live in their own experiment folder (`budget.csv`, seed tables), not in the search slot of a single run.
 
@@ -29,6 +29,7 @@ External scores on points whose true class is not `−1`: **ARI**, **NMI**, **pu
 | Artifact | When |
 |----------|------|
 | `summary.csv`, `summary.md`, `index.html` | Single evaluation |
+| `--out-dir/summary.csv` | Single evaluation with `--flat-summary` (copy of the aggregated one-file `summary.csv`) |
 | `{stem}_hist.svg`, `_clusters.svg`, `_scores.svg` | Single evaluation |
 | `{stem}_predictions.csv` | only `--write-predictions` |
 | `{stem}_scatter.html` | a single file, unless `--no-viz` / search |

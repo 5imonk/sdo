@@ -527,6 +527,10 @@ struct Args {
     /// Used when a search trial is materialized from the report view.
     #[arg(long, default_value_t = false)]
     viz_only: bool,
+    /// Also copy the aggregated `summary.csv` to `--out-dir/summary.csv`.
+    /// Single evaluation of one `--file` only. Nested reports stay in place.
+    #[arg(long, default_value_t = false)]
+    flat_summary: bool,
     /// Complementarity weight `w(p)` on sample keys.
     #[arg(long, default_value_t = true, action = ArgAction::Set)]
     weighted_sampling: bool,
@@ -817,6 +821,39 @@ fn report_root(args: &Args, files: &[PathBuf]) -> PathBuf {
 /// `--file a/b/name.arff` → `out_dir/a/b/name` (no extension).
 fn file_report_dir(out_dir: &Path, data_dir: &Path, arff: &Path) -> PathBuf {
     out_dir.join(rel_path(data_dir, arff).with_extension(""))
+}
+
+fn check_flat_summary(args: &Args) -> Result<()> {
+    if !args.flat_summary {
+        return Ok(());
+    }
+    if args.search.is_some() {
+        bail!("--flat-summary is only valid for a single evaluation (no --search)");
+    }
+    if args.experiment {
+        bail!("--flat-summary is only valid for a single evaluation (no --experiment)");
+    }
+    if args.glob.is_some() {
+        bail!("--flat-summary needs one --file, not --glob");
+    }
+    if args.viz_only {
+        bail!("--flat-summary cannot be combined with --viz-only");
+    }
+    Ok(())
+}
+
+fn copy_flat_summary(args: &Args, write_root: &Path) -> Result<()> {
+    if !args.flat_summary {
+        return Ok(());
+    }
+    fs::create_dir_all(&args.out_dir)
+        .with_context(|| format!("mkdir {}", args.out_dir.display()))?;
+    let src = write_root.join("summary.csv");
+    let dest = args.out_dir.join("summary.csv");
+    fs::copy(&src, &dest)
+        .with_context(|| format!("copy {} -> {}", src.display(), dest.display()))?;
+    eprintln!("wrote {}", dest.display());
+    Ok(())
 }
 
 fn resolve_trial_id(args: &Args, report_root: &Path) -> Result<TrialId> {
@@ -4108,6 +4145,7 @@ fn run_baseline_einzel(
         &args.algorithm,
     )?;
     fs::write(write_root.join("params.txt"), params.brief())?;
+    copy_flat_summary(args, write_root)?;
     let become_active = trial.is_einzel() || args.activate;
     if become_active {
         write_active_trial(report_root, trial)?;
@@ -4198,6 +4236,7 @@ fn main() -> Result<()> {
     if args.archive && args.overwrite {
         bail!("--archive and --overwrite cannot be combined");
     }
+    check_flat_summary(&args)?;
     check_shards(&args)?;
     let all_files = collect_files(&args)?;
     let files: Vec<PathBuf> = all_files
@@ -4500,6 +4539,7 @@ fn main() -> Result<()> {
             repeat_param,
         )?;
     }
+    copy_flat_summary(&args, &write_root)?;
     let become_active = trial.is_einzel() || args.activate;
     if become_active {
         write_active_trial(&report_root, &trial)?;
