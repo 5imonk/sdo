@@ -1,0 +1,19 @@
+name: dashboard-tests
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Python tests
+        run: |
+          python3 -m py_compile scripts/viz_server.py tests/test_viz_server.py
+          python3 -m unittest tests/test_viz_server.py -v
+      - name: JavaScript syntax
+        run: |
+          node --check viz/js/params.js
+          node --check viz/js/views/pareo.js
