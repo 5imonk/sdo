@@ -2634,10 +2634,55 @@ def write_pareo_scenario(body: dict) -> dict:
     ]
     if epsilon[0] < 0 or epsilon[1] < 0:
         raise ValueError("pareto.epsilon must be ≥ 0")
+    sampler = str(study.get("sampler") or "lhs").strip()
+    if sampler not in ("lhs", "sobol", "nsga2", "auto"):
+        raise ValueError("sampler must be lhs, sobol, nsga2, or auto")
+    raw_threshold = study.get("sampler_threshold")
+    if raw_threshold is None or not str(raw_threshold).strip():
+        raw_threshold = "32"
+    sampler_threshold = _pareo_int(raw_threshold, "sampler-threshold", 0)
     hv_scale = str(study.get("hv_scale") or "fixed_after_round").strip()
     if hv_scale not in ("running", "fixed_after_round"):
         raise ValueError("hv-scale must be running or fixed_after_round")
     pareto: dict = {"epsilon": epsilon, "hv_scale": hv_scale}
+    auto_raw = study.get("epsilon_auto")
+    auto_config = auto_raw if isinstance(auto_raw, dict) else {}
+    auto_enabled = isinstance(auto_raw, dict) or auto_raw is True or str(auto_raw).strip().lower() in (
+        "1",
+        "true",
+        "on",
+    )
+    if auto_enabled:
+        raw_factor = auto_config.get("factor", study.get("epsilon_auto_factor"))
+        factor_raw = ("" if raw_factor is None else str(raw_factor).strip()) or "0.25"
+        factor = _pareo_number(factor_raw, "auto-epsilon factor")
+        if factor <= 0:
+            raise ValueError("auto-epsilon factor must be > 0")
+        raw_min_trials = auto_config.get("min_trials", study.get("epsilon_auto_min_trials"))
+        min_raw = ("" if raw_min_trials is None else str(raw_min_trials).strip()) or "5"
+        min_trials = _pareo_int(min_raw, "auto-epsilon min-trials", 2)
+        explicit_max = auto_config.get("max")
+        if explicit_max is not None:
+            if not isinstance(explicit_max, list) or len(explicit_max) != 2:
+                raise ValueError("auto-epsilon max needs both objective values or neither")
+            max0_raw, max1_raw = str(explicit_max[0]).strip(), str(explicit_max[1]).strip()
+        else:
+            raw_max0 = study.get("epsilon_auto_max0")
+            raw_max1 = study.get("epsilon_auto_max1")
+            max0_raw = "" if raw_max0 is None else str(raw_max0).strip()
+            max1_raw = "" if raw_max1 is None else str(raw_max1).strip()
+        if bool(max0_raw) != bool(max1_raw):
+            raise ValueError("auto-epsilon max needs both objective values or neither")
+        epsilon_auto: dict = {"factor": factor, "min_trials": min_trials}
+        if max0_raw:
+            max_values = [
+                _pareo_number(max0_raw, "auto-epsilon max 1"),
+                _pareo_number(max1_raw, "auto-epsilon max 2"),
+            ]
+            if any(value < 0 for value in max_values):
+                raise ValueError("auto-epsilon max must be ≥ 0")
+            epsilon_auto["max"] = max_values
+        pareto["epsilon_auto"] = epsilon_auto
     if hv_scale == "fixed_after_round":
         pareto["hv_scale_fixed_after_round"] = _pareo_int(
             study.get("hv_scale_fixed_after_round", "0"),
@@ -2691,6 +2736,7 @@ def write_pareo_scenario(body: dict) -> dict:
             "n_repeats": n_repeats,
             "identity": {"file": file_rel, "seed": seed, "n_repeats": str(n_repeats)},
             "args": args,
+            "invocation": {"mode": "single_shot", "calls_per_trial": 1},
         },
         "repeat_aggregation": {"source": "eval", "repeat_agg": "identity"},
         "dataset": {"rel_path": file_rel},
@@ -2713,6 +2759,8 @@ def write_pareo_scenario(body: dict) -> dict:
         "region": {"tau_fail": 1, "l_init": 0.8},
         "stop": stop,
         "max_proposal_resamples": 32,
+        "sampler": sampler,
+        "sampler_threshold": sampler_threshold,
     }
     folder = root / "ci" / "scenarios"
     folder.mkdir(parents=True, exist_ok=True)

@@ -60,6 +60,13 @@ function defaultStudy() {
     shard_wall_budget_s: "1800",
     epsilon0: "0",
     epsilon1: "0",
+    epsilon_auto: false,
+    epsilon_auto_factor: "0.25",
+    epsilon_auto_min_trials: "5",
+    epsilon_auto_max0: "",
+    epsilon_auto_max1: "",
+    sampler: "lhs",
+    sampler_threshold: "32",
     hv_scale: "fixed_after_round",
     hv_scale_fixed_after_round: "0",
     max_rounds: "4",
@@ -379,6 +386,55 @@ export async function mount(root) {
     state.study.runner_class = runner.value;
     persist();
   });
+  const sampler = chipChoice(
+    [
+      ["lhs", "lhs"],
+      ["sobol", "sobol"],
+      ["nsga2", "nsga2"],
+      ["auto", "auto"],
+    ],
+    ["lhs", "sobol", "nsga2", "auto"].includes(state.study.sampler) ? state.study.sampler : "lhs",
+    (value) => {
+      state.study.sampler = value;
+      persist();
+    }
+  );
+  bindHelp(sampler.wrap, "pareo-sampler");
+  const samplerThreshold = studyField("sampler_threshold", "sampler-threshold", "pareo-sampler-threshold");
+  const epsilonAuto = chipChoice(
+    [
+      ["off", "off"],
+      ["on", "on"],
+    ],
+    state.study.epsilon_auto ? "on" : "off",
+    (value) => {
+      state.study.epsilon_auto = value === "on";
+      syncEpsilonAuto();
+      persist();
+    }
+  );
+  bindHelp(epsilonAuto.wrap, "pareo-epsilon-auto");
+  const epsilonAutoFactor = studyField(
+    "epsilon_auto_factor",
+    "auto-epsilon factor",
+    "pareo-epsilon-auto-factor"
+  );
+  const epsilonAutoMin = studyField(
+    "epsilon_auto_min_trials",
+    "auto-epsilon min-trials",
+    "pareo-epsilon-auto-min-trials"
+  );
+  const epsilonAutoMax0 = studyField(
+    "epsilon_auto_max0",
+    "auto-epsilon max 1",
+    "pareo-epsilon-auto-max"
+  );
+  const epsilonAutoMax1 = studyField(
+    "epsilon_auto_max1",
+    "auto-epsilon max 2",
+    "pareo-epsilon-auto-max"
+  );
+  const epsilonAutoFields = [epsilonAutoFactor, epsilonAutoMin, epsilonAutoMax0, epsilonAutoMax1];
   const hvScale = chipChoice(
     [
       ["running", "running"],
@@ -407,6 +463,10 @@ export async function mount(root) {
       studyField("shard_wall_budget_s", "shard-wall-budget-s", "shard-wall-budget-s"),
       studyField("epsilon0", "epsilon 1", "pareto-epsilon"),
       studyField("epsilon1", "epsilon 2", "pareto-epsilon"),
+      el("div", { className: "control" }, [paramLabel("auto epsilon", "pareo-epsilon-auto"), epsilonAuto.wrap]),
+      ...epsilonAutoFields,
+      el("div", { className: "control" }, [paramLabel("sampler", "pareo-sampler"), sampler.wrap]),
+      samplerThreshold,
       el("div", { className: "control" }, [paramLabel("hv-scale", "hv-scale"), hvScale.wrap]),
       hvAfter,
       studyField("max_rounds", "max-rounds", "max-rounds"),
@@ -539,6 +599,10 @@ export async function mount(root) {
     hvAfter.hidden = state.study.hv_scale !== "fixed_after_round";
   }
 
+  function syncEpsilonAuto() {
+    for (const field of epsilonAutoFields) field.hidden = !state.study.epsilon_auto;
+  }
+
   function applyState() {
     restoring = true;
     scenarioName.value = state.scenario;
@@ -564,6 +628,9 @@ export async function mount(root) {
     for (const [key, input] of Object.entries(studyInputs)) input.value = state.study[key] ?? "";
     profile.value = state.study.profile || "fast";
     runner.value = state.study.runner_class || "hosted";
+    sampler.value = ["lhs", "sobol", "nsga2", "auto"].includes(state.study.sampler) ? state.study.sampler : "lhs";
+    epsilonAuto.value = state.study.epsilon_auto ? "on" : "off";
+    syncEpsilonAuto();
     hvScale.value = state.study.hv_scale === "running" ? "running" : "fixed_after_round";
     syncHv();
     restoring = false;
