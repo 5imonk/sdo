@@ -2574,6 +2574,8 @@ def pareo_commands(name: str, branch: str) -> dict:
         "A single round: add -f auto_chain=false.",
         "Results: scripts/pull_ci.sh <run-id> <round-index>.",
         "A wrong round_index aborts the plan job.",
+        "Play writes a v2 scenario: Pareo owns the seed subprocesses and aggregates per objective.",
+        "Switching from a legacy source=eval archive needs a new scenario_slug or a new out/.",
     ]
     blocks = [
         {"title": "Round 0", "text": round0},

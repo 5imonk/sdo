@@ -405,7 +405,7 @@ export const HELP = {
   "pareo-objective-0": "First Pareto objective and the tie-break preference when two points are otherwise equal. Default h_ami, sense max. Choices include quality columns, elapsed_s, ts, k, and rate (target_sampling_rate). Must differ from the second objective. A hyperparameter objective must also be searched.",
   "pareo-objective-1": "Second Pareto objective. Default elapsed_s, sense min. Choices include quality columns, elapsed_s, ts, k, and rate (target_sampling_rate). Must differ from the first objective. A hyperparameter objective must also be searched.",
   "pareo-sense": "max keeps the larger CSV value; min keeps the smaller. Quality columns are usually max. elapsed_s, k, and rate are usually min. Choosing k or rate sets min.",
-  "scenario-slug": "Archive identity of this study. A changed slug starts a new archive. Default is the scenario file name.",
+  "scenario-slug": "Archive identity of this study. A changed slug starts a new archive. Switching from a legacy source=eval scenario to source=pareo also changes eval_identity, so use a new slug or a new out/. Default is the scenario file name.",
   "scenario-seed": "Seed of the Pareo proposals, not the eval model seed. Default 11.",
   "max-regions": "How many search regions a round may keep. Default 4.",
   "trials-per-shard": "Trials packed into one GitHub shard. Default 8. Also written into eval_timing.",

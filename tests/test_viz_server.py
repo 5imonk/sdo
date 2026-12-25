@@ -1,4 +1,7 @@
 import importlib
+import json
+import re
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -8,6 +11,74 @@ from unittest import mock
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
 viz_server = importlib.import_module("viz_server")
+V2_SMOKE = ROOT / "tests" / "fixtures" / "pareo" / "dashboard_v2_smoke.json"
+PLACEHOLDER = re.compile(r"\{([^{}]+)\}")
+
+
+def v2_smoke_body():
+    defaults = {
+        "k": "100",
+        "x": "5",
+        "rho": "0.1",
+        "neutral_ratio": "1",
+        "max_weight": "2",
+        "observe_neutral_ratio": "1",
+        "observe_max_weight": "2",
+        "t": "250",
+        "target_sampling_rate": "0.2",
+        "outlier_ref_ratio": "5",
+        "chi": "0.15",
+        "zeta": "0.5",
+        "e": "3",
+        "chi_buffer": "1",
+    }
+    search = {
+        "k": {"include": True, "mode": "range", "lo": "20", "hi": "150", "log": True},
+        "x": {"include": True, "mode": "range", "lo": "2", "hi": "5", "log": False},
+        "t": {"include": True, "mode": "range", "lo": "200", "hi": "2000", "log": True},
+        "chi": {"include": True, "mode": "range", "lo": "0.005", "hi": "0.4", "log": True},
+    }
+    specs = {}
+    for key in viz_server.PAREO_SEARCH_KEYS:
+        specs[key] = search.get(key) or {"include": False, "mode": "fixed", "value": defaults[key]}
+    return {
+        "scenario": "dashboard_v2_smoke",
+        "file": "example/smoke1/basedata_clean_1.arff",
+        "objectives": [
+            {"name": "h_ami", "sense": "max"},
+            {"name": "elapsed_s", "sense": "min"},
+        ],
+        "specs": specs,
+        "study": {
+            "scenario_slug": "dashboard_v2_smoke",
+            "scenario_seed": "11",
+            "max_regions": "4",
+            "trials_per_shard": "8",
+            "profile": "fast",
+            "runner_class": "hosted",
+            "expected_trial_elapsed_s": "2",
+            "trial_timeout_s": "60",
+            "shard_wall_budget_s": "1800",
+            "epsilon0": "0",
+            "epsilon1": "0",
+            "epsilon_auto": True,
+            "epsilon_auto_factor": "0.5",
+            "epsilon_auto_min_trials": "6",
+            "epsilon_auto_max0": "0.2",
+            "epsilon_auto_max1": "2",
+            "sampler": "auto",
+            "sampler_threshold": "8",
+            "hv_scale": "fixed_after_round",
+            "hv_scale_fixed_after_round": "0",
+            "max_rounds": "4",
+            "max_evals": "128",
+            "hv_eps": "0.01",
+            "hv_patience": "2",
+            "seed": "0",
+            "n_repeats": "5",
+            "compute_ts": False,
+        },
+    }
 
 
 def scenario_body(**study_overrides):
@@ -74,6 +145,9 @@ class PareoScenarioTests(unittest.TestCase):
         self.assertNotIn("invocation", doc["eval"])
         self.assertNotIn("epsilon_auto", doc["pareto"])
         self.assertEqual(doc["pareto"]["epsilon"], [0.0, 0.0])
+        self.assertEqual(doc["pareto"]["hv_scale"], "fixed_after_round")
+        self.assertEqual(doc["pareto"]["hv_scale_fixed_after_round"], 0)
+        self.assertEqual(doc["eval"]["binary"], "__EVAL_BINARY__")
         self.assertEqual(doc["eval"]["csv_columns"], ["h_ami", "elapsed_s"])
         self.assertEqual(doc["eval"]["repeat_rows"], "per_seed")
         self.assertEqual(doc["eval"]["n_repeats"], 2)
@@ -89,6 +163,13 @@ class PareoScenarioTests(unittest.TestCase):
         self.assertEqual(args[repeats_at + 1], "1")
         self.assertIn("--flat-summary", args)
         self.assertEqual(args.count("--file"), 1)
+        self.assertNotIn("--search", args)
+        self.assertNotIn("--experiment", args)
+        self.assertNotIn("--glob", args)
+        tokens = {token for arg in args for token in PLACEHOLDER.findall(arg)}
+        allowed = {"out_dir", "seed", *viz_server.PAREO_SEARCH_KEYS}
+        self.assertTrue(tokens <= allowed, tokens)
+        self.assertEqual(tokens, {"out_dir", "seed"})
         self.assertEqual(
             doc["repeat_aggregation"],
             {
@@ -127,6 +208,8 @@ class PareoScenarioTests(unittest.TestCase):
         self.assertIn("cancelling the running run and the pending run", notes)
         self.assertIn("-f auto_chain=false", notes)
         self.assertIn("scripts/pull_ci.sh <run-id> <round-index>", notes)
+        self.assertIn("v2 scenario", notes)
+        self.assertIn("new scenario_slug or a new out/", notes)
         self.assertNotIn("Follow-up round", [block["title"] for block in result["blocks"]])
         self.assertNotIn("read stop_recommended", notes)
 
@@ -181,6 +264,59 @@ class PareoScenarioTests(unittest.TestCase):
             {"factor": 0.5, "min_trials": 3, "max": [0.1, 2.0]},
         )
 
+    def test_hyperparameter_objective_must_be_searched(self):
+        body = scenario_body()
+        body["objectives"] = [
+            {"name": "h_ami", "sense": "max"},
+            {"name": "k", "sense": "min"},
+        ]
+        body["specs"]["k"] = {"include": False, "mode": "fixed", "value": "20"}
+        body["specs"]["chi"] = {"include": True, "mode": "range", "lo": "0.01", "hi": "0.4"}
+        with self.assertRaisesRegex(ValueError, "must be a search parameter"):
+            viz_server.write_pareo_scenario(body)
+
+    def test_v2_smoke_fixture_keeps_dashboard_contract(self):
+        doc = json.loads(V2_SMOKE.read_text(encoding="utf-8"))
+        self.assertEqual(doc["scenario_slug"], "dashboard_v2_smoke")
+        self.assertEqual(doc["sampler"], "auto")
+        self.assertEqual(doc["sampler_threshold"], 8)
+        self.assertEqual(doc["pareto"]["hv_scale"], "fixed_after_round")
+        self.assertEqual(doc["pareto"]["hv_scale_fixed_after_round"], 0)
+        self.assertEqual(
+            doc["pareto"]["epsilon_auto"],
+            {"factor": 0.5, "min_trials": 6, "max": [0.2, 2.0]},
+        )
+        self.assertEqual(doc["eval"]["binary"], "__EVAL_BINARY__")
+        self.assertNotIn("invocation", doc["eval"])
+        self.assertEqual(doc["eval"]["repeat_rows"], "per_seed")
+        self.assertEqual(doc["eval"]["n_repeats"], 5)
+        self.assertEqual(doc["eval"]["seed_base"], 0)
+        args = doc["eval"]["args"]
+        self.assertEqual(args[args.index("--seed") + 1], "{seed}")
+        self.assertEqual(args[args.index("--n-repeats") + 1], "1")
+        self.assertIn("--flat-summary", args)
+        self.assertEqual(args.count("--file"), 1)
+        self.assertNotIn("--search", args)
+        self.assertNotIn("--experiment", args)
+        self.assertNotIn("--glob", args)
+        tokens = {token for arg in args for token in PLACEHOLDER.findall(arg)}
+        self.assertEqual(tokens, {"out_dir", "seed"})
+        self.assertEqual(doc["repeat_aggregation"]["source"], "pareo")
+        self.assertEqual(
+            doc["repeat_aggregation"]["per_objective"],
+            {
+                "h_ami": {"repeat_agg": "penalized-median", "repeat_agg_param": 0.0},
+                "elapsed_s": {"repeat_agg": "mean", "repeat_agg_param": 0.0},
+            },
+        )
+
+    def test_play_writes_the_v2_smoke_fixture(self):
+        result = viz_server.write_pareo_scenario(v2_smoke_body())
+        fixture = json.loads(V2_SMOKE.read_text(encoding="utf-8"))
+        self.assertEqual(result["scenario"], fixture)
+        written = json.loads((self.pareo / "ci" / "scenarios" / "dashboard_v2_smoke.json").read_text(encoding="utf-8"))
+        self.assertEqual(written, fixture)
+
     def test_epsilon_auto_validation(self):
         for overrides, pattern in [
             ({"epsilon_auto_factor": "0"}, "factor must be > 0"),
@@ -192,6 +328,26 @@ class PareoScenarioTests(unittest.TestCase):
             with self.subTest(overrides=overrides):
                 with self.assertRaisesRegex(ValueError, pattern):
                     self.write(epsilon_auto=True, **overrides)
+
+
+class PareoValidateSpaceTests(unittest.TestCase):
+    def test_v2_smoke_fixture_passes_validate_space(self):
+        binary = None
+        for rel in ("target/release/pareo", "target/debug/pareo"):
+            path = (ROOT / ".." / "pareo" / rel).resolve()
+            if path.is_file():
+                binary = path
+                break
+        if binary is None:
+            self.skipTest("Pareo binary is missing")
+        proc = subprocess.run(
+            [str(binary), "validate-space", "--scenario", str(V2_SMOKE)],
+            check=False,
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(proc.returncode, 0, proc.stderr or proc.stdout)
+        self.assertIn("validate-space ok", proc.stdout)
 
 
 if __name__ == "__main__":
