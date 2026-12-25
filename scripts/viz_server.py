@@ -2611,7 +2611,7 @@ def write_pareo_scenario(body: dict) -> dict:
                 f"objective {obj_name} is a hyperparameter and must be a search parameter; "
                 "otherwise it stays constant and the front collapses"
             )
-    seed = str(_pareo_int(study.get("seed", "0"), "seed", 0))
+    seed_base = _pareo_int(study.get("seed", "0"), "seed-base", 0)
     n_repeats = _pareo_int(study.get("n_repeats", "5"), "n-repeats", 1)
     slug = str(study.get("scenario_slug") or "").strip() or name
     scenario_seed = _pareo_int(study.get("scenario_seed", "11"), "scenario-seed", 0)
@@ -2717,10 +2717,20 @@ def write_pareo_scenario(body: dict) -> dict:
         "--compute-ts",
         "true" if compute_ts else "false",
         "--seed",
-        seed,
+        "{seed}",
         "--n-repeats",
-        str(n_repeats),
+        "1",
     ]
+    per_objective = {}
+    for objective in objectives:
+        objective_name = objective["name"]
+        if objective_name == "elapsed_s":
+            per_objective[objective_name] = {"repeat_agg": "mean", "repeat_agg_param": 0.0}
+        else:
+            per_objective[objective_name] = {
+                "repeat_agg": "penalized-median",
+                "repeat_agg_param": 0.0,
+            }
     doc = {
         "scenario_slug": slug,
         "space_version": "1",
@@ -2732,13 +2742,18 @@ def write_pareo_scenario(body: dict) -> dict:
             "binary": "__EVAL_BINARY__",
             "csv": "summary.csv",
             "csv_columns": [objectives[0]["name"], objectives[1]["name"]],
-            "repeat_rows": "aggregated",
+            "repeat_rows": "per_seed",
             "n_repeats": n_repeats,
-            "identity": {"file": file_rel, "seed": seed, "n_repeats": str(n_repeats)},
+            "seed_base": seed_base,
+            "identity": {"file": file_rel},
             "args": args,
-            "invocation": {"mode": "single_shot", "calls_per_trial": 1},
         },
-        "repeat_aggregation": {"source": "eval", "repeat_agg": "identity"},
+        "repeat_aggregation": {
+            "source": "pareo",
+            "repeat_agg": "median",
+            "repeat_agg_param": 0.5,
+            "per_objective": per_objective,
+        },
         "dataset": {"rel_path": file_rel},
         "eval_timing": {
             "profile": profile,
