@@ -2546,28 +2546,38 @@ def _pareo_spec(key: str, raw: object) -> dict:
 
 def pareo_commands(name: str, branch: str) -> dict:
     rel = f"ci/scenarios/{name}.json"
+    start = f"gh workflow run pareo-round.yml --ref {branch} -f scenario={name}.json"
     round0 = "\n".join(
         [
             f"git add {rel}",
             f'git commit -m "Add scenario {name}"',
             "git push",
-            f"gh workflow run pareo-round.yml --ref {branch} -f scenario={name}.json -f round_index=0",
+            f"{start} -f round_index=0",
         ]
     )
     follow = (
-        f"gh workflow run pareo-round.yml --ref {branch} "
-        f"-f scenario={name}.json -f round_index=<k+1> -f prior_workflow_run_id=<run-id>"
+        f"{start} -f round_index=<k+1> -f prior_workflow_run_id=<run-id>"
+    )
+    resume = "\n".join(
+        [
+            follow,
+            f"{follow} -f auto_chain=false",
+        ]
     )
     pull = "scripts/pull_ci.sh <run-id> <round-index>"
     notes = [
-        "prior_workflow_run_id is the last green merge run.",
+        "A start of round 0 runs in GitHub Actions until stop_recommended is true.",
+        "Each round remains its own workflow run; the shard matrix stays parallel.",
+        "prior_workflow_run_id is the last green merge run. It is only needed for a manual resume.",
         "round_index is last_round_index + 1.",
-        "After merge, read stop_recommended in merge_meta.json; if it is true, do not start a follow-up round without an override.",
+        "After an abort, first check the waiting follow-up run. Stop a chain by cancelling the running run and the pending run.",
+        "A single round: add -f auto_chain=false.",
+        "Results: scripts/pull_ci.sh <run-id> <round-index>.",
         "A wrong round_index aborts the plan job.",
     ]
     blocks = [
         {"title": "Round 0", "text": round0},
-        {"title": "Follow-up round", "text": follow},
+        {"title": "Manual resume or single round", "text": resume},
         {"title": "Pull", "text": pull},
     ]
     commands = "\n\n".join(block["text"] for block in blocks)

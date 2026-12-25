@@ -105,10 +105,30 @@ class PareoScenarioTests(unittest.TestCase):
             "gh workflow run pareo-round.yml --ref HEAD -f scenario=dashboard_test.json -f round_index=0",
             result["commands"],
         )
+        self.assertNotIn("auto_chain=true", result["commands"])
+        round0 = next(block["text"] for block in result["blocks"] if block["title"] == "Round 0")
+        self.assertIn("round_index=0", round0)
+        self.assertNotIn("auto_chain", round0)
+        resume = next(
+            block["text"]
+            for block in result["blocks"]
+            if block["title"] == "Manual resume or single round"
+        )
         self.assertIn(
             "-f scenario=dashboard_test.json -f round_index=<k+1> -f prior_workflow_run_id=<run-id>",
             result["command"],
         )
+        self.assertIn(result["command"], resume)
+        self.assertIn("-f auto_chain=false", resume)
+        notes = " ".join(result["notes"])
+        self.assertIn("until stop_recommended is true", notes)
+        self.assertIn("only needed for a manual resume", notes)
+        self.assertIn("waiting follow-up run", notes)
+        self.assertIn("cancelling the running run and the pending run", notes)
+        self.assertIn("-f auto_chain=false", notes)
+        self.assertIn("scripts/pull_ci.sh <run-id> <round-index>", notes)
+        self.assertNotIn("Follow-up round", [block["title"] for block in result["blocks"]])
+        self.assertNotIn("read stop_recommended", notes)
 
     def test_seed_base_and_repeats_drive_v2_seed_group(self):
         doc = self.write(seed="7", n_repeats="4")["scenario"]
