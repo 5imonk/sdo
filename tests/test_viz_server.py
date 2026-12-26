@@ -331,6 +331,134 @@ class PareoScenarioTests(unittest.TestCase):
                     self.write(epsilon_auto=True, **overrides)
 
 
+def eval_params(**overrides):
+    params = {
+        "search": "off",
+        "specs": [],
+        "log_scale": [],
+        "seed": "0",
+        "n_repeats": "1",
+        "repeat_agg": "penalized-median",
+        "window": "1000",
+        "score_offset": "0",
+        "batch_mode": "off",
+        "chunk_size": "32",
+        "no_viz": True,
+        "viz": False,
+        "reverse_warmup": False,
+        "overwrite": False,
+        "archive": False,
+        "compute_ts": False,
+        "n_trials": "2",
+        "search_seed": "1",
+        "metric": "ari",
+        "experiment": False,
+        "n_experiments": "1",
+        "val_fraction": "0.5",
+        "arms": [],
+    }
+    params.update(overrides)
+    return params
+
+
+def eval_body(page: str, name: str, **overrides):
+    body = {
+        "scenario": name,
+        "mode": "draft",
+        "targets": ["example/smoke1"],
+        "trial_shards": 1,
+        "file_shards": 1,
+        "repeat_shards": 1,
+        "arm_shards": 1,
+        "experiment_shards": 1,
+        "form": {
+            "page": page,
+            "targets": ["example/smoke1"],
+            "params": {"k": "20"},
+        },
+    }
+    body.update(overrides)
+    return body
+
+
+class EvalScenarioTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        base = Path(self.tmp.name)
+        self.root = base / "sdo-eval"
+        self.root.mkdir()
+        self.data = base / "data"
+        (self.data / "example/smoke1").mkdir(parents=True)
+        (self.data / "example/smoke1/basedata_clean_1.arff").write_text("@data\n", encoding="utf-8")
+        self.patches = [
+            mock.patch.object(viz_server, "ROOT", self.root),
+            mock.patch.object(viz_server, "_DATA", self.data),
+            mock.patch.object(viz_server, "_OUT", self.root / "out"),
+            mock.patch.object(viz_server, "_git_status", return_value=""),
+            mock.patch.object(viz_server, "git_branch", return_value="eval/standalone"),
+        ]
+        for patch in self.patches:
+            patch.start()
+
+    def tearDown(self):
+        for patch in reversed(self.patches):
+            patch.stop()
+        self.tmp.cleanup()
+
+    def write(self, page: str, name: str, params: dict, **body_overrides):
+        return viz_server.write_scenario(eval_body(page, name, **body_overrides), params)
+
+    def test_remote_modes_write_scenario_files(self):
+        cases = [
+            ("trial", "smoke_trial", eval_params()),
+            ("random", "smoke_random", eval_params(search="random")),
+            ("optimizer", "smoke_optimizer", eval_params(search="tpe")),
+            (
+                "experiment",
+                "smoke_experiment",
+                eval_params(
+                    search="random",
+                    experiment=True,
+                    arms=[{"name": "sdostream-c", "algorithm": "sdostream-c"}],
+                ),
+            ),
+        ]
+        for page, name, params in cases:
+            with self.subTest(page):
+                result = self.write(page, name, params)
+                path = self.root / "ci" / "scenarios" / f"{name}.json"
+                self.assertTrue(path.is_file())
+                doc = json.loads(path.read_text(encoding="utf-8"))
+                self.assertEqual(doc["name"], name)
+                self.assertEqual(doc["form"]["page"], page)
+                self.assertEqual(result["path"], f"ci/scenarios/{name}.json")
+                self.assertIn("--ref eval/standalone", result["command"])
+
+    def test_dispatch_refuses_a_dirty_tree(self):
+        with mock.patch.object(viz_server, "_git_status", return_value="?? ci/scenarios/smoke_trial.json"):
+            with mock.patch.object(viz_server, "_DISPATCH", True), mock.patch.object(
+                viz_server, "_TOKEN", "token"
+            ):
+                with self.assertRaisesRegex(ValueError, "nicht committet"):
+                    self.write("trial", "smoke_trial", eval_params(), mode="dispatch")
+
+    def test_dispatch_refuses_a_scenario_missing_on_the_remote_branch(self):
+        with mock.patch.object(viz_server, "_DISPATCH", True), mock.patch.object(
+            viz_server, "_TOKEN", "token"
+        ), mock.patch.object(viz_server, "remote_scenario_sha", return_value=None):
+            with self.assertRaisesRegex(ValueError, "missing on eval/standalone"):
+                self.write("random", "smoke_concept_drift", eval_params(search="random"), mode="dispatch")
+
+    def test_dispatch_refuses_an_unpushed_local_commit(self):
+        with mock.patch.object(viz_server, "_DISPATCH", True), mock.patch.object(
+            viz_server, "_TOKEN", "token"
+        ), mock.patch.object(viz_server, "remote_scenario_sha", return_value="remote-sha"), mock.patch.object(
+            viz_server, "local_blob_sha", return_value="local-sha"
+        ):
+            with self.assertRaisesRegex(ValueError, "differs from the local file"):
+                self.write("optimizer", "smoke_optimizer", eval_params(search="tpe"), mode="dispatch")
+
+
 class PareoValidateSpaceTests(unittest.TestCase):
     def test_v2_smoke_fixture_passes_validate_space(self):
         binary = None

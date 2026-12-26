@@ -18,7 +18,7 @@ Choose datasets, validation fraction, and ranking metric. Each selected algorith
 
 ## Validation
 
-At least one arm. An outlier arm is SDOstream. A factor needs at least two levels. A parameter that Settings do not mark arm-capable cannot be added. Forks beside individual switches are not part of this picture.
+At least one arm. An outlier arm is SDOstream. A factor needs at least two levels. A parameter that Settings do not mark arm-capable cannot be added. Forks beside individual switches are not part of this picture. A remote start needs a scenario name. Dispatch needs a token and a scenario that is on the remote branch.
 
 ## Building blocks
 

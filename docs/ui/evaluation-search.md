@@ -18,7 +18,7 @@ Add list for ranges, lists, and log. ParamEditor for the remaining fixed values;
 
 ## Validation
 
-Same as analysis. Grid needs a finite product of the declared lists or steps. TPE and DE may stop early by patience, plateau, or ceiling. The rank is the mean across chosen files unless one file is selected.
+Same as analysis. Grid needs a finite product of the declared lists or steps. TPE and DE may stop early by patience, plateau, or ceiling. The rank is the mean across chosen files unless one file is selected. Dispatch needs a token and a scenario that is on the remote branch.
 
 ## Building blocks
 

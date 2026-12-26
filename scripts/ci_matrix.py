@@ -153,10 +153,25 @@ def matrix_for(doc: dict) -> dict:
     return {"include": include}
 
 
+def load_scenario(path: Path) -> dict:
+    if not path.is_file():
+        raise SystemExit(
+            f"scenario is missing on this ref: {path.as_posix()}. "
+            "Commit and push it to eval/standalone, then dispatch with --ref eval/standalone."
+        )
+    try:
+        doc = json.loads(path.read_text(encoding="utf-8"))
+    except json.JSONDecodeError as exc:
+        raise SystemExit(f"scenario JSON is invalid: {path.as_posix()}") from exc
+    if not isinstance(doc, dict):
+        raise SystemExit(f"scenario JSON is invalid: {path.as_posix()}")
+    return doc
+
+
 def main() -> None:
     if len(sys.argv) != 2:
         raise SystemExit("usage: ci_matrix.py ci/scenarios/<name>.json")
-    doc = json.loads(Path(sys.argv[1]).read_text(encoding="utf-8"))
+    doc = load_scenario(Path(sys.argv[1]))
     providers = scenario_fetch_providers(doc)
     payload = json.dumps(matrix_for(doc), separators=(",", ":"))
     print(payload)

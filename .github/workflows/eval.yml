@@ -28,13 +28,20 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       matrix: ${{ steps.gen.outputs.matrix }}
-      need_external: ${{ steps.gen.outputs.need_external }}
-      fetch_providers: ${{ steps.gen.outputs.fetch_providers }}
     steps:
       - uses: actions/checkout@v4
       - id: gen
+        env:
+          SCENARIO: ${{ inputs.scenario }}
         run: |
-          python3 scripts/ci_matrix.py "ci/scenarios/${{ inputs.scenario }}" > "$RUNNER_TEMP/matrix.json"
+          set -euo pipefail
+          path="ci/scenarios/${SCENARIO}"
+          if [[ ! -f "$path" ]]; then
+            echo "scenario is missing on this ref: ${path}"
+            echo "Commit and push the scenario to eval/standalone, then dispatch with --ref eval/standalone."
+            exit 1
+          fi
+          python3 scripts/ci_matrix.py "$path" > "$RUNNER_TEMP/matrix.json"
           python3 -c 'import json,os; ids=[c["id"] for c in json.load(open(os.environ["RUNNER_TEMP"]+"/matrix.json"))["include"]]; open("shard-ids.txt","w").write("\n".join(ids)+"\n")'
       - uses: actions/upload-artifact@v4
         with:
@@ -42,8 +49,93 @@ jobs:
           path: shard-ids.txt
           if-no-files-found: error
 
+  prepare-data:
+    runs-on: ubuntu-latest
+    outputs:
+      data_sha: ${{ steps.meta.outputs.data_sha }}
+      need_external: ${{ steps.meta.outputs.need_external }}
+      fetch_providers: ${{ steps.meta.outputs.fetch_providers }}
+      artifact_name: ${{ steps.meta.outputs.artifact_name }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          repository: 5imonk/sdo-data
+          ref: ${{ inputs.data_ref }}
+          path: data
+          token: ${{ secrets.DATA_TOKEN || github.token }}
+      - name: Resolve dataset cuts
+        id: meta
+        env:
+          SCENARIO: ${{ inputs.scenario }}
+        run: |
+          set -euo pipefail
+          path="ci/scenarios/${SCENARIO}"
+          if [[ ! -f "$path" ]]; then
+            echo "scenario is missing on this ref: ${path}"
+            echo "Commit and push the scenario to eval/standalone, then dispatch with --ref eval/standalone."
+            exit 1
+          fi
+          data_sha=$(git -C data rev-parse HEAD)
+          python3 scripts/ci_prepare_data.py describe \
+            --scenario "$path" \
+            --data-dir data
+          {
+            echo "data_sha=${data_sha}"
+            echo "artifact_name=eval-data-${data_sha}"
+          } >> "$GITHUB_OUTPUT"
+      - name: Restore cached external cuts
+        id: cache
+        if: steps.meta.outputs.need_external == 'true'
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            data/external
+            data/cache
+          key: sdo-data-cuts-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.meta.outputs.data_sha }}-${{ steps.meta.outputs.providers_key }}
+      - name: Fetch missing external cuts
+        if: steps.meta.outputs.need_external == 'true'
+        working-directory: data
+        env:
+          FETCH_PROVIDERS: ${{ steps.meta.outputs.fetch_providers }}
+        run: |
+          set -euo pipefail
+          python3 providers/fetch.py ${FETCH_PROVIDERS}
+      - name: Check dataset files
+        env:
+          SCENARIO: ${{ inputs.scenario }}
+        run: |
+          set -euo pipefail
+          python3 scripts/ci_prepare_data.py check \
+            --scenario "ci/scenarios/${SCENARIO}" \
+            --data-dir data
+      - name: Save external cuts cache
+        if: steps.meta.outputs.need_external == 'true' && steps.cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            data/external
+            data/cache
+          key: sdo-data-cuts-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.meta.outputs.data_sha }}-${{ steps.meta.outputs.providers_key }}
+      - name: Stage required cuts
+        if: steps.meta.outputs.need_external == 'true'
+        env:
+          SCENARIO: ${{ inputs.scenario }}
+        run: |
+          set -euo pipefail
+          python3 scripts/ci_prepare_data.py stage \
+            --scenario "ci/scenarios/${SCENARIO}" \
+            --data-dir data \
+            --out cuts
+      - uses: actions/upload-artifact@v4
+        if: steps.meta.outputs.need_external == 'true'
+        with:
+          name: ${{ steps.meta.outputs.artifact_name }}
+          path: cuts
+          if-no-files-found: error
+
   shard:
-    needs: prepare
+    needs: [prepare, prepare-data]
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
@@ -70,15 +162,20 @@ jobs:
           ref: ${{ inputs.data_ref }}
           path: data
           token: ${{ secrets.DATA_TOKEN || github.token }}
-      - name: Build external ARFF cuts
-        if: needs.prepare.outputs.need_external == 'true'
-        working-directory: data
+      - uses: actions/download-artifact@v4
+        if: needs.prepare-data.outputs.need_external == 'true'
+        with:
+          name: ${{ needs.prepare-data.outputs.artifact_name }}
+          path: data
+      - name: Check dataset files
+        working-directory: sdo-eval
         env:
-          FETCH_PROVIDERS: ${{ needs.prepare.outputs.fetch_providers }}
+          SCENARIO: ${{ inputs.scenario }}
         run: |
           set -euo pipefail
-          # Ids come from ci_matrix.py (sesame, skab, …) and are split on spaces.
-          python3 providers/fetch.py ${FETCH_PROVIDERS}
+          python3 scripts/ci_prepare_data.py check \
+            --scenario "ci/scenarios/${SCENARIO}" \
+            --data-dir "$GITHUB_WORKSPACE/data"
       - uses: dtolnay/rust-toolchain@stable
       - name: Evaluate shard
         working-directory: sdo-eval
@@ -121,7 +218,7 @@ jobs:
           if-no-files-found: error
 
   merge:
-    needs: [prepare, shard]
+    needs: [prepare, prepare-data, shard]
     if: always() && (needs.shard.result == 'success' || needs.shard.result == 'failure')
     runs-on: ubuntu-latest
     steps:

@@ -20,7 +20,11 @@ The token does not go into logs, scenarios, command lines, reports, or presets. 
 
 ## Check
 
-Dispatch a draft only after the scenario file is committed and pushed to the chosen branch. A missing scenario on the remote is an error, not a silent local start.
+`main` only registers `eval.yml`. The eval code, the workflow, and `ci/scenarios/` live on `eval/standalone`. Dispatch with `--ref eval/standalone`. Library, index, and datasets still come from `sdo_ref`, `mtree_ref`, and `data_ref`.
+
+Dispatch a draft only after the scenario file is committed and pushed to the chosen branch. The dashboard compares the local blob with that branch. A missing scenario on the remote, or a local commit that is not pushed, is an error, not a silent local start.
+
+CI then prepares data once: it checks out `sdo-data`, fetches only the `external/` providers the scenario names, and fails before any shard if an ARFF file is missing.
 
 ## Rotate or revoke
 

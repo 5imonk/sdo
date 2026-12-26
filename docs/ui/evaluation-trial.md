@@ -18,7 +18,7 @@ Choose task, algorithm, datasets, and protocol. Open ParamEditor for the fixed a
 
 ## Validation
 
-One algorithm. Outlier offers only SDOstream. Parameters must pass the algorithm schema. A remote start needs a scenario name. Dispatch needs a token and a pushed scenario; otherwise the command is only shown.
+One algorithm. Outlier offers only SDOstream. Parameters must pass the algorithm schema. A remote start needs a scenario name. Dispatch needs a token and a scenario that is on the remote branch; otherwise the command is only shown.
 
 ## Building blocks
 

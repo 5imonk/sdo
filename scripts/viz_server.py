@@ -2569,6 +2569,82 @@ def git_branch() -> str:
     return out or "HEAD"
 
 
+def github_repo() -> str:
+    if _REMOTE_REPOS:
+        return _REMOTE_REPOS[0]
+    proc = subprocess.run(
+        ["git", "remote", "get-url", "origin"],
+        cwd=ROOT,
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+    url = (proc.stdout or "").strip()
+    for prefix in ("git@github.com:", "https://github.com/", "ssh://git@github.com/"):
+        if url.startswith(prefix):
+            repo = url[len(prefix) :]
+            if repo.endswith(".git"):
+                repo = repo[:-4]
+            return repo
+    raise ValueError("cannot resolve the GitHub repository for the scenario check")
+
+
+def local_blob_sha(rel: str) -> str:
+    proc = subprocess.run(
+        ["git", "hash-object", rel],
+        cwd=ROOT,
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+    sha = (proc.stdout or "").strip()
+    if proc.returncode != 0 or not sha:
+        raise ValueError(f"cannot hash local scenario {rel}")
+    return sha
+
+
+def remote_scenario_sha(rel: str, branch: str) -> str | None:
+    env = os.environ.copy()
+    if _TOKEN:
+        env["GH_TOKEN"] = _TOKEN
+    proc = subprocess.run(
+        [
+            "gh",
+            "api",
+            f"repos/{github_repo()}/contents/{rel}?ref={branch}",
+            "--jq",
+            ".sha",
+        ],
+        cwd=ROOT,
+        check=False,
+        capture_output=True,
+        text=True,
+        env=env,
+    )
+    if proc.returncode != 0:
+        detail = (proc.stderr or proc.stdout or "").strip()
+        if "404" in detail or "Not Found" in detail:
+            return None
+        raise ValueError(detail or f"cannot read {rel} on {branch}")
+    sha = (proc.stdout or "").strip()
+    return sha or None
+
+
+def require_scenario_pushed(rel: str, branch: str) -> None:
+    remote = remote_scenario_sha(rel, branch)
+    if remote is None:
+        raise ValueError(
+            f"scenario is missing on {branch}: {rel}. "
+            "Commit and push it to that branch before dispatch."
+        )
+    local = local_blob_sha(rel)
+    if remote != local:
+        raise ValueError(
+            f"scenario on {branch} differs from the local file: {rel}. "
+            "Push the commit before dispatch."
+        )
+
+
 PAREO_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}")
 PAREO_INTEGER = {"k", "x", "e"}
 PAREO_SEARCH_KEYS = (
@@ -3277,6 +3353,7 @@ def write_scenario(body: dict, params: dict) -> dict:
             raise ValueError(warning)
         if not _DISPATCH or not _TOKEN:
             raise ValueError("dispatch needs a stored token and the dispatch switch")
+        require_scenario_pushed(rel, branch)
         env = os.environ.copy()
         env["GH_TOKEN"] = _TOKEN
         proc = subprocess.run(

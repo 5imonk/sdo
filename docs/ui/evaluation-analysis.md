@@ -18,7 +18,7 @@ Fixed values stay in ParamEditor. The add list holds the searched dimensions, in
 
 ## Validation
 
-At least one searched parameter. A redundant parameter cannot be added as a dimension. Ranges need `lo < hi`. A trial is invalid if any chosen file fails.
+At least one searched parameter. A redundant parameter cannot be added as a dimension. Ranges need `lo < hi`. A trial is invalid if any chosen file fails. A remote start needs a scenario name. Dispatch needs a token and a scenario that is on the remote branch.
 
 ## Building blocks
 
