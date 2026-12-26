@@ -6,15 +6,15 @@ Answer how good this one run was: scores of the task, the course over the stream
 
 ## Modes and states
 
-View. Archive is read-only until restore. Loading, empty, and error are the catalog states. A search report first shows the trial table; choosing a trial opens the run story of the active trial. The trial list stays on this page and folds.
+View. Archive is read-only until restore. Loading, empty, and error are the catalog states. The report list shows searches and designated single runs. A materialized search trial is not its own report. A search report first shows the trial table; choosing a trial opens the run story of the active trial. The trial list stays on this page and folds.
 
 ## Data contract
 
-Loads the run catalog and one `run.json` with its score table and horizon. A search loads the trial table ranked by the ranking metric. The active trial comes from `.active-trial`. Horizon and scatter of a materialized trial may sit in the catalog run or in `trials/trial-<n>`.
+Loads the run catalog and one `run.json` with its score table and horizon. A search loads one row per parameterization, ranked by the ranking metric. Seed repeats stay in `search_detail.csv` and feed the box plot. The active trial comes from `.active-trial`. Horizon and scatter of a materialized trial may sit in the catalog run or in `trials/trial-<n>`.
 
 ## Actions
 
-Filter by dataset, algorithm, task, place, report, and file. Choose one KPI for the horizon line. Open Visualization. Archive, restore, or delete. Append trials only on a search. The chart of the best trials belongs to Search space, not to this page.
+Filter by dataset, algorithm, task, place, report, and file. Choose one KPI for the horizon line. Open Visualization. Archive, restore, or delete. Append trials only on a search. The star on a trial row sets the active trial. The chart of the best trials belongs to Search space, not to this page.
 
 ## Validation
 

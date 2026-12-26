@@ -628,13 +628,25 @@ export async function mount(root) {
           fillReportLinks(linkHost, report);
         } else if (activePlot) {
           const byStem = new Map([...fileBuckets.entries()].map(([file, bucket]) => [stem(file), bucket]));
-          const stats = {};
-          for (const [name] of METRICS) {
-            stats[name] = activePlot.labels.map((label) => fiveNumber(byStem.get(label)?.[name] || []));
+          const labelsMatch = activePlot.labels.some((label) => byStem.has(label));
+          if (!labelsMatch) {
+            const files = [...fileBuckets.keys()];
+            const samples = {};
+            const stats = {};
+            for (const [name] of METRICS) {
+              samples[name] = files.map((file) => medianOf(fileBuckets.get(file)[name]));
+              stats[name] = files.map((file) => fiveNumber(fileBuckets.get(file)[name]));
+            }
+            activePlot = scorePlot(files.map((file) => stem(file)), samples, stats);
+          } else {
+            const stats = {};
+            for (const [name] of METRICS) {
+              stats[name] = activePlot.labels.map((label) => fiveNumber(byStem.get(label)?.[name] || []));
+            }
+            const samples = {};
+            for (const series of activePlot.bars) samples[series.key] = series.data;
+            activePlot = scorePlot(activePlot.labels, samples, stats);
           }
-          const samples = {};
-          for (const series of activePlot.bars) samples[series.key] = series.data;
-          activePlot = scorePlot(activePlot.labels, samples, stats);
           paintActive();
         }
       }

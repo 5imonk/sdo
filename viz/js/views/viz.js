@@ -1,4 +1,5 @@
 import { el } from "../charts.js";
+import { loadCsv } from "../csv.js";
 import { favoriteEntries, loadFavorites } from "../kpis.js";
 import { VIZ_MODES, viewTitle } from "../modes.js";
 import { paramLine } from "../params.js";
@@ -143,7 +144,21 @@ export async function mount(root) {
     }
   }
 
-  function show() {
+  let showSeq = 0;
+
+  async function trialScores(trial) {
+    if (!trial?.summary) return trial;
+    try {
+      const rows = (await loadCsv(`/${trial.summary}`)).rows;
+      if (!rows.length) return trial;
+      return { ...trial, ...rows[0] };
+    } catch {
+      return trial;
+    }
+  }
+
+  async function show() {
+    const seq = ++showSeq;
     const item = currentItem();
     if (!item) {
       frame.src = "about:blank";
@@ -153,8 +168,10 @@ export async function mount(root) {
     const trial = item.trials.find((row) => String(row.trial) === trialSelect.value) || item.trials[0];
     if (trial) trialSelect.value = String(trial.trial);
     layoutFor(item.report, trial);
+    const scores = await trialScores(trial);
+    if (seq !== showSeq) return;
     for (const [key, node] of Object.entries(statNodes)) {
-      node.textContent = fmt(metricValue(trial, key));
+      node.textContent = fmt(metricValue(scores, key));
     }
     params.textContent = paramLine(trial, item.report.replay, "   ");
     const scatter = trial?.scatters?.[0];
@@ -165,14 +182,16 @@ export async function mount(root) {
 
   reportSelect.addEventListener("change", () => {
     fillTrials(reportSelect.value);
-    show();
+    void show();
   });
   picker.onFilter(() => {
     fillReports();
     fillTrials(reportSelect.value);
-    show();
+    void show();
   });
-  trialSelect.addEventListener("change", show);
+  trialSelect.addEventListener("change", () => {
+    void show();
+  });
 
   let pick = null;
   try {
@@ -187,7 +206,7 @@ export async function mount(root) {
   if (pick?.trial && [...trialSelect.options].some((opt) => opt.value === String(pick.trial))) {
     trialSelect.value = String(pick.trial);
   }
-  show();
+  void show();
 }
 
 function firstFilled(...values) {
@@ -199,7 +218,7 @@ function firstFilled(...values) {
 
 function metricValue(row, name) {
   if (!row) return null;
-  return firstFilled(row[`median_${name}`], row[`mean_${name}`], row[`kpi_${name}`], row[name]);
+  return firstFilled(row[`kpi_${name}`], row[`median_${name}`], row[`mean_${name}`], row[name]);
 }
 
 function fmt(value) {

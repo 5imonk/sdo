@@ -224,6 +224,56 @@ def _run_item(manifest: Path, out: Path, repo: Path) -> dict | None:
     }
 
 
+def _search_table(folder: Path) -> Path | None:
+    search_csv = folder / "search.csv"
+    if search_csv.is_file():
+        return search_csv
+    trials_csv = folder / "trials.csv"
+    if trials_csv.is_file():
+        return trials_csv
+    return None
+
+
+def _table_trial_items(folder: Path) -> list[dict]:
+    table = _search_table(folder)
+    if table is None:
+        return []
+    lines = table.read_text(encoding="utf-8", errors="replace").splitlines()
+    if not lines:
+        return []
+    header = [cell.strip() for cell in lines[0].split(",")]
+    if "trial" not in header:
+        return []
+    at = header.index("trial")
+    seen: list[str] = []
+    items: list[dict] = []
+    search_id = folder.name
+    for line in lines[1:]:
+        cells = line.split(",")
+        if at >= len(cells):
+            continue
+        trial = cells[at].strip()
+        if not trial or trial in seen:
+            continue
+        seen.append(trial)
+        items.append({"trial": trial, "run_id": f"{search_id}-{trial}"})
+    return items
+
+
+def _merge_trial_items(manifest_items: list, table_items: list[dict]) -> list[dict]:
+    items: list[dict] = []
+    seen: set[str] = set()
+    for item in list(manifest_items) + list(table_items):
+        if not isinstance(item, dict):
+            continue
+        trial = str(item.get("trial") or "")
+        if not trial or trial in seen:
+            continue
+        seen.add(trial)
+        items.append(item)
+    return items
+
+
 def _search_item(manifest: Path, out: Path, repo: Path) -> dict | None:
     doc = _read(manifest)
     if not doc:
@@ -231,21 +281,7 @@ def _search_item(manifest: Path, out: Path, repo: Path) -> dict | None:
     folder = manifest.parent
     place = _place(folder, doc)
     trials = []
-    items = list(doc.get("trials") or [])
-    if not items:
-        search_csv = folder / "search.csv"
-        if search_csv.is_file():
-            lines = search_csv.read_text(encoding="utf-8", errors="replace").splitlines()
-            if lines:
-                header = [cell.strip() for cell in lines[0].split(",")]
-                if "trial" in header:
-                    at = header.index("trial")
-                    seen = []
-                    for line in lines[1:]:
-                        cells = line.split(",")
-                        if at < len(cells) and cells[at] not in seen:
-                            seen.append(cells[at])
-                            items.append({"trial": cells[at], "run_id": f"{folder.name}-{cells[at]}"})
+    items = _merge_trial_items(list(doc.get("trials") or []), _table_trial_items(folder))
     first_run = None
     for item in items:
         trial = str(item.get("trial") or "")
@@ -255,9 +291,7 @@ def _search_item(manifest: Path, out: Path, repo: Path) -> dict | None:
         if first_run is None and (kpi / "run.json").is_file():
             first_run = _read(kpi / "run.json")
         trials.append(_trial_entry(folders, trial, run_id, repo, "search"))
-    search_csv = folder / "trials.csv"
-    if not search_csv.is_file():
-        search_csv = folder / "search.csv"
+    search_csv = _search_table(folder) or (folder / "search.csv")
     active = _active_trial(folder, trials)
     active_entry = next((item for item in trials if str(item["trial"]) == str(active)), None)
     replay = _replay(first_run or doc, {"mode": doc.get("method") or "", "metric": _metric(doc.get("metric"))})
@@ -274,7 +308,7 @@ def _search_item(manifest: Path, out: Path, repo: Path) -> dict | None:
         "summary": active_entry["summary"] if active_entry else None,
         "horizon": active_entry["horizon"] if active_entry else None,
         "index": active_entry["index"] if active_entry else None,
-        "search": _rel_repo(repo, search_csv) if search_csv.is_file() else None,
+        "search": _rel_repo(repo, search_csv) if search_csv and search_csv.is_file() else None,
         "search_html": _rel_repo(repo, folder / "search.html")
         if (folder / "search.html").is_file()
         else None,
@@ -290,7 +324,25 @@ def _search_item(manifest: Path, out: Path, repo: Path) -> dict | None:
     }
 
 
-def _keep_run_manifest(path: Path, out: Path) -> bool:
+def _owned_run_ids(out: Path) -> set[str]:
+    owned: set[str] = set()
+    for manifest in _manifests(out, "search.json"):
+        doc = _read(manifest) or {}
+        folder = manifest.parent
+        search_id = str(doc.get("id") or folder.name)
+        items = _merge_trial_items(list(doc.get("trials") or []), _table_trial_items(folder))
+        for item in items:
+            trial = str(item.get("trial") or "")
+            run_id = str(item.get("run_id") or "")
+            if run_id:
+                owned.add(run_id)
+            if trial:
+                owned.add(f"{search_id}-{trial}")
+                owned.add(f"{folder.name}-{trial}")
+    return owned
+
+
+def _keep_run_manifest(path: Path, out: Path, owned: set[str] | None = None) -> bool:
     try:
         rel = path.parent.relative_to(out)
     except ValueError:
@@ -298,11 +350,27 @@ def _keep_run_manifest(path: Path, out: Path) -> bool:
     parts = rel.parts
     if not parts:
         return False
+    doc = _read(path) or {}
+    run_id = str(doc.get("id") or path.parent.name)
+    if owned and (run_id in owned or path.parent.name in owned):
+        return False
+    if "trials" in parts and path.parent.name.startswith("trial-"):
+        return False
     if parts[0] in {"runs", "remote"}:
         return True
     if parts[0] in {"searches", "experiments", "archive"}:
         return False
     return (path.parent / "summary.csv").is_file() or (path.parent / "scores.csv").is_file()
+
+
+def _pull_copy(out: Path, path: Path) -> bool:
+    try:
+        parts = path.relative_to(out).parts
+    except ValueError:
+        return False
+    if len(parts) < 2 or parts[0] not in {"runs", "searches", "experiments"}:
+        return False
+    return (out / "remote" / parts[1]).is_dir()
 
 
 def _manifests(out: Path, name: str) -> list[Path]:
@@ -314,7 +382,7 @@ def _manifests(out: Path, name: str) -> list[Path]:
     for path in sorted(out.rglob(name)):
         if path not in found:
             found.append(path)
-    return found
+    return [path for path in found if not _pull_copy(out, path)]
 
 
 def list_catalog(out: Path, repo: Path) -> list[dict]:
@@ -322,8 +390,9 @@ def list_catalog(out: Path, repo: Path) -> list[dict]:
     if not out.is_dir():
         return found
     seen = set()
+    owned = _owned_run_ids(out)
     for manifest in _manifests(out, "run.json"):
-        if not _keep_run_manifest(manifest, out):
+        if not _keep_run_manifest(manifest, out, owned):
             continue
         item = _run_item(manifest, out, repo)
         if not item or item["id"] in seen:

@@ -7,6 +7,7 @@ tmp="$root/out/remote/$run_id"
 mkdir -p "$tmp"
 gh run download "$run_id" --repo "${SDO_EVAL_REPO:-5imonk/sdo}" --name eval-merged --dir "$tmp"
 python3 "$root/scripts/recover_ci_scenario.py" "$tmp" "$run_id" || true
+python3 "$root/scripts/merge_ci_shards.py" --normalize "$tmp"
 python3 - "$root" "$tmp" "$run_id" <<'PY'
 import json, shutil, sys
 from pathlib import Path
@@ -21,9 +22,9 @@ def mark(path: Path):
         doc["ci_run_id"] = run_id
         path.write_text(json.dumps(doc, indent=2) + "\n", encoding="utf-8")
 kind = "runs"
-if (tmp / "search.json").is_file() or (tmp / "search.csv").is_file():
+if any(tmp.rglob("search.json")) or (tmp / "search.csv").is_file():
     kind = "searches"
-elif (tmp / "experiment.json").is_file():
+elif any(tmp.rglob("experiment.json")):
     kind = "experiments"
 dest = out / kind / run_id
 if dest.exists():
@@ -31,5 +32,7 @@ if dest.exists():
 shutil.copytree(tmp, dest)
 for name in ("run.json", "search.json", "experiment.json"):
     mark(dest / name)
+    for nested in dest.rglob(name):
+        mark(nested)
 print(f"merged report: {dest}")
 PY

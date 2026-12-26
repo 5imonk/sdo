@@ -69,8 +69,40 @@ class CatalogSearchTests(unittest.TestCase):
 
     def test_trials_csv_keeps_detail_beside_the_search(self) -> None:
         item = self.search_item()
-        self.assertTrue(str(item["search"]).endswith("trials.csv"))
+        self.assertTrue(str(item["search"]).endswith("search.csv"))
         self.assertTrue((self.search / "search_detail.csv").is_file())
+
+    def test_search_trial_runs_stay_out_of_the_report_list(self) -> None:
+        einzel = self.out / "runs" / "run-einzel"
+        write_json(einzel / "run.json", {"id": "run-einzel", "kind": "run", "algorithm": "sdostream-c"})
+        write(einzel / "scores.csv", "trial,kpi_ari\n1,0.4\n")
+        items = list_catalog(self.out, self.repo)
+        ids = {item["id"] for item in items}
+        self.assertIn("searches/search-demo", ids)
+        self.assertIn("runs/run-einzel", ids)
+        self.assertNotIn("runs/search-demo-94", ids)
+        self.assertNotIn("runs/search-demo-39", ids)
+        trial = self.search / "trials" / "trial-94"
+        write_json(trial / "run.json", {"id": "trial-94", "kind": "run", "algorithm": "sdostream-c"})
+        write(trial / "scores.csv", "trial,kpi_ari\n94,0.4\n")
+        ids = {item["id"] for item in list_catalog(self.out, self.repo)}
+        self.assertNotIn("searches/search-demo/trials/trial-94", ids)
+
+    def test_incomplete_search_json_takes_trials_from_the_table(self) -> None:
+        write_json(
+            self.search / "search.json",
+            {
+                "id": "search-demo",
+                "kind": "search",
+                "dataset": "example/concept_drift.arff",
+                "algorithm": "sdostream-c",
+                "method": "random",
+                "metric": "h-ami",
+                "trials": [{"trial": "94", "run_id": "search-demo-94"}],
+            },
+        )
+        item = self.search_item()
+        self.assertEqual({row["trial"] for row in item["trials"]}, {"94", "39"})
 
     def test_active_trial_reads_the_marker(self) -> None:
         write(self.search / ".active-trial", "39\n")
@@ -113,6 +145,33 @@ class CatalogSearchTests(unittest.TestCase):
         ]
         self.assertEqual(len(items), 1)
         self.assertIn("remote/5199/runs/smoke-7", items[0]["trials"][0]["summary"])
+        trial = remote / "trials" / "trial-7"
+        write_json(trial / "run.json", {"id": "trial-7", "kind": "run"})
+        write(trial / "scores.csv", "trial,kpi_ari\n7,0.5\n")
+        ids = {item["id"] for item in list_catalog(self.out, self.repo)}
+        self.assertNotIn("remote/5199/searches/smoke/trials/trial-7", ids)
+
+    def test_pulled_copy_stays_behind_the_remote_tree(self) -> None:
+        remote = self.out / "remote" / "5200" / "searches" / "smoke"
+        write_json(
+            remote / "search.json",
+            {
+                "id": "smoke",
+                "kind": "search",
+                "dataset": "example/concept_drift.arff",
+                "algorithm": "sdostream-c",
+                "method": "random",
+                "metric": "ari",
+                "trials": [{"trial": "7", "run_id": "smoke-7"}],
+            },
+        )
+        write(remote / "search.csv", "trial,kpi_ari\n7,0.5\n")
+        copy = self.out / "searches" / "5200" / "searches" / "smoke"
+        write_json(copy / "search.json", {"id": "smoke", "kind": "search", "trials": [{"trial": "7"}]})
+        write(copy / "search.csv", "trial,kpi_ari\n7,0.5\n")
+        ids = {item["id"] for item in list_catalog(self.out, self.repo)}
+        self.assertIn("remote/5200/searches/smoke", ids)
+        self.assertNotIn("searches/5200/searches/smoke", ids)
 
 
 if __name__ == "__main__":

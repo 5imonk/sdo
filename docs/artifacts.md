@@ -26,7 +26,7 @@ out/searches/<search-id>/
   detail
 ```
 
-A materialized trial points at a run id. Scatter and horizon of a later visualization may sit in that run folder or in `trials/trial-<n>`; the catalog reads both. The search rank is the ranking metric of the task.
+A materialized trial points at a run id. `search.csv` and `trials.csv` hold one row per parameterization after the seed repeats are aggregated. `search.json` lists every trial. Scatter and horizon of a later visualization may sit in that run folder or in `trials/trial-<n>`; the catalog reads both. The search rank is the ranking metric of the task. A CI merge writes that same contract.
 
 ## Experiment
 
@@ -48,4 +48,4 @@ The driver still receives one score row. The nested run stays under its run id. 
 
 ## Catalog
 
-The dashboard lists manifests under `out/runs/`, `out/searches/`, and `out/experiments/`. A remote pull enters the same catalog with place `remote`. Pareo trial folders that contain `run.json` appear as runs.
+The dashboard lists search manifests and designated single-run manifests under `out/runs/`, `out/searches/`, `out/experiments/`, and `out/remote/`. A materialized search trial stays inside its search and is opened from the trial list. A remote pull enters the catalog once, with place `remote`. The copy under `out/searches/<ci-run-id>/` or `out/runs/<ci-run-id>/` stays a file tree, not a second catalog row. Pareo trial folders that contain `run.json` appear as runs.
