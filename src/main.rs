@@ -807,20 +807,6 @@ fn rel_display(data_dir: &Path, path: &Path) -> String {
     rel_path(data_dir, path).display().to_string()
 }
 
-/// Directory under `--out-dir` matching the glob prefix, e.g.
-/// `synthetic/sequential_clean/*.arff` → `synthetic/sequential_clean`.
-fn glob_literal_dir(pattern: &str) -> PathBuf {
-    let mut buf = PathBuf::new();
-    for component in Path::new(pattern).components() {
-        let s = component.as_os_str().to_string_lossy();
-        if s.contains('*') || s.contains('?') || s.contains('[') {
-            break;
-        }
-        buf.push(component);
-    }
-    buf
-}
-
 fn catalog_id(args: &Args, files: &[PathBuf], prefix: &str) -> String {
     if let Some(id) = args.report_id.as_deref().map(str::trim).filter(|id| !id.is_empty()) {
         return id.to_string();
@@ -1062,11 +1048,6 @@ fn copy_dir_files(src: &Path, dest: &Path) -> Result<()> {
         }
     }
     Ok(())
-}
-
-/// `--file a/b/name.arff` → `out_dir/a/b/name` (no extension).
-fn file_report_dir(out_dir: &Path, data_dir: &Path, arff: &Path) -> PathBuf {
-    out_dir.join(rel_path(data_dir, arff).with_extension(""))
 }
 
 fn check_schema(args: &Args) -> Result<()> {

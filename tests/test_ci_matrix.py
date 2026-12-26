@@ -47,8 +47,10 @@ class MatrixSmokeTests(unittest.TestCase):
         self.assertEqual(matrix["include"][0]["id"], "c0-t1-f1-r1-a1-e1")
 
     def test_missing_scenario_is_a_clear_error(self) -> None:
+        missing = SCENARIOS / "does-not-exist.json"
+        self.assertFalse(missing.is_file())
         with self.assertRaises(SystemExit) as raised:
-            ci_matrix.load_scenario(SCENARIOS / "smoke_concept_drift.json")
+            ci_matrix.load_scenario(missing)
         self.assertIn("scenario is missing on this ref", str(raised.exception))
 
     def test_eval_workflow_prepares_data_once(self) -> None:
