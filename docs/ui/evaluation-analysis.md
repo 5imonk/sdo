@@ -1,0 +1,25 @@
+# Evaluation, analysis
+
+## Purpose
+
+Draw random parameter sets and see which region of the search space scores well.
+
+## Modes and states
+
+Same states as trial. Search mode is random, uniform or Sobol.
+
+## Data contract
+
+Loads the same catalog and schema. Start emits a random search. The ranking metric is the task metric.
+
+## Actions
+
+Fixed values stay in ParamEditor. The add list holds the searched dimensions. A new page starts with the core offer already added. Start, stop, preset, and remote match trial.
+
+## Validation
+
+At least one searched parameter. A redundant parameter cannot be added as a dimension. Ranges need `lo < hi`. A trial is invalid if any chosen file fails.
+
+## Building blocks
+
+DatasetPicker, ParamEditor, add list, preset bar, remote bar, log dock.

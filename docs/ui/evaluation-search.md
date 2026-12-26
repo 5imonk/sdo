@@ -1,0 +1,25 @@
+# Evaluation, search
+
+## Purpose
+
+Search one ranking metric with TPE, DE, or Grid.
+
+## Modes and states
+
+Same states as analysis. The method chip chooses TPE, DE, or Grid. Grid appears once the editor can express lists and ranges.
+
+## Data contract
+
+Loads optimizer parameters plus the algorithm schema. Start emits one search. Stop rules and repeat-prune belong to this mode.
+
+## Actions
+
+Add list, ParamEditor, start, stop, preset, remote. Append trials belongs to a finished search on the report, not to this start form.
+
+## Validation
+
+Same as analysis. Grid needs a finite product of the declared lists or steps. TPE and DE may stop early by patience, plateau, or ceiling. The rank is the mean across chosen files unless one file is selected.
+
+## Building blocks
+
+DatasetPicker, ParamEditor, add list, optimizer fields, log dock.

@@ -1,0 +1,25 @@
+# Reports, runs
+
+## Purpose
+
+Answer how good this one run was: scores of the task, the course over the stream, parameters, and protocol.
+
+## Modes and states
+
+View. Archive is read-only until restore. Loading, empty, and error are the catalog states. A search report first shows the trial table; choosing a trial opens the run story.
+
+## Data contract
+
+Loads the run catalog and one `run.json` with its score table and horizon. A search loads the trial table ranked by the ranking metric.
+
+## Actions
+
+Filter by dataset, algorithm, task, place, report, and file. Choose one KPI for the horizon line. Open Visualization. Archive, restore, or delete. Append trials only on a search. The chart of the best trials belongs to Search space, not to this page.
+
+## Validation
+
+One KPI and one file choice apply to the table and the horizon. A single file and a single repeat show a table, not bars or boxes of the same numbers. Clustering and outlier charts are not shown side by side. The horizon uses the chosen task KPI, not a fixed ARI or ROC-AUC.
+
+## Building blocks
+
+Report filters, KPI table, horizon chart, parameter line, log dock. Chart labels stay outside the plot.

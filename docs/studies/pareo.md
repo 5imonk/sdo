@@ -1,0 +1,50 @@
+# Pareo
+
+Multi-objective study. Pareo stays an adapter on the one-shot evaluation contract. It is not a second evaluation domain. The dashboard writes the scenario. The study itself runs in the sibling checkout `../pareo`.
+
+Objectives are two columns with `max` or `min`. `objectives[0]` is the tie-break preference. A hyperparameter objective must also be a search parameter. Clustering and outlier use the same study form; the objective list follows the task.
+
+## Dashboard defaults
+
+| Field | Default | Effect |
+|-------|---------|--------|
+| scenario slug | empty, then the scenario name | Archive identity |
+| scenario seed | 11 | Study randomness |
+| max regions | 4 | Region cap |
+| trials per shard | 8 | Trials in one region |
+| profile | fast | Timing profile |
+| runner class | hosted | `hosted` or `self_hosted` |
+| expected trial time | 2 s | Timing hint |
+| trial timeout | 60 s | Must not exceed the shard budget |
+| shard wall budget | 1800 s | Shard cap |
+| epsilon | 0, 0 | Manual Pareto epsilon |
+| epsilon auto | off | Factor 0.25, min trials 5 |
+| sampler | lhs | `lhs`, `sobol`, `nsga2`, or `auto` |
+| sampler threshold | 32 | Auto-sampler switch |
+| hv scale | fixed after round 0 | Production scale |
+| max rounds | 4 | Stop |
+| max evals | 128 | Stop |
+| hv eps | 0.01 | HV patience threshold |
+| hv patience | 2 | Rounds |
+| seed base | 0 | First model seed of the common block |
+| n repeats | 5 | Seed subprocesses per trial |
+
+The writer already emits v2: `--seed {seed}`, `--n-repeats 1`, `repeat_rows=per_seed`, `repeat_aggregation.source=pareo`. Quality objectives use penalized median with parameter 0.0. `elapsed_s` uses the mean. See [aggregation.md](../aggregation.md).
+
+## Search space
+
+The same add list as the optimizer. A new study starts with the core parameters already added. Fixed trial switches that are not search dimensions are written to `eval.args`, including `weighted-sampling`, `weighted-observe`, `sample-repair`, ratio aggregators, batch, windows, and label flags. Otherwise the evaluation keeps its defaults.
+
+The log toggle writes `log_range` or `log_int`, default base 2. The dashboard treats `log_int` as reaching every integer in the declared interval. Pareo already allows every integer in `[lo, hi]`.
+
+## Today
+
+The writer already emits v2 seeds and `source=pareo`. `eval.csv` is still `summary.csv`. `eval.args` does not yet carry the trial switches, so `weighted-observe` stays at the evaluation default. The dashboard does not call `gh`. There is no Pareo report chip yet.
+
+## Start
+
+Play writes `../pareo/ci/scenarios/<name>.json`. The scenario must be committed and pushed before a dispatch. With a token in Settings, the dashboard may call `gh`. Without a token, the Commands dialog stays the start. The same scenario is not started twice while a chain is running.
+
+## Report
+
+The Pareo report reads the study artifacts and opens an evaluation run by run id. A front point can become a preset. See [ui/reports-pareo.md](../ui/reports-pareo.md).

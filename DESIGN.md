@@ -1,8 +1,8 @@
 # DESIGN.md — Dashboard controls
 
-Inventory of the controls that exist, not a stylesheet. The source of truth is `viz/css/dashboard.css` and `viz/js/`. What the app can do is in [APP.md](APP.md).
+Inventory of the controls that exist, not a stylesheet. The source of truth is `viz/css/dashboard.css` and `viz/js/`. What the app can do is in [APP.md](APP.md). The target behavior of each surface is in [docs/ui/](docs/ui/README.md).
 
-A new control or a later redesign is recorded here first. The code follows this table. New behavior uses the controls that already exist; it does not add a parallel layout or a second visual language.
+A new control or a later redesign is recorded here first. The code follows this table. New behavior uses the controls that already exist; it does not add a parallel layout or a second visual language. Until the implementation lands, this table still lists the current star, fork, `spec-row`, and `dataset-columns`. A redesign that the target picture already names — dataset picker, parameter editor, add list — is added to this table in the same session as the code. The star then stays only for KPI favorites.
 
 | Element | Purpose | Where it sits |
 |---------|---------|----------------|

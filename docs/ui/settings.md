@@ -1,0 +1,25 @@
+# Settings
+
+## Purpose
+
+Set the workplace and the display. Run hyperparameters stay in ParamEditor and presets.
+
+## Modes and states
+
+Edit. Save writes paths and the catalog. Favorites save on each star. Loading reads the stored settings. Error keeps the previous values. The token field never redisplays the secret.
+
+## Data contract
+
+Loads and stores data path, report path, Pareo checkout, eval binary, favorites, default ranking metric per task, chart default, log dock, archive default, seed, repeats, place, remote repos, default branch, dispatch flag, and the search and arm catalog. The token is stored locally and returned only as set or unset.
+
+## Actions
+
+Browse a folder. Save. Star a favorite. Narrow which parameters an algorithm offers for search or as an arm, with default range, list, or levels. Paste or clear a token. Open the remote setup notes.
+
+## Validation
+
+Paths must exist. Each task keeps at least one favorite and at most its cap. The catalog can only narrow the schema. A fresh install offers the current core. Dispatch without a token stays copy-paste. The token file mode is `0600`.
+
+## Building blocks
+
+Path rows, favorite stars, catalog tables, token field. See [remote-setup.md](../remote-setup.md).

@@ -1,8 +1,8 @@
 # APP.md — What this app can do
 
-Overview for new tasks. Flag tables, defaults, and examples: [README.md](README.md). Working rules: [AGENTS.md](AGENTS.md). Technical semantics (SDOstreamclust, metrics, parameters): the thesis in `../sdo/thesis/thesis.tex`. The library itself lives in `../sdo`, not here.
+Overview for new tasks. Flag tables, defaults, and examples: [README.md](README.md). Working rules: [AGENTS.md](AGENTS.md). Target contract, KPI definitions, and UI pictures: [docs/README.md](docs/README.md). Technical semantics (SDOstreamclust, metrics, parameters): the thesis in `../sdo/thesis/thesis.tex`. The library itself lives in `../sdo`, not here.
 
-This document describes the **current state**. When capabilities, run kinds, views, or report artifacts change, update it **in the same session** (see AGENTS.md, "Keep the docs current").
+This document describes the **current state**. When capabilities, run kinds, views, or report artifacts change, update it **in the same session** (see AGENTS.md, "Keep the docs current"). The pages under `docs/` describe the target. Where the two differ, this file is what the binary does today.
 
 ## Purpose
 
@@ -10,7 +10,7 @@ One binary, `sdostream-clust-eval`, evaluates stream clustering and pure outlier
 
 The default algorithm is **SDOstream-clust** (path dependency `../sdo`). `--task outlier` starts **SDOstream** without clustering and ranks `outlier-roc-auc` by default. The same CLI can instead score the baselines **DBSTREAM**, **DenStream**, and **CluStream** for clustering (`--baseline`). The app does not train the models as a library and does not change the library API.
 
-Input: `@data` with comma-separated floats, last column = class. A column named `time` or `timestamp` is the clock for SDOstream and SDOstream-clust and is not a feature. Without that column the index is `1 … n`. After load, each remaining feature column is min-max scaled to `[0, 1]`. Class `−1` counts as noise and drops out of ARI, NMI, and purity. Cuts under `external/` come from the data tree (`providers/fetch.py`); the dashboard lists them when that folder exists.
+Input: `@data` with comma-separated floats, last column = class. A column named `time` or `timestamp` is the clock for SDOstream and SDOstream-clust and is not a feature. Without that column the index is `1 … n`. After load, each remaining feature column is min-max scaled to `[0, 1]`. Score point sets and label roles: [docs/protocol.md](docs/protocol.md). Cuts under `external/` come from the data tree (`providers/fetch.py`); the dashboard lists them when that folder exists.
 
 ## Three run kinds
 
@@ -18,13 +18,13 @@ The same CLI, distinguished by flags:
 
 1. **Single evaluation** (no `--search` and no `--experiment`). One `--file` or one `--glob` over a family. Fixed hyperparameters. Writes a summary, SVG plots, and optionally the scatter player. `--flat-summary` is the one-shot contract for an external driver: one `--file`, no search, and an extra copy of the aggregated `summary.csv` at `--out-dir/summary.csv`. Nested reports stay under the dataset path.
 2. **Hyperparameter search** (`--search grid|random|tpe|de`). Lists and ranges are allowed only here. No SVGs, no prediction CSV, no scatter. Ranking uses `--metric` (default `ari`); for a glob, the mean over the files. `--n-trials` lies in `1..=10000`. A grid stops above 1_000_000 combinations. TPE and DE stop before `--n-trials` once the KPI reaches its upper bound (currently 1 for every ranking metric), and optionally by patience or plateau. With `--n-repeats` above `--repeat-prune-after` (default 2), they skip the remaining repeats of a trial once the optimistic n-repeat KPI cannot beat the current best; `--repeat-prune false` turns that off. A pruned trial keeps a pessimistic KPI: missing seeds are filled with the metric floor. `search.csv` records `repeats_done` and `repeat_pruned`.
-3. **Experiment** (`--experiment`). Compares arms (SDO and/or baselines) on one dataset: search budget, seeds, aggregators (including penalized-median, CVaR). `--n-experiments` repeats the validation search and the test with shifted search and model seeds (`run-<r>/` once there is more than one run). Artifacts live in their own experiment folder (`budget.csv`, seed tables), not in the search slot of a single run.
+3. **Experiment** (`--experiment`). Compares arms (SDO and/or baselines) on one dataset: search budget, seeds, and the repeat aggregator from [docs/aggregation.md](docs/aggregation.md). `--n-experiments` repeats the validation search and the test with shifted search and model seeds (`run-<r>/` once there is more than one run). Artifacts live in their own experiment folder (`budget.csv`, seed tables), not in the search slot of a single run.
 
 Shell loops: `scripts/run_synthetic.sh` (every family under `synthetic/`) and `scripts/run_example_real.sh` (`example/`, `real/`, and `external/`). Extra flags are forwarded. Outlier cuts under `external/` need `--task outlier`.
 
 ## What a run measures and writes
 
-External scores on points whose true class is not `−1`: **ARI**, **NMI**, **purity**, **homogeneity**, **completeness**, **V-measure**, **macro-F1**, **AMI**, plus **temporal silhouette** (can be turned off). **Point-level CMM** uses every point, with noise and unassigned predictions counted wrong and a half-life `--cmm-horizon` (default 1000). **Horizon means** (`h_*`) average the same scores over tumbling blocks of `--horizon` (default 1000); a single run also writes `horizon.csv`. The last `--window` rows still add ARI/NMI/purity only. `--score-offset` drops the first points from these scores; the model still sees them. Outlier ranking adds **precision at the true outlier count** and **TPR at `--outlier-fpr`** (default 0.01) next to ROC-AUC and average precision.
+Scores, point sets, and score parameters: [docs/kpis/clustering.md](docs/kpis/clustering.md) and [docs/kpis/outlier.md](docs/kpis/outlier.md). Repeat and ratio operators: [docs/aggregation.md](docs/aggregation.md). A single run writes `horizon.csv`. **Today** the last `--window` rows still add only ARI, NMI, and purity, and the one-shot summary still stores the median of the quality columns.
 
 | Artifact | When |
 |----------|------|
@@ -57,5 +57,7 @@ Static dashboard, English, no npm. Server: `python3 scripts/viz_server.py` → `
 | `#settings` | Paths for data and reports. KPI favorites are their own section: a star per Clustering KPI (at most 5) and per Outlier KPI (at most 3) |
 
 The navigation has four links: Evaluation, Reports, Visualization, Settings. The hashes above stay as modes of those four surfaces.
+
+The target pictures, including the Pareo report, the dataset picker, and the add list, are in [docs/ui/](docs/ui/README.md). They are not implemented yet.
 
 A new flag, a new metric, or a new scatter field must hit the CLI, the run, the report, **and** the view that displays the value. The couplings are in [AGENTS.md](AGENTS.md).

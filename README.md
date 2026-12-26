@@ -2,6 +2,8 @@
 
 Rust CLI that evaluates [`SdoStreamClust`](https://github.com/5imonk/sdo) on ARFF stream datasets and writes a static report (tables + SVG plots). This orphan branch contains **only** the eval tooling; the library lives in the main `sdo` tree (GitHub or a local sibling checkout).
 
+This page describes the current binary. The target contract, including KPI definitions and UI pictures, is [docs/README.md](docs/README.md).
+
 Datasets live **outside** this tree (default `../data` next to `sdo-eval/`). Generated reports go under `out/` (gitignored), **mirroring the dataset path**.
 
 Example: `--out-dir out --glob 'synthetic/sequential_clean/*.arff'` writes to  
@@ -155,31 +157,15 @@ Plots and summaries are stored under `--out-dir` plus a path derived from the in
 
 ### Metrics
 
-Computed on points with **true class ≠ −1**:
+Definitions, point sets, rankability, and score parameters: [docs/kpis/clustering.md](docs/kpis/clustering.md) and [docs/kpis/outlier.md](docs/kpis/outlier.md). Repeat and ratio operators: [docs/aggregation.md](docs/aggregation.md).
 
-| Column | Meaning |
-|--------|---------|
-| `ari` | Adjusted Rand Index (sklearn-style) |
-| `nmi` | Normalized mutual information (arithmetic mean of entropies) |
-| `purity` | Majority-class fraction per predicted cluster |
-| `homogeneity`, `completeness`, `v_measure` | sklearn-style. V-measure is the harmonic mean and the rankable one (`--metric v-measure`) |
-| `macro_f1` | Macro-F1 after mapping each predicted cluster to its majority true class |
-| `ami` | Adjusted mutual information, arithmetic normalisation (`--metric ami`) |
-| `cmm` | Point-level Cluster Mapping Measure. Weight halves every `--cmm-horizon` points (default 1000; `0` is uniform). Noise and unassigned predictions are never correct. This is not the micro-cluster CMM from MOA |
-| `h_*` | Mean of the same scores over tumbling blocks of `--horizon` points (default 1000; `0` is one block). A short remainder is kept from two points. `horizon.csv` on a single run or a materialized trial lists each block |
-| `ts` | Temporal Silhouette of the predicted labels (internal; unassigned points dropped). Window `--ts-window` (100), neighbors `--ts-neighbors` (1000), arrival weight `--ts-sigma` (1). Skip with `--compute-ts false` (then `--metric ts` is invalid outside an experiment). In an experiment, validation computes TS only when the validation metric is `ts`; the test step uses `--compute-ts` |
-| `n_eval` | Points used after dropping true noise |
-| `n_pred_clusters` / `n_true_clusters` | Unique labels on those points |
-| `n_unassigned` | Predicted `UNASSIGNED_LABEL` (−1) from the model |
-| `window_*` | ARI, NMI, and purity on the **last `--window` rows** (default 1000; `--window 0` disables) |
-| `outlier_p_at_k` | Precision among the top `k` scores, `k` = number of finite noise labels |
-| `outlier_tpr_at_fpr` | Highest true-positive rate whose false-positive rate is ≤ `--outlier-fpr` (default 0.01) |
+Current columns: `ari`, `nmi`, `purity`, `homogeneity`, `completeness`, `v_measure`, `macro_f1`, `ami`, `cmm`, `ts`, the matching `h_*` means, `n_eval`, `n_pred_clusters`, `n_true_clusters`, `n_unassigned`, `window_ari`, `window_nmi`, `window_purity`, `outlier_roc_auc`, `outlier_ap`, `outlier_p_at_k`, `outlier_tpr_at_fpr`, and the `h_outlier_*` means. A single run writes `horizon.csv`.
 
-High purity with low ARI usually means over-clustering (many predicted IDs inside each true class).
+**Today** the last `--window` rows still add only ARI, NMI, and purity. The one-shot `summary.csv` still stores the median of the quality columns and the mean of `elapsed_s`.
 
 ## Hyperparameters
 
-Defaults match a first clustering pass, not a paper grid search.
+Parameter meaning, dependencies, and the baseline fields: [docs/algorithms/](docs/algorithms/sdostream-c.md). Defaults match a first clustering pass, not a paper grid search.
 
 | Flag | Default | Role |
 |------|---------|------|
@@ -196,8 +182,8 @@ Defaults match a first clustering pass, not a paper grid search.
 | `--max-weight` | 2.0 | Sampling asymptotic max weight (`w(p) → max_weight`) |
 | `--observe-neutral-ratio` | 1.0 | Observe density ratio `r` where `w(o) = 1` |
 | `--observe-max-weight` | 2.0 | Observe asymptotic max weight (`w(o) → max_weight`) |
-| `--ratio-agg` | `geometric-mean` | Sampling aggregation of neighbor ratios `d / cutoff_x` into `r`: `max`, `min`, `mean`, `median`, `geometric-mean` |
-| `--observe-ratio-agg` | `geometric-mean` | Observe aggregation of neighbor ratios `d / cutoff_x` into `r` (same set) |
+| `--ratio-agg` | `geometric-mean` | Sampling aggregation of neighbor ratios. Operators: [docs/aggregation.md](docs/aggregation.md) |
+| `--observe-ratio-agg` | `geometric-mean` | Observe aggregation of neighbor ratios. Same operators |
 | `--batch-mode` | `parallel` | Or `incremental` (evaluation and `--search`) |
 | `--chunk-size` | 16 | Used with `--batch-mode parallel` |
 | `--window` | 1000 | Trailing window for extra metrics **and** the scatter player (last-N points; `--window 0` shows all) |
@@ -245,7 +231,7 @@ Then open `out/example/concept_drift/index.html` or `concept_drift_scatter.html`
 
 A one-shot run is one invocation, one parameterization, no `--search`, and no `--experiment`. `--n-repeats` only repeats seeds inside that one run. Nested reports stay under `--out-dir/<dataset>/trials/trial-eN/`. `--flat-summary` additionally copies the aggregated `summary.csv` to `--out-dir/summary.csv`, so a driver can read `{out_dir}/summary.csv` without the dataset path.
 
-`--metric` is irrelevant for that reader: it names two columns in `summary.csv`, for example `h_ami` and `h_ari`, or `h_ami` and `elapsed_s`. With `--n-repeats` above 1 the file still has one data row. Quality columns are the median across seeds; `elapsed_s` is the mean. `--repeat-agg` does not rewrite those cells. A driver that trusts this aggregation (`source=eval`) must treat `sense: min` as outside its own sense-aware reducers. `n/a` is not a finite KPI (`ts` is `n/a` when `--compute-ts false`). `--glob` is not part of this contract: `summary.csv` then has one row per ARFF.
+`--metric` is irrelevant for that reader: it names two columns in `summary.csv`, for example `h_ami` and `h_ari`, or `h_ami` and `elapsed_s`. With `--n-repeats` above 1 the file still has one data row. **Today** quality columns are the median across seeds and `elapsed_s` is the mean; `--repeat-agg` does not rewrite those cells. The target one-shot follows `--repeat-agg`; see [docs/protocol.md](docs/protocol.md). A driver that trusts this aggregation (`source=eval`) must treat `sense: min` as outside its own sense-aware reducers. `n/a` is not a finite KPI (`ts` is `n/a` when `--compute-ts false`). `--glob` is not part of this contract: `summary.csv` then has one row per ARFF.
 
 When the driver starts the binary with cwd = trial directory, pass an absolute `--data-dir`. `--out-dir {out_dir}` is the trial directory.
 

@@ -1,0 +1,39 @@
+# UI target pictures
+
+Each page below has the same six parts: purpose, modes and states, data contract, actions, validation, and shared building blocks.
+
+The navigation stays four areas: Evaluation, Reports, Visualization, Settings. Pareo report is a Reports chip.
+
+| Surface | Page |
+|---------|------|
+| Evaluation, trial | [evaluation-trial.md](evaluation-trial.md) |
+| Evaluation, analysis | [evaluation-analysis.md](evaluation-analysis.md) |
+| Evaluation, search | [evaluation-search.md](evaluation-search.md) |
+| Evaluation, experiment | [evaluation-experiment.md](evaluation-experiment.md) |
+| Evaluation, Pareo | [evaluation-pareo.md](evaluation-pareo.md) |
+| Reports, runs | [reports-runs.md](reports-runs.md) |
+| Reports, experiments | [reports-experiments.md](reports-experiments.md) |
+| Reports, search space | [reports-searchspace.md](reports-searchspace.md) |
+| Reports, Pareo | [reports-pareo.md](reports-pareo.md) |
+| Visualization | [visualization-observer.md](visualization-observer.md) |
+| Settings | [settings.md](settings.md) |
+
+## Shared building blocks
+
+**ParamEditor.** One modal for every algorithm and study. Modes: fixed, search, read-only, bulk. A redundant field stays visible and grey, with the reason. The start form shows a short line and opens this modal.
+
+**DatasetPicker.** Collapsed, it shows only the current choice. Expanded, the groups `real`, `synthetic`, `example`, and `external` fold, then families, and for Pareo the files. A filter narrows the rows. The list scrolls in a fixed height. Groups that contain the current choice may start open. Evaluation may select a folder. Pareo selects one file.
+
+**Add list.** Search, Pareo, and experiment show only the chosen dimensions. Add puts a parameter on the list. Range, list, log, or arm levels sit on that row. Remove makes it fixed again. A new search or study starts with the core offer already added. The star stays for KPI favorites only.
+
+**KPI table.** Columns follow the task catalog. Favorites shorten the first view.
+
+**Charts.** One parameterization per mask. Labels and legends stay outside the plot. Plot height stays fixed. More than four legend entries collapse to `+N`. Long names are shortened, not rotated.
+
+**Log dock.** Fixed at the bottom. Height is draggable. Scroll stays put unless the reader is at the end. Copy, clear the view, download. The server keeps the buffer across view changes.
+
+**Confirm modal.** Overwrite, delete, and new seeds use the existing modal.
+
+## System states
+
+Every surface has loading, empty, error, and offline. Offline means the local server did not answer. A remote view that cannot reach GitHub says so and keeps the last pulled catalog.

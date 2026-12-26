@@ -1,0 +1,25 @@
+# Evaluation, experiment
+
+## Purpose
+
+Compare arms on a validation search and a held-out test.
+
+## Modes and states
+
+Create. Bulk is the arm list, not a table selection. Outlier experiments use this same page.
+
+## Data contract
+
+Loads algorithms, schema, and the arm catalog from Settings. Start writes an experiment. Each arm points at search and test runs.
+
+## Actions
+
+Choose datasets, validation fraction, and ranking metric. Add algorithm arms. Add factors: a parameter plus its levels or value list. Open ParamEditor for the fixed values of an arm. Start, stop, preset, remote.
+
+## Validation
+
+At least one arm. An outlier arm is SDOstream. A factor needs at least two levels. A parameter that Settings do not mark arm-capable cannot be added. Forks beside individual switches are not part of this picture.
+
+## Building blocks
+
+DatasetPicker, ParamEditor, add list for arms and factors, log dock.

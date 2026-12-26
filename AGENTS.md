@@ -1,6 +1,6 @@
 # AGENTS.md — Notes for agents and contributors
 
-Short context for work in this workspace. What the app can do, and which run kinds, views, and artifacts exist: [APP.md](APP.md) — read that before guessing a task from the diff alone. User entry (flags, defaults, examples): [README.md](README.md). Library and thesis: sibling checkout `../sdo`.
+Short context for work in this workspace. What the app can do, and which run kinds, views, and artifacts exist: [APP.md](APP.md) — read that before guessing a task from the diff alone. User entry (flags, defaults, examples): [README.md](README.md). The target contract, including UI pictures: [docs/README.md](docs/README.md). Library and thesis: sibling checkout `../sdo`.
 
 ## Repo and branch
 
@@ -40,6 +40,7 @@ sdo-eval/
 ├── viz/         # dashboard (vanilla JS)
 ├── scripts/     # viz server, synthetic/real runners, CI helpers
 ├── ci/          # scenario drafts for GitHub Actions
+├── docs/        # target contract: algorithms, KPIs, protocol, UI pictures
 ├── tests/
 └── out/         # gitignored reports; path mirrors the dataset
 ```
@@ -57,6 +58,12 @@ Wall-clock Criterion runs and the phase profile live on `benches/standalone` (`.
 
 The technical source is the LaTeX thesis in the **sdo** repo: [`../sdo/thesis/thesis.tex`](../sdo/thesis/thesis.tex) (bibliography: `thesis.bib`). Look up semantics, formulas, and reasons (SDOstreamclust, metrics, parameters, evaluation) there before assuming how the implementation works. Code in `../sdo` and this eval CLI can diverge from the thesis; when they disagree, check the code as it is and do not silently "correct" the divergence.
 
+## Read the target before a visible change
+
+Before a change that the user can see, read the matching page under [docs/](docs/README.md): the algorithm, the KPI or aggregation page, the protocol, the artifacts, or the UI picture of that surface and mode. If the change contradicts that page, challenge the contradiction first. Do not patch one surface and leave the target behind. Update the target, the algorithm page, and [DESIGN.md](DESIGN.md) in the same session.
+
+The running code may still differ from `docs/`. Until the implementation lands, [APP.md](APP.md) and [README.md](README.md) describe the current binary. A new behavior follows the target, not the old star, fork, or dataset list.
+
 ## Keep every surface in sync
 
 An instruction often names only one place (a CLI flag, one view, one plot). The same meaning almost always sits on several surfaces. Before finishing, **search every affected place in the current code and change it too**, even if the request named only one.
@@ -69,7 +76,7 @@ Align a new surface with [DESIGN.md](DESIGN.md). A new control or a later redesi
 | Run logic | `src/experiment.rs`, `grid.rs`, `tpe_search.rs`, `baselines/` |
 | Reports | `src/report.rs` — `summary.csv` / `summary.md` / `index.html`, search CSVs |
 | Scatter | `src/scatter.rs` and the player in `viz/js/views/viz.js` |
-| Dashboard | `viz/index.html`, `viz/js/views/{run,results,viz,searchspace,experiments}.js`, `viz/js/params.js`, [DESIGN.md](DESIGN.md) |
+| Dashboard | `viz/index.html`, `viz/js/views/{run,results,viz,searchspace,experiments,pareo,settings}.js`, `viz/js/params.js`, [DESIGN.md](DESIGN.md), [docs/ui/](docs/ui/README.md) |
 | Server | `scripts/viz_server.py` (one run, `out/`, form state) |
 | Shell runs | `scripts/run_synthetic.sh`, `scripts/run_example_real.sh` (`example/`, `real/`, `external/`) |
 
@@ -88,9 +95,9 @@ A new or changed dashboard parameter gets a `param-tip` in the same session (`HE
 
 When a change is visible to the user (flags, defaults, report files, dashboard behavior, data layout), update [README.md](README.md) to the current state **in the same session** (tables, examples, dashboard section). Doc-only is fine when the code is already ahead.
 
-[APP.md](APP.md) is the capability overview for new tasks (run kinds, metrics, artifacts, dashboard views). Update it as soon as what the app can do, or which surfaces and report files exist, changes — not only when a flag default moves. Plain flag defaults and examples stay in the README.
+[APP.md](APP.md) is the capability overview for new tasks (run kinds, artifacts, dashboard views). KPI and aggregator definitions live in `docs/`. Update APP as soon as what the app can do, or which surfaces and report files exist, changes — not only when a flag default moves. Plain flag defaults and examples stay in the README. A target change updates the matching page under `docs/` in the same session.
 
-Small local fixes (typos, private help with no effect on the CLI, reports, or `viz/`) do not need a doc pass. No new Markdown files unless explicitly requested.
+Small local fixes (typos, private help with no effect on the CLI, reports, or `viz/`) do not need a doc pass. New Markdown outside `docs/` still needs an explicit request. A change to a documented target updates that page in `docs/`.
 
 ## Library
 
