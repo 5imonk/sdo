@@ -686,13 +686,44 @@ pub fn scores_after(y_true: &[i64], y_pred: &[i64], offset: usize) -> ClusterSco
     scores(&y_true[start..], &y_pred[start..])
 }
 
-/// Rolling window of the last `window` points (or all if shorter), noise-filtered.
-pub fn window_scores(y_true: &[i64], y_pred: &[i64], window: usize) -> Option<ClusterScores> {
-    if window == 0 || y_true.is_empty() {
+/// Inclusive range of the last `window` points of the scored suffix.
+/// `score-offset` is applied first. `window = 0` turns the window off.
+pub fn window_bounds(n: usize, score_offset: usize, window: usize) -> Option<(usize, usize)> {
+    if window == 0 || n == 0 {
         return None;
     }
-    let start = y_true.len().saturating_sub(window);
-    Some(scores(&y_true[start..], &y_pred[start..]))
+    let suffix_start = score_offset.min(n);
+    let suffix_len = n.saturating_sub(suffix_start);
+    if suffix_len == 0 {
+        return None;
+    }
+    let take = window.min(suffix_len);
+    Some((n - take, n))
+}
+
+/// Scores of the last `window` points of the scored suffix.
+pub fn window_scores(
+    y_true: &[i64],
+    y_pred: &[i64],
+    window: usize,
+    score_offset: usize,
+) -> Option<ClusterScores> {
+    let n = y_true.len().min(y_pred.len());
+    let (start, end) = window_bounds(n, score_offset, window)?;
+    Some(scores(&y_true[start..end], &y_pred[start..end]))
+}
+
+/// Outlier scores of the same window on the scored suffix.
+pub fn window_outlier(
+    y_true: &[i64],
+    ranking: &[f64],
+    window: usize,
+    score_offset: usize,
+    fpr: f64,
+) -> Option<OutlierDetection> {
+    let n = y_true.len().min(ranking.len());
+    let (start, end) = window_bounds(n, score_offset, window)?;
+    Some(outlier_detection(&y_true[start..end], &ranking[start..end], fpr))
 }
 
 /// Parameters of the Temporal Silhouette (Iglesias Vázquez et al., 2023).
@@ -1034,6 +1065,20 @@ mod tests {
         let empty = scores_after(&y_true, &y_pred, 4);
         assert_eq!(empty.n_eval, 0);
         assert!(!empty.ari.is_finite());
+    }
+
+    #[test]
+    fn window_uses_the_scored_suffix() {
+        let y_true = [0, 0, 1, 1, 0];
+        let y_pred = [0, 1, 1, 1, 0];
+        let (start, end) = window_bounds(5, 2, 2).unwrap();
+        assert_eq!((start, end), (3, 5));
+        let win = window_scores(&y_true, &y_pred, 2, 2).unwrap();
+        assert_eq!(win.n_eval, 2);
+        assert!(window_scores(&y_true, &y_pred, 0, 0).is_none());
+        let outlier = window_outlier(&[-1, 0, -1, 0, -1], &[0.9, 0.1, 0.8, 0.2, 0.7], 2, 1, 0.01)
+            .unwrap();
+        assert!(outlier.roc_auc.is_finite());
     }
 
     #[test]

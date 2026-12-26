@@ -1,11 +1,19 @@
 use crate::baselines::StreamCluster;
 
 /// Predict the current model, then learn the point. One label per row.
-pub fn prequential(model: &mut dyn StreamCluster, features: &[f64], width: usize) -> Vec<i64> {
-    let mut labels = Vec::with_capacity(features.len() / width.max(1));
-    for row in features.chunks_exact(width) {
+/// `times` is the shared stream clock. An empty clock falls back to `1 … n`.
+pub fn prequential(
+    model: &mut dyn StreamCluster,
+    features: &[f64],
+    width: usize,
+    times: &[f64],
+) -> Vec<i64> {
+    let rows = features.len() / width.max(1);
+    let mut labels = Vec::with_capacity(rows);
+    for (index, row) in features.chunks_exact(width).enumerate() {
         let label = model.predict_one(row);
-        model.learn_one(row);
+        let time = times.get(index).copied().unwrap_or((index + 1) as f64);
+        model.learn_at(row, time);
         labels.push(label);
     }
     labels
@@ -25,7 +33,8 @@ mod tests {
     ) -> anyhow::Result<crate::metrics::ClusterScores> {
         let mut table = load_arff(path)?;
         scale_features_unit_box(&mut table);
-        let predicted = prequential(model, &table.features, table.n_features);
+        let times = crate::arff::stream_times(table.times.as_deref(), table.n_rows);
+        let predicted = prequential(model, &table.features, table.n_features, &times);
         Ok(scores_after(&table.labels, &predicted, score_offset))
     }
 

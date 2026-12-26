@@ -44,6 +44,6 @@ A redundant parameter stays visible in the editor, greyed out, with the reason. 
 
 A fresh search offers `k`, `x`, `rho`, `t`, `target-sampling-rate`, `chi`, and `zeta` already on the add list. Settings may narrow what can be added. They cannot invent a flag the schema does not have.
 
-## Today
+## Editor
 
-The dashboard stores these fields in one flat list with the other algorithms. Search ranges use a star on every row. The target editor is one parameter class and one modal for this algorithm.
+The dashboard reads this class from the schema. Trial values open in ParamEditor. A search starts with the core offer on the add list.

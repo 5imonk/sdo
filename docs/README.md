@@ -1,6 +1,6 @@
 # Target contract
 
-These pages are the target picture for `sdo-eval`. The running CLI and dashboard still follow [APP.md](../APP.md) and [README.md](../README.md) until the implementation lands. Where a page says **today**, that sentence describes the current binary. Everything else is the contract the next implementation must meet.
+These pages are the contract for `sdo-eval`. [APP.md](../APP.md) and [README.md](../README.md) describe the running binary.
 
 The thesis in `../sdo` is the starting point, not this contract. Baselines stay in this tree.
 

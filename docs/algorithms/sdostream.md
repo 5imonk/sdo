@@ -48,6 +48,6 @@ A fresh search offers `k`, `x`, `rho`, `t`, `target-sampling-rate`, and `outlier
 - `weighted-observe` off makes the observe curve redundant. A Pareo study must write these switches into `eval.args`, otherwise the run keeps the default `weighted-observe = false` and a searched observe curve does nothing.
 - `outlier-score = absolute` makes `outlier-ref-ratio` redundant unless `label-outliers` is on.
 
-## Today
+## Reports
 
-Outlier search, experiment, and reports are not yet as complete as clustering. The target is the same slots, the same aggregation, and the same report pages, with the outlier KPI catalog.
+Outlier search, experiment, and reports use the same slots, aggregation, and report pages as clustering, with the outlier KPI catalog.

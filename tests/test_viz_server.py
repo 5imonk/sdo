@@ -294,6 +294,7 @@ class PareoScenarioTests(unittest.TestCase):
         args = doc["eval"]["args"]
         self.assertEqual(args[args.index("--seed") + 1], "{seed}")
         self.assertEqual(args[args.index("--n-repeats") + 1], "1")
+        self.assertEqual(args[args.index("--weighted-observe") + 1], "false")
         self.assertIn("--flat-summary", args)
         self.assertEqual(args.count("--file"), 1)
         self.assertNotIn("--search", args)

@@ -1,4 +1,5 @@
 import { el } from "../charts.js";
+import { loadCsv } from "../csv.js";
 import { favoriteEntries, loadFavorites } from "../kpis.js";
 import { VIZ_MODES, viewTitle } from "../modes.js";
 import { paramLine } from "../params.js";
@@ -33,7 +34,9 @@ export async function mount(root) {
   const playable = reports
     .map((report) => ({
       report,
-      trials: (report.trials || []).filter((row) => (row.scatters || []).length),
+      trials: (report.trials || []).filter(
+        (row) => (row.scatters || []).length || classifyReport(report).algorithm === "sdostream" || report.task === "outlier"
+      ),
     }))
     .filter((item) => item.trials.length);
 
@@ -95,7 +98,7 @@ export async function mount(root) {
   }
 
   function isOutlierReport(report, trial) {
-    if (classifyReport(report.id).algorithm === "sdostream") return true;
+    if (classifyReport(report).algorithm === "sdostream") return true;
     const algorithm = trial?.algorithm || report.replay?.algorithm;
     return algorithm === "sdostream" || trial?.task === "outlier";
   }
@@ -156,7 +159,13 @@ export async function mount(root) {
     }
     params.textContent = paramLine(trial, item.report.replay, "   ");
     const scatter = trial?.scatters?.[0];
-    frame.src = scatter ? `/${scatter}` : "about:blank";
+    if (isOutlierReport(item.report, trial) && !scatter) {
+      frame.hidden = true;
+      paintOutlierView(params, trial, item.report);
+    } else {
+      frame.hidden = false;
+      frame.src = scatter ? `/${scatter}` : "about:blank";
+    }
     rememberViz(item.report.id, trial?.trial ?? "");
   }
 
@@ -203,5 +212,84 @@ function fmt(value) {
   if (value == null || value === "") return "–";
   const n = Number(value);
   return Number.isFinite(n) ? n.toFixed(3) : "–";
+}
+
+async function paintOutlierView(host, trial, report) {
+  host.replaceChildren(
+    el("div", { className: "meta", text: "Outlier run: score, label, and threshold. No observer canvas." })
+  );
+  const summaryPath = trial?.summary || report.summary;
+  if (!summaryPath) {
+    host.appendChild(
+      el("div", {
+        className: "meta",
+        text: `ROC-AUC ${fmt(metricValue(trial, "outlier_roc_auc"))} · AP ${fmt(metricValue(trial, "outlier_ap"))}`,
+      })
+    );
+    return;
+  }
+  try {
+    const summary = await loadCsv(`/${summaryPath}`);
+    const row = summary.rows[0] || {};
+    const horizonPath = String(summaryPath).replace(/(?:summary|scores)\.csv$/, "horizon.csv");
+    let horizon = { rows: [] };
+    try {
+      horizon = await loadCsv(`/${horizonPath}`);
+    } catch {
+      /* optional */
+    }
+    host.append(
+      el("div", {
+        className: "meta",
+        text: `ROC-AUC ${fmt(row.outlier_roc_auc)} · AP ${fmt(row.outlier_ap)} · threshold FPR ${fmt(row.outlier_fpr ?? report.replay?.outlier_fpr)}`,
+      }),
+      el("div", {
+        className: "meta",
+        text: `true outliers ${row.n_noise_true ?? "–"} · unassigned ${row.n_unassigned ?? "–"}`,
+      })
+    );
+    const predictionPath = (report.predictions || [])[0];
+    if (predictionPath) {
+      try {
+        const points = await loadCsv(`/${predictionPath}`);
+        const table = el("table");
+        table.appendChild(
+          el("tr", {}, ["index", "score", "label", "threshold"].map((key) => el("th", { text: key })))
+        );
+        const threshold = row.outlier_fpr ?? report.replay?.outlier_fpr ?? "";
+        for (const item of points.rows.slice(0, 80)) {
+          table.appendChild(
+            el("tr", {}, [
+              el("td", { text: item.index ?? "" }),
+              el("td", { text: fmt(item.score) }),
+              el("td", { text: item.y_pred ?? item.y_true ?? item.label ?? "" }),
+              el("td", { text: String(threshold) }),
+            ])
+          );
+        }
+        host.appendChild(el("div", { className: "table-wrap" }, [table]));
+      } catch {
+        /* optional stream */
+      }
+    }
+    if (horizon.rows.length) {
+      const table = el("table");
+      table.appendChild(
+        el("tr", {}, ["block", "outlier_roc_auc", "outlier_ap"].map((key) => el("th", { text: key })))
+      );
+      for (const item of horizon.rows.slice(0, 40)) {
+        table.appendChild(
+          el("tr", {}, [
+            el("td", { text: item.end ?? item.block ?? item.t ?? "" }),
+            el("td", { text: fmt(item.outlier_roc_auc) }),
+            el("td", { text: fmt(item.outlier_ap) }),
+          ])
+        );
+      }
+      host.appendChild(el("div", { className: "table-wrap" }, [table]));
+    }
+  } catch (err) {
+    host.appendChild(el("div", { className: "msg warn", text: String(err) }));
+  }
 }
 

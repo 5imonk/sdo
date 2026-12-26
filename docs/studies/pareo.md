@@ -37,9 +37,9 @@ The same add list as the optimizer. A new study starts with the core parameters 
 
 The log toggle writes `log_range` or `log_int`, default base 2. The dashboard treats `log_int` as reaching every integer in the declared interval. Pareo already allows every integer in `[lo, hi]`.
 
-## Today
+## Writer
 
-The writer already emits v2 seeds and `source=pareo`. `eval.csv` is still `summary.csv`. `eval.args` does not yet carry the trial switches, so `weighted-observe` stays at the evaluation default. The dashboard does not call `gh`. There is no Pareo report chip yet.
+The writer emits v2 seeds and `source=pareo`. `eval.csv` is still `summary.csv`. `eval.args` carries the trial switches, including `weighted-observe`. The Pareo report is a Reports chip. Dispatch runs only when Settings store a token and turn dispatch on.
 
 ## Start
 

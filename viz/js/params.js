@@ -331,7 +331,7 @@ export const HELP = {
   e: "Minimum size of a connected component before it becomes a cluster.",
   "chi-buffer": "Extra ranks above chi, only as edge candidates. (0, 1) is a fraction of chi; an integer ≥ 0 is a count. Unused at zeta = 1. Search uses only the fraction.",
   seed: "Model seed of the first run. Further repeats use seed+1, seed+2, …",
-  "n-repeats": "How often the same parameters run. The trial figure is the median. TPE and DE may skip the remaining repeats of a weak trial; see repeat-prune.",
+  "n-repeats": "How often the same parameters run. The trial figure is --repeat-agg, default penalized-median. TPE and DE may skip the remaining repeats of a weak trial; see repeat-prune.",
   window: "Last this many scored points for window ARI, NMI, and purity, and for the tail in the scatter. Default 1000. 0 turns that tail off. Not the horizon means (horizon) and not the temporal-silhouette window (ts-window).",
   "score-offset": "This many points at the start are left out of the scores and of the temporal silhouette. Default 0. The model still sees them. Not the last-window (window) and not the horizon block (horizon).",
   horizon: "Tumbling block length for every horizon mean (h-*). 0 scores the whole slice as one block. Default 1000. Not the last-window (window), not the CMM half-life (cmm-horizon), and not ts-window.",
@@ -398,7 +398,7 @@ export const HELP = {
   "repeat-prune": "On by default for TPE and DE. After repeat-prune-after seeds, skip the remaining repeats when even the optimistic n-repeat KPI cannot beat the current best. Off runs every seed. Not used by grid or random.",
   "repeat-prune-after": "Completed repeats before repeat-prune may skip the rest. Default 2. Must be at least 1. The check stays off while n-repeats is not above this value.",
   viz: "viz writes the scatter; no-viz leaves it out. A search never writes a scatter.",
-  file: "Which evaluated ARFF the tables and charts score. all files keeps the mean across the glob. Random, grid, and a single evaluation use the same trial on every file. TPE and DE search each file on its own, so the trial numbers belong to the chosen file. Default all files, except TPE and DE which start on the first file. In Search space the same choice filters the score, importance, runtime, and correlation views.",
+  file: "Which evaluated ARFF the tables and charts score. all files keeps the mean across the glob. Every search method ranks that mean unless one file is selected. In Search space the same choice filters the score, importance, runtime, and correlation views.",
   place: "Keeps local reports, remote CI reports, or both. Default all. The Report or Search field still names local or remote for the chosen row.",
   preset: "Lists saved parameterizations of this Evaluation mode and loads the chosen one, including datasets and the Clustering or Outlier memory. A preset from another mode does not appear here. Loading switches Local or Remote to the place where it was saved. Save writes the current page; if no preset is loaded, a dialog asks for the name. Letters, digits, dot, underscore, hyphen. New clears the loaded name and leaves the form; the next Save asks for a new name. Not the Remote scenario name.",
   "pareo-file": "One ARFF for this study. A folder or glob is rejected. Default is the first listed file when none is stored.",
@@ -568,8 +568,34 @@ function specIsRanged(field, spec, searchOn, params) {
   return !!spec.include;
 }
 
+let SCHEMA = null;
+
+export function setSchema(schema) {
+  SCHEMA = schema;
+}
+
 /** Search ranges only apply while the field's prerequisite holds. The stored mode stays. */
 export function fieldActive(params, key) {
+  if (SCHEMA) {
+    const algo = (SCHEMA.algorithms || []).find((item) => item.name === (params.algorithm || "sdostream-c"));
+    const flag = String(key || "").replaceAll("_", "-");
+    const field = (algo?.fields || []).find((item) => item.name === flag);
+    if (field?.depends_on) {
+      const sampling = params.weighted_sampling !== false;
+      const observe = params.weighted_observe === true;
+      const score = params.outlier_score || "both";
+      const labels = params.label_outliers !== false;
+      const zeta = Number(params.zeta);
+      if (field.depends_on === "weighted-sampling") return sampling;
+      if (field.depends_on === "weighted-observe") return observe;
+      if (field.depends_on === "zeta < 1") return !(zeta >= 1);
+      if (field.depends_on === "relative score, or absolute with label-outliers") {
+        return score !== "absolute" || labels;
+      }
+      if (field.depends_on === "not absolute") return score !== "absolute";
+      if (field.depends_on === "absolute or both") return score !== "relative";
+    }
+  }
   const sampling = params.weighted_sampling !== false;
   const observe = params.weighted_observe === true;
   const score = params.outlier_score || "both";
@@ -583,8 +609,8 @@ export function fieldActive(params, key) {
 
 function specToken(field, spec, searchOn, params) {
   if (specIsRanged(field, spec, searchOn, params)) {
-    if (spec.mode === "list") {
-      return String(spec.list || "")
+    if (params.search === "grid" || spec.mode === "list") {
+      return String(spec.list || spec.value || "")
         .split(",")
         .map((part) => part.trim())
         .filter(Boolean)
@@ -596,7 +622,8 @@ function specToken(field, spec, searchOn, params) {
 }
 
 export function flagArgs(params) {
-  const searchOn = params.search === "random" || params.search === "tpe" || params.search === "de";
+  const searchOn =
+    params.search === "random" || params.search === "tpe" || params.search === "de" || params.search === "grid";
   const args = [];
   if (params.task === "outlier") args.push("--task", "outlier");
   if (params.experiment) {
@@ -615,16 +642,9 @@ export function flagArgs(params) {
     args.push("--baseline", algorithms[0]);
   }
   if (searchOn) {
-    args.push(
-      "--search",
-      params.search,
-      "--n-trials",
-      params.n_trials,
-      "--search-seed",
-      params.search_seed,
-      "--metric",
-      params.metric
-    );
+    args.push("--search", params.search);
+    if (params.search !== "grid") args.push("--n-trials", params.n_trials);
+    args.push("--search-seed", params.search_seed, "--metric", params.metric);
     if (params.search === "random" && params.sample === "sobol") args.push("--sample", "sobol");
     if (params.search === "tpe") {
       args.push(
@@ -668,6 +688,7 @@ export function flagArgs(params) {
       args.push(`--${field.flag}`, specToken(field, spec, searchOn, params));
       if (
         specIsRanged(field, spec, searchOn, params) &&
+        params.search !== "grid" &&
         spec.mode !== "list" &&
         spec.log &&
         !field.integer

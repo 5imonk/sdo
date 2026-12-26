@@ -84,7 +84,7 @@ export async function mount(root) {
     el("div", { className: "view-header" }, [
       el("div", { className: "title-stack" }, [
         viewTitle("Reports", REPORT_MODES, "results"),
-        el("div", { className: "meta", text: "Full runs under trials/; search under search.csv" }),
+        el("div", { className: "meta", text: "How good this run was: scores, horizon, parameters, and protocol." }),
       ]),
     ])
   );
@@ -384,12 +384,7 @@ export async function mount(root) {
   }
 
   function isOutlierReport(report) {
-    return classifyReport(report.id).algorithm === "sdostream";
-  }
-
-  function optimizerReport(report) {
-    const mode = classifyReport(report?.id).mode;
-    return mode === "tpe" || mode === "de";
+    return classifyReport(report).algorithm === "sdostream";
   }
 
   function filteringOneFile() {
@@ -404,17 +399,12 @@ export async function mount(root) {
       fileNote.textContent = "";
       return;
     }
-    const optimizer = optimizerReport(report);
-    if (optimizer) {
-      if (!files.includes(searchFile)) searchFile = files[0];
-    } else if (searchFile !== ALL_FILES && !files.includes(searchFile)) {
+    if (searchFile !== ALL_FILES && !files.includes(searchFile)) {
       searchFile = ALL_FILES;
     } else if (!searchFile) {
       searchFile = ALL_FILES;
     }
-    if (!optimizer) {
-      searchFileSelect.appendChild(el("option", { value: ALL_FILES, text: "all files" }));
-    }
+    searchFileSelect.appendChild(el("option", { value: ALL_FILES, text: "all files" }));
     for (const file of files) {
       searchFileSelect.appendChild(el("option", { value: file, text: file }));
     }
@@ -453,14 +443,14 @@ export async function mount(root) {
   function layoutFor(report) {
     const primary = kpiByKey(report?.replay?.metric || "");
     const clusterOn = Boolean(report) && !isOutlierReport(report);
-    const outlierOn = Boolean(report) && outlierScoresOn(report);
+    const outlierOn = Boolean(report) && isOutlierReport(report);
     fillGroup(clusterGroup, clusterOn ? clusterFavorites : []);
     fillGroup(outlierGroup, outlierOn ? outlierFavorites : []);
     clusterWrap.hidden = !clusterOn;
     outlierWrap.hidden = !outlierOn;
     if (!report || searchReportId === report.id) return;
     searchReportId = report.id;
-    searchFile = optimizerReport(report) ? "" : ALL_FILES;
+    searchFile = ALL_FILES;
     searchFamily = isOutlierReport(report) ? "sdostream" : "sdostream-c";
     rankKey = primary?.key || "";
     const familyItems = favoriteEntries(favorites, searchFamily);
@@ -496,7 +486,7 @@ export async function mount(root) {
     const hasSearch = Boolean(report.search);
     stats.hidden = !(hasActive || einzelRows.length || hasSearch);
     chartRow.hidden = !hasActive;
-    searchWrap.hidden = !hasSearch;
+    searchWrap.hidden = true;
     searchTable.hidden = !hasSearch;
     appendWrap.hidden = !(hasSearch && report.replay?.mode === "random" && !report.archived);
     destroyChart(chart);
@@ -532,7 +522,7 @@ export async function mount(root) {
       let { rows } = await loadCsv(`/${report.summary}`);
       if (stale()) return;
       if (oneFile) rows = rows.filter((row) => sameFile(row.file, searchFile));
-      await paintHorizon(report.summary, horizonCanvas, horizonWrap, oneFile ? searchFile : "");
+      await paintHorizon(report.summary, horizonCanvas, horizonWrap, oneFile ? searchFile : "", rankKey || report.replay?.metric || "");
       if (stale()) return;
       const labels = rows.map((row) => stem(String(row.file || "")));
       const emptyStats = {};
@@ -1140,7 +1130,7 @@ export async function mount(root) {
   async function visualize(report, row, { activate }) {
     if (vizBusy) return;
     const oneFile = filteringOneFile() ? searchFile : "";
-    const targetId = oneFile || targetIdFor(report.id, targets);
+    const targetId = oneFile || targetIdFor(report, targets);
     const target = oneFile ? { id: oneFile } : targets.find((item) => item.id === targetId);
     if (!targetId || !target) {
       say("No dataset for this report.", "warn");
@@ -1264,9 +1254,12 @@ export async function mount(root) {
       preview.textContent = String(err);
     });
   });
-  const remembered = await loadResultsReport();
+  const remembered = sessionStorage.getItem("sdo-open-report") || (await loadResultsReport());
+  sessionStorage.removeItem("sdo-open-report");
   const preferred =
-    (remembered && reports.find((report) => report.id === remembered)) ||
+    (remembered &&
+      (reports.find((report) => report.id === remembered) ||
+        reports.find((report) => report.run_id === remembered || String(report.id).endsWith(remembered)))) ||
     reports.find((report) => !report.archived) ||
     reports[0];
   const shown = fillReports(preferred?.id || "");
@@ -1299,9 +1292,10 @@ function fileLink(path, ready, missing) {
   return el("a", { href: `/${path}`, text: ready, target: "_blank" });
 }
 
-function targetIdFor(reportId, targets) {
+function targetIdFor(report, targets) {
   const ids = new Set(targets.map((item) => item.id));
-  const dataset = classifyReport(reportId).dataset;
+  const reportId = typeof report === "string" ? report : report?.id;
+  const dataset = classifyReport(report).dataset || "";
   const base = String(reportId).replace(/^archive\//, "").replace(/\/(eval|search)\/[^/]+$/, "");
   const parts = base.split("/").filter(Boolean);
   const candidates = dataset ? [dataset] : [];
@@ -1344,13 +1338,13 @@ function replayBody(report, row, targetId, opts) {
       log: false,
     };
   }
-  const info = classifyReport(report.id);
+  const info = classifyReport(report);
   return {
     targets: [targetId],
     search: "off",
     algorithm: info.algorithm || report.replay?.algorithm || "sdostream-c",
     task: info.algorithm === "sdostream" ? "outlier" : "cluster",
-    out_dir: "out",
+    out_dir: report.id,
     seed: String(meta.seed ?? "0"),
     n_repeats: "1",
     n_experiments: "1",
@@ -1439,11 +1433,11 @@ async function reloadReports(previous) {
   return (await res.json()).reports;
 }
 
-async function paintHorizon(summaryPath, canvas, wrap, fileName) {
+async function paintHorizon(summaryPath, canvas, wrap, fileName, metricName) {
   destroyChart(horizonChart);
   horizonChart = null;
   wrap.hidden = true;
-  const path = String(summaryPath || "").replace(/summary\.csv$/, "horizon.csv");
+  const path = String(summaryPath || "").replace(/(?:summary|scores)\.csv$/, "horizon.csv");
   if (!path.endsWith("horizon.csv")) return;
   let rows = [];
   try {
@@ -1463,10 +1457,16 @@ async function paintHorizon(summaryPath, canvas, wrap, fileName) {
   const datasets = [];
   for (const [file, points] of byFile) {
     const byEnd = new Map(points.map((row) => [String(row.end), row]));
-    const ari = ends.map((end) => Number(byEnd.get(end)?.ari));
-    if (ari.some((value) => Number.isFinite(value))) datasets.push({ label: `${file} ARI`, data: ari });
-    const roc = ends.map((end) => Number(byEnd.get(end)?.outlier_roc_auc));
-    if (roc.some((value) => Number.isFinite(value))) datasets.push({ label: `${file} ROC`, data: roc });
+    const metric = metricName || "ari";
+    const column = metric.replace(/^h[-_]/, "").replaceAll("-", "_");
+    const values = ends.map((end) => Number(byEnd.get(end)?.[column] ?? byEnd.get(end)?.[metric]));
+    if (values.some((value) => Number.isFinite(value))) datasets.push({ label: `${file} ${metric}`, data: values });
+    else {
+      const ari = ends.map((end) => Number(byEnd.get(end)?.ari));
+      if (ari.some((value) => Number.isFinite(value))) datasets.push({ label: `${file} ARI`, data: ari });
+      const roc = ends.map((end) => Number(byEnd.get(end)?.outlier_roc_auc));
+      if (roc.some((value) => Number.isFinite(value))) datasets.push({ label: `${file} ROC`, data: roc });
+    }
   }
   if (!datasets.length) return;
   wrap.hidden = false;
@@ -1624,9 +1624,9 @@ function headlineScores(rows, items, kpi) {
   const scores = {};
   const spans = {};
   for (const item of items) {
-    const fromKpi = kpi && kpi[`median_${item.key}`] != null && kpi[`median_${item.key}`] !== "";
+    const fromKpi = kpi && ((kpi[`kpi_${item.key}`] != null && kpi[`kpi_${item.key}`] !== "") || (kpi[item.key] != null && kpi[item.key] !== ""));
     if (fromKpi) {
-      scores[item.key] = kpi[`median_${item.key}`];
+      scores[item.key] = kpi[`kpi_${item.key}`] ?? kpi[item.key];
       spans[item.key] = { min: kpi[`min_${item.key}`], max: kpi[`max_${item.key}`] };
       continue;
     }
@@ -1736,7 +1736,7 @@ function finiteMetric(raw) {
 }
 
 function metricValue(row, name) {
-  const value = firstFilled(row[`median_${name}`], row[`mean_${name}`], row[`kpi_${name}`], row[name]);
+  const value = firstFilled(row[`kpi_${name}`], row[name], row[`median_${name}`], row[`mean_${name}`]);
   const minKey = row[`min_${name}`];
   const maxKey = row[`max_${name}`];
   const min = minKey != null && minKey !== "" ? minKey : row[`${name}_min`];
@@ -1944,8 +1944,8 @@ function fillScore(node, value, min, max) {
 }
 
 async function loadTrialKpi(summaryPath) {
-  if (!summaryPath || !String(summaryPath).endsWith("summary.csv")) return null;
-  const kpiPath = String(summaryPath).replace(/summary\.csv$/, "kpi.csv");
+  if (!summaryPath || !(String(summaryPath).endsWith("summary.csv") || String(summaryPath).endsWith("scores.csv"))) return null;
+  const kpiPath = String(summaryPath).replace(/summary\.csv$/, "kpi.csv").replace(/scores\.csv$/, "repeats.csv");
   try {
     const { rows } = await loadCsv(`/${kpiPath}`);
     return rows[0] || null;

@@ -16,7 +16,7 @@ A point with a non-finite score is left out of the ranking. ROC-AUC and average 
 
 `outlier-fpr` changes only TPR@FPR and its horizon mean. It does not change ROC-AUC, AP, or P@k.
 
-The window uses the same outlier scores on the scored suffix. **Today** the window writes only ARI, NMI, and purity.
+The window uses the same outlier scores on the scored suffix.
 
 ## Favorites
 

@@ -46,6 +46,6 @@ Pareo keeps its study tree: `global/`, `round-<k>/`, shards, `archive.csv`, `par
 
 The driver still receives one score row. The nested run stays under its run id. A flat copy is only for the driver.
 
-## What today looks like
+## Catalog
 
-Single runs sit under `<dataset>/trials/`. Newer searches sit under `<dataset>/<algorithm>/<method>/`. Older searches sit directly under the dataset and may rank `mean_ari` on an outlier task. Remote copies that tree again under `out/remote/<run-id>/`. Pareo trials are invisible to the eval report list. The target replaces that guesswork. It does not keep a compatibility reader as a requirement.
+The dashboard lists manifests under `out/runs/`, `out/searches/`, and `out/experiments/`. A remote pull enters the same catalog with place `remote`. Pareo trial folders that contain `run.json` appear as runs.

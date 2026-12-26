@@ -29,7 +29,7 @@ Target rule:
 - A search sets `n-macro-clusters` as a number, a list, or a range. Empty is not a search default.
 - Settings may hide the field from the add list. They cannot make an empty field the search default.
 
-**Today** an unset field follows κ even when a search is running, and the dashboard shows the placeholder κ.
+An unset field follows κ only in a single evaluation. A search requires `--n-macro-clusters`.
 
 ## Labels and protocol
 

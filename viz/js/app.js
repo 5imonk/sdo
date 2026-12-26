@@ -5,7 +5,11 @@ import { mount as viz, unmount as unmountViz } from "./views/viz.js";
 import { mount as experiments, unmount as unmountExperiments } from "./views/experiments.js";
 import { mount as searchspace, unmount as unmountSearchspace } from "./views/searchspace.js";
 import { mount as settings, unmount as unmountSettings } from "./views/settings.js";
+import { mount as pareoReport, unmount as unmountPareoReport } from "./views/pareo-report.js";
 import { sectionHash } from "./modes.js";
+import { loadSchema } from "./schema.js";
+import { DEFAULTS, setSchema } from "./params.js";
+import { applySchemaDefaults } from "./schema.js";
 
 const ROUTES = {
   "": runPage("trial"),
@@ -20,6 +24,7 @@ const ROUTES = {
   searchspace,
   experiments,
   settings,
+  "pareo-report": pareoReport,
 };
 
 function runPage(mode) {
@@ -37,6 +42,7 @@ async function render() {
   unmountExperiments();
   unmountSearchspace();
   unmountSettings();
+  unmountPareoReport();
   let hash = (location.hash || "#trial").replace(/^#/, "");
   if (hash === "run" || hash === "") hash = "trial";
   const mount = ROUTES[hash] || ROUTES.trial;
@@ -57,4 +63,10 @@ async function render() {
 }
 
 window.addEventListener("hashchange", render);
-render();
+loadSchema()
+  .then((schema) => {
+    setSchema(schema);
+    applySchemaDefaults(DEFAULTS, schema);
+  })
+  .catch(() => {})
+  .finally(() => render());

@@ -17,8 +17,15 @@ pub use eval::prequential;
 /// The label is `0` while the offline step has not formed a cluster yet.
 pub trait StreamCluster {
     fn learn_one(&mut self, x: &[f64]);
+    /// Learn at a stream-clock value. The default ignores the clock.
+    fn learn_at(&mut self, x: &[f64], _time: f64) {
+        self.learn_one(x);
+    }
     fn predict_one(&self, x: &[f64]) -> i64;
 }
+
+/// Unassigned prediction, matching SDOstream.
+pub const BASELINE_UNASSIGNED: i64 = -2;
 
 #[cfg(test)]
 pub fn fixture(rel: &str) -> serde_json::Value {

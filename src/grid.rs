@@ -301,6 +301,24 @@ pub enum FloatSpec {
     },
 }
 
+impl fmt::Display for UsizeSpec {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Fixed(value) => write!(f, "{value}"),
+            Self::List(values) => write!(
+                f,
+                "{}",
+                values
+                    .iter()
+                    .map(|value| value.to_string())
+                    .collect::<Vec<_>>()
+                    .join(",")
+            ),
+            Self::Range { lo, hi } => write!(f, "{lo}:{hi}"),
+        }
+    }
+}
+
 impl UsizeSpec {
     pub fn is_fixed(&self) -> bool {
         matches!(self, Self::Fixed(_))
@@ -373,6 +391,24 @@ impl UsizeSpec {
             Self::Fixed(v) => *v,
             Self::List(vs) => vs[rng.gen_range(0..vs.len())],
             Self::Range { lo, hi } => rng.gen_range(*lo..=*hi),
+        }
+    }
+}
+
+impl fmt::Display for FloatSpec {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Fixed(value) => write!(f, "{value}"),
+            Self::List(values) => write!(
+                f,
+                "{}",
+                values
+                    .iter()
+                    .map(|value| value.to_string())
+                    .collect::<Vec<_>>()
+                    .join(",")
+            ),
+            Self::Range { lo, hi, .. } => write!(f, "{lo}:{hi}"),
         }
     }
 }

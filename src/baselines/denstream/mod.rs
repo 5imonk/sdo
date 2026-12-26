@@ -143,6 +143,35 @@ impl StreamCluster for DenStream {
         if self.n_seen % self.stream_speed == 0 {
             self.timestamp += 1;
         }
+        self.learn_body(x);
+    }
+
+    fn learn_at(&mut self, x: &[f64], time: f64) {
+        self.n_seen += 1;
+        let clock = time.max(0.0).round() as i64;
+        self.timestamp = if self.stream_speed <= 1 {
+            clock
+        } else {
+            (clock / self.stream_speed as i64).max(0)
+        };
+        self.learn_body(x);
+    }
+
+    fn predict_one(&self, x: &[f64]) -> i64 {
+        if !self.initialized {
+            return crate::baselines::BASELINE_UNASSIGNED;
+        }
+        let label = offline_label(&self.potential, self.epsilon, self.mu, self.timestamp, x);
+        if label < 0 {
+            crate::baselines::BASELINE_UNASSIGNED
+        } else {
+            label
+        }
+    }
+}
+
+impl DenStream {
+    fn learn_body(&mut self, x: &[f64]) {
         if !self.initialized {
             self.buffer.push(x.to_vec());
             if self.buffer.len() == self.n_samples_init {
@@ -162,13 +191,6 @@ impl StreamCluster for DenStream {
         if self.timestamp > 0 && self.time_period > 0 && self.timestamp % self.time_period == 0 {
             self.prune();
         }
-    }
-
-    fn predict_one(&self, x: &[f64]) -> i64 {
-        if !self.initialized {
-            return 0;
-        }
-        offline_label(&self.potential, self.epsilon, self.mu, self.timestamp, x)
     }
 }
 
@@ -194,6 +216,11 @@ mod tests {
         let labels = doc["labels"].as_array().unwrap();
         for (i, x) in points.iter().enumerate() {
             let predicted = model.predict_one(x);
+            let predicted = if predicted == crate::baselines::BASELINE_UNASSIGNED {
+                0
+            } else {
+                predicted
+            };
             let expected = labels[i].as_i64().unwrap();
             assert_eq!(predicted, expected, "denstream label at {i}");
             model.learn_one(x);

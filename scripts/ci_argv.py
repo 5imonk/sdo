@@ -8,6 +8,16 @@ import sys
 from pathlib import Path
 
 
+def _flag(args: list[str], name: str) -> str | None:
+    try:
+        at = args.index(name)
+    except ValueError:
+        return None
+    if at + 1 >= len(args):
+        return None
+    return args[at + 1]
+
+
 def main() -> None:
     if len(sys.argv) != 3:
         raise SystemExit("usage: ci_argv.py <scenario.json> <cell.json>")
@@ -17,8 +27,13 @@ def main() -> None:
     args = [arg for arg in commands[int(cell["command"])] if arg not in ("--viz", "--no-viz")]
     if doc.get("spec"):
         Path("ci-spec.json").write_text(json.dumps(doc["spec"], indent=2) + "\n", encoding="utf-8")
+    slug = str(doc.get("scenario") or Path(sys.argv[1]).stem)
+    dataset = _flag(args, "--glob") or _flag(args, "--file") or "data"
+    dataset = "".join(ch if ch.isalnum() else "-" for ch in dataset)
     args.extend(
         [
+            "--report-id",
+            f"{slug}-{cell['command']}-{dataset}",
             "--trial-shard",
             str(cell["trial_shard"]),
             "--trial-shards",

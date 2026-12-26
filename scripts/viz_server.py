@@ -23,6 +23,7 @@ from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
 from recover_ci_scenario import ensure_scenario, remote_folder
+from catalog import list_catalog, list_experiment_catalog
 
 ROOT = Path(__file__).resolve().parents[1]
 _DATA = (ROOT / ".." / "data").resolve()
@@ -76,7 +77,8 @@ _OUTLIER_KPI_CAP = 3
 
 
 def load_settings() -> None:
-    global _DATA, _OUT, _FAVORITES
+    global _DATA, _OUT, _FAVORITES, _TOKEN, _DISPATCH, _CATALOG
+    global _CHART_DEFAULT, _LOG_DOCK, _ARCHIVE_DEFAULT, _SEED, _N_REPEATS, _PLACE
     if not SETTINGS_PATH.is_file():
         return
     try:
@@ -94,6 +96,40 @@ def load_settings() -> None:
     favorites = raw.get("kpi_favorites")
     if isinstance(favorites, dict):
         _FAVORITES = normalize_favorites(favorites)
+    token = raw.get("github_token")
+    if isinstance(token, str):
+        _TOKEN = token
+    if "dispatch" in raw:
+        _DISPATCH = bool(raw.get("dispatch"))
+    catalog = raw.get("param_catalog")
+    if isinstance(catalog, dict):
+        _CATALOG = catalog
+    global _PAREO, _EVAL_BINARY, _DEFAULT_METRIC_CLUSTER, _DEFAULT_METRIC_OUTLIER, _REMOTE_REPOS, _DEFAULT_BRANCH
+    pareo = raw.get("pareo_root")
+    if isinstance(pareo, str) and pareo.strip():
+        _PAREO = Path(pareo).expanduser()
+    if isinstance(raw.get("eval_binary"), str):
+        _EVAL_BINARY = raw["eval_binary"]
+    if isinstance(raw.get("default_metric_cluster"), str) and raw["default_metric_cluster"].strip():
+        _DEFAULT_METRIC_CLUSTER = raw["default_metric_cluster"].strip()
+    if isinstance(raw.get("default_metric_outlier"), str) and raw["default_metric_outlier"].strip():
+        _DEFAULT_METRIC_OUTLIER = raw["default_metric_outlier"].strip()
+    if isinstance(raw.get("remote_repos"), list):
+        _REMOTE_REPOS = [str(item) for item in raw["remote_repos"] if str(item).strip()]
+    if isinstance(raw.get("default_branch"), str) and raw["default_branch"].strip():
+        _DEFAULT_BRANCH = raw["default_branch"].strip()
+    if isinstance(raw.get("chart_default"), str) and raw["chart_default"].strip():
+        _CHART_DEFAULT = raw["chart_default"].strip()
+    if "log_dock" in raw:
+        _LOG_DOCK = bool(raw.get("log_dock"))
+    if "archive_default" in raw:
+        _ARCHIVE_DEFAULT = bool(raw.get("archive_default"))
+    if raw.get("seed") not in (None, ""):
+        _SEED = str(raw.get("seed"))
+    if raw.get("n_repeats") not in (None, ""):
+        _N_REPEATS = str(raw.get("n_repeats"))
+    if isinstance(raw.get("place"), str) and raw["place"].strip():
+        _PLACE = raw["place"].strip()
 
 
 def normalize_favorites(raw: dict) -> dict:
@@ -114,24 +150,147 @@ def _cap(value, limit: int, fallback: list) -> list:
     return chosen or list(fallback)
 
 
-def save_settings(data: Path, out: Path, favorites: dict | None = None) -> None:
-    global _DATA, _OUT, _FAVORITES
+def save_settings(
+    data: Path,
+    out: Path,
+    favorites: dict | None = None,
+    extra: dict | None = None,
+) -> None:
+    global _DATA, _OUT, _FAVORITES, _TOKEN, _DISPATCH, _CATALOG
     _DATA = data
     _OUT = out
     if favorites is not None:
         _FAVORITES = normalize_favorites(favorites)
-    SETTINGS_PATH.write_text(
-        json.dumps(
-            {"data_dir": str(data), "out_dir": str(out), "kpi_favorites": _FAVORITES},
-            indent=2,
-        )
-        + "\n",
-        encoding="utf-8",
-    )
+    extra = extra or {}
+    if "github_token" in extra:
+        token = extra.get("github_token")
+        if token is None or token == "":
+            _TOKEN = ""
+        elif isinstance(token, str) and token.strip() and token.strip() != "********":
+            _TOKEN = token.strip()
+    if "dispatch" in extra:
+        _DISPATCH = bool(extra.get("dispatch"))
+    if isinstance(extra.get("param_catalog"), dict):
+        _CATALOG = extra["param_catalog"]
+    if isinstance(extra.get("pareo_root"), str) and extra["pareo_root"].strip():
+        global _PAREO
+        _PAREO = Path(extra["pareo_root"]).expanduser()
+    global _EVAL_BINARY, _DEFAULT_METRIC_CLUSTER, _DEFAULT_METRIC_OUTLIER, _REMOTE_REPOS, _DEFAULT_BRANCH
+    global _CHART_DEFAULT, _LOG_DOCK, _ARCHIVE_DEFAULT, _SEED, _N_REPEATS, _PLACE
+    if isinstance(extra.get("eval_binary"), str):
+        _EVAL_BINARY = extra["eval_binary"].strip()
+    if isinstance(extra.get("default_metric_cluster"), str) and extra["default_metric_cluster"].strip():
+        _DEFAULT_METRIC_CLUSTER = extra["default_metric_cluster"].strip()
+    if isinstance(extra.get("default_metric_outlier"), str) and extra["default_metric_outlier"].strip():
+        _DEFAULT_METRIC_OUTLIER = extra["default_metric_outlier"].strip()
+    if isinstance(extra.get("remote_repos"), list):
+        _REMOTE_REPOS = [str(item) for item in extra["remote_repos"] if str(item).strip()]
+    if isinstance(extra.get("default_branch"), str) and extra["default_branch"].strip():
+        _DEFAULT_BRANCH = extra["default_branch"].strip()
+    if isinstance(extra.get("chart_default"), str) and extra["chart_default"].strip():
+        _CHART_DEFAULT = extra["chart_default"].strip()
+    if "log_dock" in extra:
+        _LOG_DOCK = bool(extra.get("log_dock"))
+    if "archive_default" in extra:
+        _ARCHIVE_DEFAULT = bool(extra.get("archive_default"))
+    if extra.get("seed") not in (None, ""):
+        _SEED = str(extra.get("seed"))
+    if extra.get("n_repeats") not in (None, ""):
+        _N_REPEATS = str(extra.get("n_repeats"))
+    if isinstance(extra.get("place"), str) and extra["place"].strip():
+        _PLACE = extra["place"].strip()
+    payload = {
+        "data_dir": str(data),
+        "out_dir": str(out),
+        "kpi_favorites": _FAVORITES,
+        "dispatch": _DISPATCH,
+        "param_catalog": _CATALOG,
+        "eval_binary": _EVAL_BINARY,
+        "default_metric_cluster": _DEFAULT_METRIC_CLUSTER,
+        "default_metric_outlier": _DEFAULT_METRIC_OUTLIER,
+        "remote_repos": _REMOTE_REPOS,
+        "default_branch": _DEFAULT_BRANCH,
+        "pareo_root": str(_PAREO) if _PAREO else "",
+        "chart_default": _CHART_DEFAULT,
+        "log_dock": _LOG_DOCK,
+        "archive_default": _ARCHIVE_DEFAULT,
+        "seed": _SEED,
+        "n_repeats": _N_REPEATS,
+        "place": _PLACE,
+    }
+    if _TOKEN:
+        payload["github_token"] = _TOKEN
+    SETTINGS_PATH.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
+    try:
+        SETTINGS_PATH.chmod(0o600)
+    except OSError:
+        pass
 
 
 def settings_payload() -> dict:
-    return {"data_dir": str(data_dir()), "out_dir": str(out_dir()), "kpi_favorites": _FAVORITES}
+    payload = {
+        "data_dir": str(data_dir()),
+        "out_dir": str(out_dir()),
+        "kpi_favorites": _FAVORITES,
+        "token_set": bool(_TOKEN),
+        "dispatch": _DISPATCH,
+        "catalog": _CATALOG,
+        "pareo_root": str(_PAREO) if _PAREO else "",
+        "eval_binary": _EVAL_BINARY,
+        "default_metric_cluster": _DEFAULT_METRIC_CLUSTER,
+        "default_metric_outlier": _DEFAULT_METRIC_OUTLIER,
+        "chart_default": _CHART_DEFAULT,
+        "log_dock": _LOG_DOCK,
+        "archive_default": _ARCHIVE_DEFAULT,
+        "seed": _SEED,
+        "n_repeats": _N_REPEATS,
+        "place": _PLACE,
+        "remote_repos": _REMOTE_REPOS,
+        "default_branch": _DEFAULT_BRANCH,
+    }
+    return payload
+
+
+_SCHEMA: dict | None = None
+_TOKEN = ""
+_DISPATCH = False
+_CATALOG: dict = {}
+_PAREO: Path | None = None
+_EVAL_BINARY = ""
+_DEFAULT_METRIC_CLUSTER = "ari"
+_DEFAULT_METRIC_OUTLIER = "outlier-roc-auc"
+_CHART_DEFAULT = "horizon"
+_LOG_DOCK = True
+_ARCHIVE_DEFAULT = False
+_SEED = "0"
+_N_REPEATS = "1"
+_PLACE = "local"
+_REMOTE_REPOS = ["5imonk/sdo"]
+_DEFAULT_BRANCH = "eval/standalone"
+
+
+def schema_payload() -> dict:
+    global _SCHEMA
+    if _SCHEMA is not None:
+        return _SCHEMA
+    cached = ROOT / "viz" / "schema.json"
+    binary = None
+    newest = -1.0
+    for rel in ("target/release/sdostream-clust-eval", "target/debug/sdostream-clust-eval"):
+        path = ROOT / rel
+        if path.is_file() and path.stat().st_mtime >= newest:
+            binary = path
+            newest = path.stat().st_mtime
+    cmd = [str(binary), "--print-schema"] if binary else ["cargo", "run", "--quiet", "--", "--print-schema"]
+    proc = subprocess.run(cmd, cwd=ROOT, check=False, capture_output=True, text=True)
+    if proc.returncode != 0:
+        raise RuntimeError(proc.stderr.strip() or "schema export failed")
+    _SCHEMA = json.loads(proc.stdout)
+    try:
+        cached.write_text(json.dumps(_SCHEMA, indent=2) + "\n", encoding="utf-8")
+    except OSError:
+        pass
+    return _SCHEMA
 
 
 def browse_dirs(raw: str) -> dict:
@@ -348,8 +507,14 @@ def parse_trial_id(raw: object) -> str:
 
 
 def trial_dir(report_id: str, trial: str) -> Path:
+    folder = report_path(report_id)
+    if trial in {"1", "e1"} and (folder / "run.json").is_file() and not (folder / "trials").is_dir():
+        return folder
     tid = parse_trial_id(trial)
-    return report_path(report_id) / "trials" / f"trial-{tid}"
+    run_folder = out_dir() / "runs" / f"{folder.name}-{tid}"
+    if run_folder.is_dir():
+        return run_folder
+    return folder / "trials" / f"trial-{tid}"
 
 
 def next_einzel_id_at(folder: Path) -> str:
@@ -1206,7 +1371,9 @@ def _is_experiment_budget(budget: Path) -> bool:
     if "experiments" not in parts:
         return False
     index = parts.index("experiments")
-    return index + 1 < len(parts) and parts[index + 1].startswith("exp-")
+    return index + 1 < len(parts) and (
+        parts[index + 1].startswith("exp-") or parts[index + 1].startswith("experiment-")
+    )
 
 
 _RUN_DIR = re.compile(r"^run-\d+$")
@@ -1239,6 +1406,7 @@ def _search_trials(arm_dir: Path) -> list[dict]:
 def list_experiments() -> list[dict]:
     if not out_dir().is_dir():
         return []
+    catalog_items = list_experiment_catalog(out_dir(), ROOT)
     groups: dict[str, dict] = {}
     for budget in out_dir().rglob("budget.csv"):
         if not _is_experiment_budget(budget):
@@ -1328,10 +1496,83 @@ def list_experiments() -> list[dict]:
                 [row["id"] for row in item["datasets"]],
             )
     found.sort(key=lambda item: item["id"])
+    known = {item["id"] for item in found}
+    for item in catalog_items:
+        if item["id"] in known:
+            continue
+        folder = out_dir() / item["id"]
+        budget = folder / "budget.csv"
+        arms = []
+        if folder.is_dir():
+            for child in sorted(path for path in folder.iterdir() if path.is_dir()):
+                arm = {"name": child.name, "trials": _search_trials(child)}
+                test = child / "test.csv"
+                validation = child / "validation.csv"
+                if test.is_file():
+                    arm["test"] = test.relative_to(ROOT).as_posix()
+                if validation.is_file():
+                    arm["validation"] = validation.relative_to(ROOT).as_posix()
+                if "test" in arm or "validation" in arm:
+                    arms.append(arm)
+        found.append(
+            {
+                "id": item["id"],
+                "datasets": [
+                    {
+                        "id": item.get("dataset") or item["id"],
+                        "budget": budget.relative_to(ROOT).as_posix() if budget.is_file() else "",
+                        "arms": arms,
+                        "runs": [],
+                    }
+                ],
+                "archived": item.get("archived", False),
+                "budget": budget.relative_to(ROOT).as_posix() if budget.is_file() else "",
+                "arms": arms,
+                "scenario": "",
+                "source": item.get("place") or "local",
+                "run_id": None,
+            }
+        )
+    found.sort(key=lambda item: item["id"])
+    return found
+
+
+def list_pareo_studies() -> list[dict]:
+    found = []
+    roots = []
+    pareo = pareo_root()
+    if pareo.is_dir():
+        roots.append(pareo)
+    if out_dir().is_dir():
+        roots.append(out_dir())
+    for root in roots:
+        for meta in root.rglob("merge_meta.json"):
+            folder = meta.parent
+            def rel(name: str) -> str | None:
+                path = folder / name
+                return path.relative_to(ROOT).as_posix() if path.is_file() else None
+            try:
+                folder.relative_to(ROOT)
+            except ValueError:
+                continue
+            found.append(
+                {
+                    "id": folder.relative_to(ROOT).as_posix(),
+                    "hv": rel("hv.csv") or rel("hypervolume.csv"),
+                    "front": rel("pareto_front_latest.csv"),
+                    "archive": rel("archive.csv"),
+                    "regions": rel("regions.csv"),
+                    "stop": "",
+                }
+            )
     return found
 
 
 def list_reports() -> list[dict]:
+    return list_catalog(out_dir(), ROOT)
+
+
+def list_reports_legacy() -> list[dict]:
     if not out_dir().is_dir():
         return []
     found: dict[str, dict] = {}
@@ -1602,8 +1843,8 @@ def parse_stop(body: dict, search: str) -> dict:
 
 def validate_params(body: dict) -> dict:
     search = body.get("search", "off")
-    if search not in ("off", "random", "tpe", "de"):
-        raise ValueError("search must be off, random, tpe, or de")
+    if search not in ("off", "random", "tpe", "de", "grid"):
+        raise ValueError("search must be off, random, grid, tpe, or de")
     experiment = body.get("experiment") is True
     sample = body.get("sample", "uniform")
     if sample not in ("uniform", "sobol"):
@@ -1636,7 +1877,8 @@ def validate_params(body: dict) -> dict:
     )
     params.update(parse_stop(body, search))
     if search != "off":
-        params["n_trials"] = parse_number(body.get("n_trials"), "n-trials", integer=True, bounds=INT_FIELDS["n_trials"])
+        if search != "grid":
+            params["n_trials"] = parse_number(body.get("n_trials"), "n-trials", integer=True, bounds=INT_FIELDS["n_trials"])
         params["search_seed"] = parse_number(
             body.get("search_seed"), "search-seed", integer=True, bounds=INT_FIELDS["search_seed"]
         )
@@ -1657,6 +1899,13 @@ def validate_params(body: dict) -> dict:
             raise ValueError("sdostream ranks an outlier metric")
         if params["task"] != "outlier" and outlier_metric and body.get("label_outliers") is False:
             raise ValueError("outlier metrics need label-outliers")
+        if "clustream" in algorithms:
+            macro = body.get("n_macro_clusters")
+            specs = body.get("specs") if isinstance(body.get("specs"), dict) else {}
+            spec = specs.get("n_macro_clusters") if isinstance(specs.get("n_macro_clusters"), dict) else {}
+            value = spec.get("value") or spec.get("list") or spec.get("lo") or macro
+            if value in (None, ""):
+                raise ValueError("CluStream search requires n-macro-clusters")
     params["experiment"] = experiment
     fraction = parse_number(body.get("val_fraction", "0.5"), "val-fraction")
     if experiment and not 0.0 < float(fraction) < 1.0:
@@ -2005,12 +2254,11 @@ def flag_args(params: dict) -> list[str]:
     elif params.get("algorithm") not in (None, "sdo", "sdostream-c", "sdostream"):
         args.extend(["--baseline", params["algorithm"]])
     if params["search"] != "off":
+        args.extend(["--search", params["search"]])
+        if params["search"] != "grid":
+            args.extend(["--n-trials", params["n_trials"]])
         args.extend(
             [
-                "--search",
-                params["search"],
-                "--n-trials",
-                params["n_trials"],
                 "--search-seed",
                 params["search_seed"],
                 "--metric",
@@ -2159,7 +2407,10 @@ def clean_out_dir(raw: object) -> str:
         raise ValueError("out-dir is missing")
     text = raw.strip().replace("\\", "/")
     if text != "out" and not text.startswith("out/"):
-        raise ValueError("out-dir must be under out/")
+        if text.split("/")[0] in {"runs", "searches", "experiments", "remote", "archive"}:
+            text = f"out/{text}"
+        else:
+            raise ValueError("out-dir must be under out/")
     parts = [part for part in text.split("/") if part]
     if any(part == ".." for part in parts):
         raise ValueError("out-dir must be under out/")
@@ -2252,9 +2503,8 @@ def build_commands(target_ids: list[str], params: dict) -> list[list[str]]:
         cmd = head + list(stripped)
         if params["search"] == "off":
             trial = params.get("trial_out")
-            if trial is None:
-                trial = next_einzel_id_at(report_path(report_id_for_target(target)))
-            cmd.extend(["--trial-out", trial])
+            if trial is not None:
+                cmd.extend(["--trial-out", trial])
         elif params.get("trial_out") is not None:
             raise ValueError("trial_out cannot be combined with search")
         if experiment_root:
@@ -2361,6 +2611,8 @@ PAREO_OBJECTIVES = {
 
 
 def pareo_root() -> Path:
+    if _PAREO is not None:
+        return _PAREO
     return (ROOT / ".." / "pareo").resolve()
 
 
@@ -2601,6 +2853,7 @@ def write_pareo_scenario(body: dict) -> dict:
     if not isinstance(study, dict):
         raise ValueError("study is missing")
     compute_ts = bool(study.get("compute_ts"))
+    form = body.get("form") if isinstance(body.get("form"), dict) else {}
     file_rel = _pareo_file(body.get("file"))
     objectives = _pareo_objectives(body.get("objectives"), compute_ts)
     specs_raw = body.get("specs")
@@ -2732,6 +2985,50 @@ def write_pareo_scenario(body: dict) -> dict:
         "{seed}",
         "--n-repeats",
         "1",
+        "--weighted-sampling",
+        "true" if form.get("weighted_sampling", True) else "false",
+        "--weighted-observe",
+        "true" if form.get("weighted_observe") else "false",
+        "--label-outliers",
+        "true" if form.get("label_outliers", True) else "false",
+        "--batch-mode",
+        str(form.get("batch_mode") or "parallel"),
+        "--chunk-size",
+        str(form.get("chunk_size") or "16"),
+        "--sample-repair",
+        str(form.get("sample_repair") or "full"),
+        "--ratio-agg",
+        str(form.get("ratio_agg") or "geometric-mean"),
+        "--observe-ratio-agg",
+        str(form.get("observe_ratio_agg") or "geometric-mean"),
+        "--window",
+        str(form.get("window") or "1000"),
+        "--horizon",
+        str(form.get("horizon") or "1000"),
+        "--score-offset",
+        str(form.get("score_offset") or "0"),
+        "--repeat-agg",
+        str(form.get("repeat_agg") or "penalized-median"),
+        "--cmm-horizon",
+        str(form.get("cmm_horizon") or "1000"),
+        "--outlier-score",
+        str(form.get("outlier_score") or "both"),
+        "--absolute-outlier-agg",
+        str(form.get("absolute_outlier_agg") or "median"),
+        "--relative-outlier-agg",
+        str(form.get("relative_outlier_agg") or "geometric-mean"),
+        "--weight-labels-by-fit",
+        "true" if form.get("weight_labels_by_fit", True) else "false",
+        "--outlier-ref-prob",
+        str(form.get("outlier_ref_prob") or "0.5"),
+        "--outlier-fpr",
+        str(form.get("outlier_fpr") or "0.01"),
+        "--ts-window",
+        str(form.get("ts_window") or "100"),
+        "--ts-neighbors",
+        str(form.get("ts_neighbors") or "500"),
+        "--ts-sigma",
+        str(form.get("ts_sigma") or "1"),
     ]
     per_objective = {}
     for objective in objectives:
@@ -2814,6 +3111,36 @@ def write_pareo_scenario(body: dict) -> dict:
     dirty = git_status_at(root, [rel])
     if dirty:
         warning = "The scenario is not committed and pushed in the Pareo checkout yet. The remote run sees it only after that."
+    dispatched = False
+    if str(body.get("mode") or "") == "dispatch":
+        if dirty:
+            raise ValueError(warning)
+        if not _DISPATCH or not _TOKEN:
+            raise ValueError("dispatch needs a stored token and the dispatch switch")
+        env = os.environ.copy()
+        env["GH_TOKEN"] = _TOKEN
+        proc = subprocess.run(
+            [
+                "gh",
+                "workflow",
+                "run",
+                "pareo-round.yml",
+                "--ref",
+                branch,
+                "-f",
+                f"scenario={name}.json",
+                "-f",
+                "round_index=0",
+            ],
+            cwd=root,
+            check=False,
+            capture_output=True,
+            text=True,
+            env=env,
+        )
+        if proc.returncode != 0:
+            raise ValueError((proc.stderr or proc.stdout or "gh workflow run failed").strip())
+        dispatched = True
     return {
         "path": rel,
         "scenario": doc,
@@ -2826,6 +3153,7 @@ def write_pareo_scenario(body: dict) -> dict:
         "warning": warning,
         "validation": validation,
         "repo": "5imonk/pareo",
+        "dispatched": dispatched,
     }
 
 
@@ -2948,12 +3276,17 @@ def write_scenario(body: dict, params: dict) -> dict:
     if mode == "dispatch":
         if dirty:
             raise ValueError(warning)
+        if not _DISPATCH or not _TOKEN:
+            raise ValueError("dispatch needs a stored token and the dispatch switch")
+        env = os.environ.copy()
+        env["GH_TOKEN"] = _TOKEN
         proc = subprocess.run(
             ["gh", "workflow", "run", "eval.yml", "--ref", branch, "-f", f"scenario={name}.json"],
             cwd=ROOT,
             check=False,
             capture_output=True,
             text=True,
+            env=env,
         )
         if proc.returncode != 0:
             dispatch_error = (proc.stderr or proc.stdout or "gh workflow run fehlgeschlagen").strip()
@@ -3000,6 +3333,10 @@ def build_append_command(report_id: str, extra: int) -> list[str]:
             continue
         cleaned.append(arg)
     cleaned.extend(["--search-seed", str(secrets.randbits(63)), "--append-trials", str(extra)])
+    if "--out-dir" in cleaned:
+        cleaned[cleaned.index("--out-dir") + 1] = str(folder)
+    else:
+        cleaned.extend(["--out-dir", str(folder)])
     return ["cargo", "run", "--release", "--", *cleaned]
 
 
@@ -3057,7 +3394,7 @@ def run_worker() -> None:
             STATE.proc = None
             stopped = STATE.stop_requested
         if stopped:
-            STATE.append_log("\n[abgebrochen]\n")
+            STATE.append_log("\n[stopped]\n")
             with STATE.lock:
                 STATE.running = False
                 STATE.stopped = True
@@ -3069,7 +3406,7 @@ def run_worker() -> None:
                 STATE.running = False
                 STATE.exit_code = code
             return
-    STATE.append_log("\n[fertig]\n")
+    STATE.append_log("\n[done]\n")
     with STATE.lock:
         STATE.running = False
         STATE.exit_code = 0
@@ -3153,6 +3490,15 @@ class Handler(SimpleHTTPRequestHandler):
         if path == "/api/settings":
             self.end_json(200, settings_payload())
             return
+        if path == "/api/pareo-studies":
+            self.end_json(200, {"studies": list_pareo_studies()})
+            return
+        if path == "/api/schema":
+            try:
+                self.end_json(200, schema_payload())
+            except (RuntimeError, json.JSONDecodeError, OSError) as exc:
+                self.end_json(500, {"error": str(exc)})
+            return
         if path == "/api/browse":
             query = parse_qs(urlparse(self.path).query)
             raw = (query.get("path") or [""])[0].strip()
@@ -3213,6 +3559,9 @@ class Handler(SimpleHTTPRequestHandler):
             return
         if path.startswith("/viz/"):
             self._serve_viz_static(path)
+            return
+        if path.startswith("/docs/"):
+            self._serve_repo_file(path[1:], no_store=True)
             return
         if path.startswith("/out/"):
             self._serve_repo_file(path[1:], no_store=True)
@@ -3459,7 +3808,22 @@ class Handler(SimpleHTTPRequestHandler):
                         raise ValueError("data path is not a directory")
                     out.mkdir(parents=True, exist_ok=True)
                     favorites = body.get("kpi_favorites")
-                    save_settings(data, out, favorites if isinstance(favorites, dict) else None)
+                    save_settings(
+                        data,
+                        out,
+                        favorites if isinstance(favorites, dict) else None,
+                        {
+                            "github_token": body.get("github_token"),
+                            "dispatch": body.get("dispatch"),
+                            "param_catalog": body.get("param_catalog"),
+                            "pareo_root": body.get("pareo_root"),
+                            "eval_binary": body.get("eval_binary"),
+                            "default_metric_cluster": body.get("default_metric_cluster"),
+                            "default_metric_outlier": body.get("default_metric_outlier"),
+                            "remote_repos": body.get("remote_repos"),
+                            "default_branch": body.get("default_branch"),
+                        },
+                    )
                     self.end_json(200, settings_payload())
                     return
                 if path == "/api/report/archive":

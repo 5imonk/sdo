@@ -42,7 +42,7 @@ sdo-eval/
 ├── ci/          # scenario drafts for GitHub Actions
 ├── docs/        # target contract: algorithms, KPIs, protocol, UI pictures
 ├── tests/
-└── out/         # gitignored reports; path mirrors the dataset
+└── out/         # gitignored reports; runs, searches, experiments
 ```
 
 Wall-clock Criterion runs and the phase profile live on `benches/standalone` (`../sdo-benches`). The Python experiments on `experiment/*` are separate from `--experiment` in this CLI.
@@ -50,7 +50,7 @@ Wall-clock Criterion runs and the phase profile live on `benches/standalone` (`.
 ## Workspace
 
 - One binary: `sdostream-clust-eval` (`src/main.rs`), plus a lib of the same crate (`src/lib.rs`) so tests can link it.
-- Data lives outside the tree (default `--data-dir ../data`). Reports live under `out/` (gitignored); the path mirrors the dataset.
+- Data lives outside the tree (default `--data-dir ../data`). Reports live under `out/` (gitignored): `runs/`, `searches/`, and `experiments/`.
 - The dashboard (`viz/`), CLI help, README, and these instruction files are **English**. The thesis in `../sdo` stays German.
 - Do not commit secrets. Do not force-push `main`. Commit only when explicitly asked.
 
@@ -62,7 +62,7 @@ The technical source is the LaTeX thesis in the **sdo** repo: [`../sdo/thesis/th
 
 Before a change that the user can see, read the matching page under [docs/](docs/README.md): the algorithm, the KPI or aggregation page, the protocol, the artifacts, or the UI picture of that surface and mode. If the change contradicts that page, challenge the contradiction first. Do not patch one surface and leave the target behind. Update the target, the algorithm page, and [DESIGN.md](DESIGN.md) in the same session.
 
-The running code may still differ from `docs/`. Until the implementation lands, [APP.md](APP.md) and [README.md](README.md) describe the current binary. A new behavior follows the target, not the old star, fork, or dataset list.
+A new behavior follows the target, not the old star, fork, or dataset list. [APP.md](APP.md) and [README.md](README.md) describe the current binary.
 
 ## Keep every surface in sync
 

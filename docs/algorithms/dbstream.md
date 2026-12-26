@@ -20,8 +20,8 @@ All five are searchable. None depends on another switch of this algorithm.
 
 ## Labels
 
-Reports use the same label roles as SDOstream, including unassigned. **Today** baseline label `0` and the SDO unassigned code are not yet one reported space.
+Reports use the same label roles as SDOstream, including unassigned `-2`.
 
 ## Protocol
 
-**Today** a baseline predicts, then trains. The target report names that protocol `predict-then-train`. A fair comparison can switch both sides to one named protocol. The default stays the current behavior until that switch is turned on.
+A baseline predicts, then trains. The report names that protocol `predict-then-train`. A fair comparison can switch both sides to one named protocol. The default stays the current behavior until that switch is turned on.

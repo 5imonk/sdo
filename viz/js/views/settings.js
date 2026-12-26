@@ -45,6 +45,29 @@ export async function mount(root) {
   };
   const dataInput = el("input", { type: "text", className: "path-input", value: stored.data_dir });
   const outInput = el("input", { type: "text", className: "path-input", value: stored.out_dir });
+  const pareoInput = el("input", { type: "text", className: "path-input", value: current.pareo_root || "" });
+  const binaryInput = el("input", { type: "text", className: "path-input", value: current.eval_binary || "" });
+  const metricCluster = el("input", { type: "text", value: current.default_metric_cluster || "ari" });
+  const metricOutlier = el("input", { type: "text", value: current.default_metric_outlier || "outlier-roc-auc" });
+  const remoteRepos = el("input", { type: "text", value: (current.remote_repos || ["5imonk/sdo"]).join(", ") });
+  const defaultBranch = el("input", { type: "text", value: current.default_branch || "eval/standalone" });
+  const chartDefault = el("input", { type: "text", value: current.chart_default || "horizon" });
+  const seedDefault = el("input", { type: "text", value: current.seed || "0" });
+  const repeatsDefault = el("input", { type: "text", value: current.n_repeats || "1" });
+  const placeDefault = el("input", { type: "text", value: current.place || "local" });
+  const logDockBox = el("input", { type: "checkbox" });
+  logDockBox.checked = current.log_dock !== false;
+  const archiveBox = el("input", { type: "checkbox" });
+  archiveBox.checked = current.archive_default === true;
+  const tokenInput = el("input", {
+    type: "password",
+    className: "path-input",
+    value: "",
+    placeholder: current.token_set ? "Token is set" : "Paste a GitHub token",
+  });
+  const dispatchBox = el("input", { type: "checkbox" });
+  dispatchBox.checked = current.dispatch === true;
+  const clearToken = el("button", { type: "button", text: "Clear token" });
   const pathNote = el("div", { className: "meta" });
   const save = el("button", { type: "button", className: "primary", text: "Save" });
   save.addEventListener("click", async () => {
@@ -54,6 +77,20 @@ export async function mount(root) {
       data_dir: dataInput.value.trim(),
       out_dir: outInput.value.trim(),
       kpi_favorites: favoritePayload(),
+      github_token: tokenInput.value.trim() || undefined,
+      dispatch: dispatchBox.checked,
+      pareo_root: pareoInput.value.trim(),
+      eval_binary: binaryInput.value.trim(),
+      default_metric_cluster: metricCluster.value.trim(),
+      default_metric_outlier: metricOutlier.value.trim(),
+      remote_repos: remoteRepos.value.split(",").map((item) => item.trim()).filter(Boolean),
+      default_branch: defaultBranch.value.trim(),
+      chart_default: chartDefault.value.trim(),
+      seed: seedDefault.value.trim(),
+      n_repeats: repeatsDefault.value.trim(),
+      place: placeDefault.value.trim(),
+      log_dock: logDockBox.checked,
+      archive_default: archiveBox.checked,
     });
     const body = await response.json().catch(() => ({}));
     if (!response.ok) {
@@ -73,6 +110,23 @@ export async function mount(root) {
     el("div", { className: "panel stack" }, [
       pathRow("Data", dataInput),
       pathRow("Reports", outInput),
+      pathRow("Pareo", pareoInput),
+      pathRow("Eval binary", binaryInput),
+      el("div", { className: "control" }, [el("label", { text: "Default ranking, clustering" }), metricCluster]),
+      el("div", { className: "control" }, [el("label", { text: "Default ranking, outlier" }), metricOutlier]),
+      el("div", { className: "control" }, [el("label", { text: "Remote repos" }), remoteRepos]),
+      el("div", { className: "control" }, [el("label", { text: "Default branch" }), defaultBranch]),
+      el("div", { className: "control" }, [el("label", { text: "Chart default" }), chartDefault]),
+      el("div", { className: "control" }, [el("label", { text: "Default seed" }), seedDefault]),
+      el("div", { className: "control" }, [el("label", { text: "Default repeats" }), repeatsDefault]),
+      el("div", { className: "control" }, [el("label", { text: "Default place" }), placeDefault]),
+      el("label", { className: "radio" }, [logDockBox, "Log dock"]),
+      el("label", { className: "radio" }, [archiveBox, "Show archive by default"]),
+      el("div", { className: "path-row" }, [el("label", { text: "Token" }), tokenInput, clearToken]),
+      el("label", { className: "radio" }, [dispatchBox, "Dispatch workflows"]),
+      el("div", { className: "meta" }, [
+        el("a", { href: "/docs/remote-setup.md", text: "Remote setup" }),
+      ]),
       el("div", { className: "row-actions" }, [save]),
       pathNote,
     ])
@@ -189,6 +243,87 @@ export async function mount(root) {
       clustering,
       outlier,
       favoriteNote,
+    ])
+  );
+
+  const schemaRes = await fetch("/api/schema");
+  const schema = schemaRes.ok ? await schemaRes.json() : { algorithms: [] };
+  const catalogNote = el("div", { className: "meta" });
+  const catalogHost = el("div", { className: "stack" });
+  const storedCatalog = current.catalog && typeof current.catalog === "object" ? current.catalog : {};
+  for (const algo of schema.algorithms || []) {
+    const block = el("div", { className: "stack" }, [el("h4", { text: algo.name })]);
+    for (const field of algo.fields || []) {
+      const search = el("input", { type: "checkbox" });
+      const arm = el("input", { type: "checkbox" });
+      const range = el("input", { type: "text", value: storedCatalog[`${algo.name}:${field.name}`]?.range || "" , placeholder: "range or list" });
+      const levels = el("input", { type: "text", value: storedCatalog[`${algo.name}:${field.name}`]?.levels || "", placeholder: "levels" });
+      const key = `${algo.name}:${field.name}`;
+      search.checked = storedCatalog[key]?.search ?? field.searchable;
+      arm.checked =
+        storedCatalog[key]?.arm ??
+        [
+          "weighted-sampling",
+          "weighted-observe",
+          "sample-repair",
+          "ratio-agg",
+          "observe-ratio-agg",
+          "absolute-outlier-agg",
+          "relative-outlier-agg",
+          "label-outliers",
+          "weight-labels-by-fit",
+        ].includes(field.name);
+      search.disabled = !field.searchable;
+      block.appendChild(
+        el("label", { className: "radio" }, [search, `${field.name} search`, arm, "arm", range, levels])
+      );
+      range.addEventListener("input", () => {
+        storedCatalog[key] = { ...(storedCatalog[key] || {}), search: search.checked, arm: arm.checked, range: range.value.trim(), levels: levels.value.trim() };
+      });
+      search.addEventListener("change", () => {
+        storedCatalog[key] = { ...(storedCatalog[key] || {}), search: search.checked, arm: arm.checked, range: range.value.trim(), levels: levels.value.trim() };
+      });
+      arm.addEventListener("change", () => {
+        storedCatalog[key] = { ...(storedCatalog[key] || {}), search: search.checked, arm: arm.checked, range: range.value.trim(), levels: levels.value.trim() };
+      });
+      levels.addEventListener("input", () => {
+        storedCatalog[key] = { ...(storedCatalog[key] || {}), search: search.checked, arm: arm.checked, range: range.value.trim(), levels: levels.value.trim() };
+      });
+    }
+    catalogHost.appendChild(block);
+  }
+  const saveCatalog = el("button", { type: "button", text: "Save catalog" });
+  saveCatalog.addEventListener("click", async () => {
+    const response = await postSettings({
+      data_dir: stored.data_dir,
+      out_dir: stored.out_dir,
+      kpi_favorites: favoritePayload(),
+      param_catalog: storedCatalog,
+      dispatch: dispatchBox.checked,
+    });
+    catalogNote.textContent = response.ok ? "Catalog saved." : "Catalog save failed.";
+  });
+  clearToken.addEventListener("click", async () => {
+    tokenInput.value = "";
+    await postSettings({
+      data_dir: stored.data_dir,
+      out_dir: stored.out_dir,
+      github_token: "",
+      dispatch: false,
+    });
+    dispatchBox.checked = false;
+    tokenInput.placeholder = "Paste a GitHub token";
+  });
+  root.appendChild(
+    el("div", { className: "panel stack" }, [
+      el("h3", { text: "Search and arm catalog" }),
+      el("div", {
+        className: "meta",
+        text: "The catalog can only narrow the schema. A fresh install offers the current core.",
+      }),
+      catalogHost,
+      saveCatalog,
+      catalogNote,
     ])
   );
 }

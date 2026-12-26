@@ -9,7 +9,8 @@ use sdostream_clust::{
     SampleRepair, SdoStreamClust, SdoStreamClustConfig, StreamBatchMode, UNASSIGNED_LABEL,
 };
 use sdostream_clust_eval::{
-    arff, baselines, experiment, grid, metrics, report, scatter, slots, stop, tpe_search,
+    artifacts, arff, baselines, experiment, grid, metrics, report, scatter, schema, slots, stop,
+    tpe_search,
 };
 use std::cell::{Cell, RefCell};
 use std::fs;
@@ -27,8 +28,8 @@ use grid::{
 };
 use metrics::{
     horizon_blocks, outlier_detection, point_cmm, scores_after, temporal_silhouette,
-    unique_pred_over_time, window_scores, ClusterScores, HorizonBlock, HorizonMeans,
-    OutlierDetection, TsParams,
+    unique_pred_over_time, window_bounds, window_outlier, window_scores, ClusterScores, HorizonBlock,
+    HorizonMeans, OutlierDetection, TsParams,
 };
 use report::{
     extra_scores, load_prior_trials, plot_clusters_over_time, plot_label_hist,
@@ -519,6 +520,9 @@ struct Args {
     /// Write eval artifacts under `trials/trial-<id>/` (`12` or `e3`). Default: next `eN`.
     #[arg(long)]
     trial_out: Option<String>,
+    /// Catalog id of this run, search, or experiment. Shards of one CI cell share it.
+    #[arg(long)]
+    report_id: Option<String>,
     /// Mark this trial as `.active-trial` after a successful eval.
     /// Einzellläufe (`eN`) always become active; search materializations need this flag.
     #[arg(long, default_value_t = false)]
@@ -594,6 +598,9 @@ struct Args {
     /// JSON list of arms. Each arm overrides fixed setup flags; the search sequence stays shared.
     #[arg(long)]
     experiment_spec: Option<PathBuf>,
+    /// Print the parameter schema as JSON and exit.
+    #[arg(long, default_value_t = false)]
+    print_schema: bool,
 }
 
 /// Which rows a run learns, and which prefix of the original file sets the unit-box scale.
@@ -811,16 +818,438 @@ fn glob_literal_dir(pattern: &str) -> PathBuf {
     buf
 }
 
-fn report_root(args: &Args, files: &[PathBuf]) -> PathBuf {
-    if let Some(pattern) = &args.glob {
-        return args.out_dir.join(glob_literal_dir(pattern));
+fn catalog_id(args: &Args, files: &[PathBuf], prefix: &str) -> String {
+    if let Some(id) = args.report_id.as_deref().map(str::trim).filter(|id| !id.is_empty()) {
+        return id.to_string();
     }
-    file_report_dir(&args.out_dir, &args.data_dir, &files[0])
+    let sharded = args.trial_shards > 1
+        || args.file_shards > 1
+        || args.repeat_shards > 1
+        || args.arm_shards > 1
+        || args.experiment_shards > 1;
+    if sharded {
+        let dataset = dataset_label(args, files)
+            .chars()
+            .map(|ch| if ch.is_ascii_alphanumeric() { ch } else { '-' })
+            .collect::<String>();
+        let method = args
+            .search
+            .map(|mode| mode.as_str())
+            .unwrap_or("run");
+        return format!("{prefix}-{}-{}-{}", args.algorithm, method, dataset);
+    }
+    artifacts::next_id(prefix)
+}
+
+fn report_root(args: &Args, files: &[PathBuf]) -> PathBuf {
+    if args.out_dir.join("search.json").is_file()
+        || args.out_dir.join("search.csv").is_file()
+        || args.out_dir.join("run.json").is_file()
+        || args.out_dir.join("experiment.json").is_file()
+    {
+        return args.out_dir.clone();
+    }
+    if args.experiment {
+        if let Some(dir) = &args.experiment_dir {
+            return if dir.is_absolute() {
+                dir.clone()
+            } else {
+                args.out_dir.join(dir)
+            };
+        }
+        return artifacts::experiment_dir(&args.out_dir, &catalog_id(args, files, "experiment"));
+    }
+    if args.search.is_some() {
+        return artifacts::search_dir(&args.out_dir, &catalog_id(args, files, "search"));
+    }
+    artifacts::run_dir(&args.out_dir, &catalog_id(args, files, "run"))
+}
+
+fn dataset_label(args: &Args, files: &[PathBuf]) -> String {
+    if let Some(pattern) = &args.glob {
+        return pattern.clone();
+    }
+    files
+        .first()
+        .map(|path| rel_display(&args.data_dir, path))
+        .unwrap_or_default()
+}
+
+fn publish_run(args: &Args, files: &[PathBuf], dir: &Path, status: &str) -> Result<()> {
+    let id = dir
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or("run")
+        .to_string();
+    let manifest = artifacts::RunManifest {
+        id,
+        kind: "run",
+        task: args.task.as_str().to_string(),
+        algorithm: args.algorithm.clone(),
+        dataset: dataset_label(args, files),
+        place: "local".into(),
+        protocol: schema::RunProtocol::named_protocol(&args.algorithm).into(),
+        metric: args.metric.as_str().to_string(),
+        status: status.into(),
+        parameters: run_parameters(args),
+        n_repeats: args.n_repeats,
+        seed: args.seed,
+        window: args.window,
+        score_offset: args.score_offset,
+        repeat_agg: args.repeat_agg.to_grid().as_str().to_string(),
+    };
+    artifacts::write_run(dir, &manifest)
+}
+
+fn run_parameters(args: &Args) -> serde_json::Value {
+    serde_json::json!({
+        "algorithm": args.algorithm,
+        "k": args.k.to_string(),
+        "x": args.x.to_string(),
+        "t": args.t.to_string(),
+        "chi": args.chi.to_string(),
+        "zeta": args.zeta.to_string(),
+        "rho": args.rho.to_string(),
+        "target_sampling_rate": args.target_sampling_rate.to_string(),
+        "neutral_ratio": args.neutral_ratio.to_string(),
+        "max_weight": args.max_weight.to_string(),
+        "observe_neutral_ratio": args.observe_neutral_ratio.to_string(),
+        "observe_max_weight": args.observe_max_weight.to_string(),
+        "chi_buffer": args.chi_buffer.to_string(),
+        "e": args.e.to_string(),
+        "window": args.window,
+        "horizon": args.horizon,
+        "cmm_horizon": args.cmm_horizon,
+        "score_offset": args.score_offset,
+        "outlier_fpr": args.outlier_fpr,
+        "repeat_agg": args.repeat_agg.to_grid().as_str(),
+        "weighted_sampling": args.weighted_sampling,
+        "weighted_observe": args.weighted_observe,
+        "label_outliers": args.label_outliers,
+        "batch_mode": args.batch_mode,
+        "chunk_size": args.chunk_size,
+        "n_repeats": args.n_repeats,
+        "seed": args.seed,
+    })
+}
+
+fn publish_search(args: &Args, files: &[PathBuf], dir: &Path) -> Result<()> {
+    let id = dir
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or("search")
+        .to_string();
+    let trials = materialize_search_trials(args, files, dir, &id)?;
+    let manifest = artifacts::SearchManifest {
+        id,
+        kind: "search",
+        task: args.task.as_str().to_string(),
+        algorithm: args.algorithm.clone(),
+        dataset: dataset_label(args, files),
+        place: "local".into(),
+        method: args
+            .search
+            .map(|mode| mode.as_str().to_string())
+            .unwrap_or_else(|| "random".into()),
+        metric: args.metric.as_str().to_string(),
+        status: "ok".into(),
+        trials,
+    };
+    artifacts::write_search(dir, &manifest)
+}
+
+fn materialize_search_trials(
+    args: &Args,
+    files: &[PathBuf],
+    dir: &Path,
+    search_id: &str,
+) -> Result<Vec<artifacts::TrialRef>> {
+    let mut trials = Vec::new();
+    let mut seen = std::collections::BTreeSet::new();
+    let csv_path = dir.join("search.csv");
+    let text = fs::read_to_string(&csv_path).unwrap_or_default();
+    let mut lines = text.lines();
+    let header_line = lines.next().unwrap_or("");
+    let header = report::split_csv_line(header_line);
+    let trial_at = header.iter().position(|name| name == "trial");
+    if let Some(at) = trial_at {
+        for line in lines {
+            let cells = report::split_csv_line(line);
+            let Some(trial) = cells.get(at) else { continue };
+            if !seen.insert(trial.clone()) {
+                continue;
+            }
+            let run_id = format!("{search_id}-{trial}");
+            let run_path = artifacts::run_dir(&args.out_dir, &run_id);
+            fs::create_dir_all(&run_path)?;
+            let trial_folder = dir.join("trials").join(format!("trial-{trial}"));
+            if trial_folder.is_dir() {
+                let _ = copy_dir_files(&trial_folder, &run_path);
+            }
+            if !header_line.is_empty() {
+                let mut scores = String::from(header_line);
+                scores.push('\n');
+                scores.push_str(line);
+                scores.push('\n');
+                fs::write(run_path.join("scores.csv"), &scores)?;
+                fs::write(run_path.join("summary.csv"), &scores)?;
+            }
+            let mut parameters = run_parameters(args);
+            if let Some(map) = parameters.as_object_mut() {
+                for (index, name) in header.iter().enumerate() {
+                    if let Some(value) = cells.get(index) {
+                        map.insert(name.clone(), serde_json::Value::String(value.clone()));
+                    }
+                }
+            }
+            let manifest = artifacts::RunManifest {
+                id: run_id.clone(),
+                kind: "run",
+                task: args.task.as_str().to_string(),
+                algorithm: args.algorithm.clone(),
+                dataset: dataset_label(args, files),
+                place: "local".into(),
+                protocol: schema::RunProtocol::named_protocol(&args.algorithm).into(),
+                metric: args.metric.as_str().to_string(),
+                status: "ok".into(),
+                parameters,
+                n_repeats: args.n_repeats,
+                seed: args.seed,
+                window: args.window,
+                score_offset: args.score_offset,
+                repeat_agg: args.repeat_agg.to_grid().as_str().to_string(),
+            };
+            artifacts::write_run(&run_path, &manifest)?;
+            trials.push(artifacts::TrialRef {
+                trial: trial.clone(),
+                run_id,
+            });
+        }
+    }
+    if trials.is_empty() {
+        let trials_dir = dir.join("trials");
+        if trials_dir.is_dir() {
+            for entry in fs::read_dir(&trials_dir)? {
+                let entry = entry?;
+                let name = entry.file_name().to_string_lossy().to_string();
+                if let Some(trial) = name.strip_prefix("trial-") {
+                    let run_id = format!("{search_id}-{trial}");
+                    let run_path = artifacts::run_dir(&args.out_dir, &run_id);
+                    fs::create_dir_all(&run_path)?;
+                    let _ = copy_dir_files(&entry.path(), &run_path);
+                    publish_run(args, files, &run_path, "ok")?;
+                    trials.push(artifacts::TrialRef {
+                        trial: trial.to_string(),
+                        run_id,
+                    });
+                }
+            }
+        }
+    }
+    Ok(trials)
+}
+
+fn copy_dir_files(src: &Path, dest: &Path) -> Result<()> {
+    fs::create_dir_all(dest)?;
+    for entry in fs::read_dir(src)? {
+        let entry = entry?;
+        let path = entry.path();
+        if path.is_file() {
+            fs::copy(&path, dest.join(entry.file_name()))?;
+        }
+    }
+    Ok(())
 }
 
 /// `--file a/b/name.arff` → `out_dir/a/b/name` (no extension).
 fn file_report_dir(out_dir: &Path, data_dir: &Path, arff: &Path) -> PathBuf {
     out_dir.join(rel_path(data_dir, arff).with_extension(""))
+}
+
+fn check_schema(args: &Args) -> Result<()> {
+    let protocol = schema::RunProtocol {
+        task: args.task.as_str().to_string(),
+        algorithm: args.algorithm.clone(),
+        batch_mode: args.batch_mode.clone(),
+        chunk_size: args.chunk_size,
+        window: args.window,
+        horizon: args.horizon,
+        cmm_horizon: args.cmm_horizon,
+        score_offset: args.score_offset,
+        outlier_fpr: args.outlier_fpr,
+        compute_ts: args.compute_ts,
+        ts_window: args.ts_window,
+        ts_neighbors: args.ts_neighbors,
+        ts_sigma: args.ts_sigma,
+        seed: args.seed,
+        n_repeats: args.n_repeats,
+        repeat_agg: args.repeat_agg.to_grid().as_str().to_string(),
+        repeat_agg_param: args.repeat_agg_param,
+        protocol: schema::RunProtocol::named_protocol(&args.algorithm).to_string(),
+    };
+    protocol.validate().map_err(|err| anyhow::anyhow!(err))?;
+    let optimizer = schema::OptimizerParams {
+        search: args.search.map(|mode| mode.as_str().to_string()),
+        n_trials: args.n_trials,
+        search_seed: args.search_seed,
+        metric: format!("{:?}", args.metric),
+        sample: args.sample.as_str().to_string(),
+        tpe_startup: args.tpe_startup,
+        tpe_gamma: args.tpe_gamma,
+        tpe_init: match args.tpe_init {
+            grid::TpeInit::Random => "random".into(),
+            grid::TpeInit::Sobol => "sobol".into(),
+        },
+        tpe_random: args.tpe_random,
+        de_population: args.de_population,
+        stop_patience: args.stop_patience,
+        stop_min_delta: args.stop_min_delta,
+        stop_plateau_window: args.stop_plateau_window,
+        stop_plateau_rel: args.stop_plateau_rel,
+        repeat_prune: args.repeat_prune,
+        repeat_prune_after: args.repeat_prune_after,
+    };
+    optimizer.validate().map_err(|err| anyhow::anyhow!(err))?;
+    if args.search.is_none() && args.k.is_fixed() {
+        if let Ok(params) = sdo_params_from_args(args) {
+            params.validate().map_err(|err| anyhow::anyhow!(err))?;
+        }
+    }
+    if args.algorithm == "clustream" && args.search.is_some() && args.n_macro_clusters.is_none() {
+        bail!("CluStream search requires --n-macro-clusters");
+    }
+    if args.search.is_none() {
+        match args.algorithm.as_str() {
+            "dbstream" => {
+                if let (Some(clustering_threshold), Some(fading_factor), Some(intersection_factor), Some(minimum_weight), Some(cleanup_interval)) = (
+                    fixed_float(&args.clustering_threshold, 1.0),
+                    fixed_float(&args.fading_factor, 0.1),
+                    fixed_float(&args.intersection_factor, 0.5),
+                    fixed_float(&args.minimum_weight, 0.5),
+                    fixed_usize(&args.cleanup_interval, 10),
+                ) {
+                    schema::DbstreamParams {
+                        clustering_threshold,
+                        fading_factor,
+                        intersection_factor,
+                        minimum_weight,
+                        cleanup_interval,
+                    }
+                    .validate()
+                    .map_err(|err| anyhow::anyhow!(err))?;
+                }
+            }
+            "denstream" => {
+                if let (Some(decaying_factor), Some(beta), Some(epsilon), Some(mu), Some(stream_speed), Some(n_samples_init)) = (
+                    fixed_float(&args.decaying_factor, 0.5),
+                    fixed_float(&args.beta, 0.5),
+                    fixed_float(&args.epsilon, 0.1),
+                    fixed_float(&args.mu, 20.0),
+                    fixed_usize(&args.stream_speed, 10),
+                    fixed_usize(&args.n_samples_init, 40),
+                ) {
+                    schema::DenstreamParams {
+                        decaying_factor,
+                        beta,
+                        epsilon,
+                        mu,
+                        stream_speed,
+                        n_samples_init,
+                    }
+                    .validate()
+                    .map_err(|err| anyhow::anyhow!(err))?;
+                }
+            }
+            "clustream" => {
+                if let (Some(micro_cluster_r_factor), Some(halflife), Some(sigma), Some(clu_mu), Some(time_gap)) = (
+                    fixed_float(&args.micro_cluster_r_factor, 2.0),
+                    fixed_float(&args.halflife, 0.5),
+                    fixed_float(&args.sigma, 1.0),
+                    fixed_float(&args.clu_mu, 0.0),
+                    fixed_usize(&args.time_gap, 10),
+                ) {
+                    schema::ClustreamParams {
+                        micro_cluster_r_factor,
+                        halflife,
+                        sigma,
+                        clu_mu,
+                        time_gap,
+                        time_window: args.time_window.as_ref().and_then(|spec| spec.as_fixed().ok()),
+                        max_micro_clusters: args
+                            .max_micro_clusters
+                            .as_ref()
+                            .and_then(|spec| spec.as_fixed().ok()),
+                        n_macro_clusters: args
+                            .n_macro_clusters
+                            .as_ref()
+                            .and_then(|spec| spec.as_fixed().ok()),
+                    }
+                    .validate(false)
+                    .map_err(|err| anyhow::anyhow!(err))?;
+                }
+            }
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
+fn fixed_float(spec: &Option<grid::FloatSpec>, default: f64) -> Option<f64> {
+    match spec {
+        None => Some(default),
+        Some(value) if value.is_fixed() => value.as_fixed().ok(),
+        _ => None,
+    }
+}
+
+fn fixed_usize(spec: &Option<grid::UsizeSpec>, default: usize) -> Option<usize> {
+    match spec {
+        None => Some(default),
+        Some(value) if value.is_fixed() => value.as_fixed().ok(),
+        _ => None,
+    }
+}
+
+fn sdo_params_from_args(args: &Args) -> Result<schema::SdoClustParams> {
+    Ok(schema::SdoClustParams {
+        k: args.k.as_fixed()?,
+        x: args.x.as_fixed()?,
+        t: args.t.as_fixed()?,
+        chi: args.chi.as_fixed()?,
+        zeta: args.zeta.as_fixed()?,
+        chi_buffer: args.chi_buffer.as_fixed()?,
+        e: args.e.as_fixed()?,
+        rho: args.rho.as_fixed()?,
+        target_sampling_rate: args.target_sampling_rate.as_fixed()?,
+        weighted_sampling: args.weighted_sampling,
+        neutral_ratio: args.neutral_ratio.as_fixed()?,
+        max_weight: args.max_weight.as_fixed()?,
+        ratio_agg: schema::RatioAggName::parse(args.ratio_agg.as_str()).unwrap(),
+        sample_repair: schema::SampleRepairName::parse(match args.sample_repair {
+            SampleRepairArg::Full => "full",
+            SampleRepairArg::Candidate => "candidate",
+            SampleRepairArg::Frozen => "frozen",
+        })
+        .unwrap(),
+        weighted_observe: args.weighted_observe,
+        observe_neutral_ratio: args.observe_neutral_ratio.as_fixed()?,
+        observe_max_weight: args.observe_max_weight.as_fixed()?,
+        observe_ratio_agg: schema::RatioAggName::parse(args.observe_ratio_agg.as_str()).unwrap(),
+        outlier_score: schema::OutlierScoreName::parse(match args.outlier_score {
+            OutlierScoreArg::Both => "both",
+            OutlierScoreArg::Absolute => "absolute",
+            OutlierScoreArg::Relative => "relative",
+        })
+        .unwrap(),
+        outlier_ref_ratio: args.outlier_ref_ratio.as_fixed()?,
+        outlier_ref_prob: args.outlier_ref_prob,
+        absolute_outlier_agg: schema::RatioAggName::parse(args.absolute_outlier_agg.as_str())
+            .unwrap(),
+        relative_outlier_agg: schema::RatioAggName::parse(args.relative_outlier_agg.as_str())
+            .unwrap(),
+        label_outliers: args.label_outliers,
+        weight_labels_by_fit: args.weight_labels_by_fit,
+    })
 }
 
 fn check_flat_summary(args: &Args) -> Result<()> {
@@ -852,6 +1281,15 @@ fn copy_flat_summary(args: &Args, write_root: &Path) -> Result<()> {
     let dest = args.out_dir.join("summary.csv");
     fs::copy(&src, &dest)
         .with_context(|| format!("copy {} -> {}", src.display(), dest.display()))?;
+    for name in ["run.json", "scores.csv", "repeats.csv", "horizon.csv"] {
+        let from = write_root.join(name);
+        if from.is_file() {
+            let to = args.out_dir.join(name);
+            if from != to {
+                fs::copy(&from, &to).with_context(|| format!("copy {}", from.display()))?;
+            }
+        }
+    }
     eprintln!("wrote {}", dest.display());
     Ok(())
 }
@@ -1100,8 +1538,64 @@ fn fill_pending_eval(args: &Args, eval: &mut PointEval, item: &PendingScore) {
         }
     }
     if eval.window.is_none() && args.window > 0 && item.cluster {
-        eval.window = window_scores(&item.y_true, &item.y_pred, args.window);
+        eval.window = window_cluster(
+            args,
+            &item.y_true,
+            &item.y_pred,
+            &item.features,
+            &item.times,
+            item.n_features,
+            UNASSIGNED_LABEL,
+        );
     }
+    if eval.window_outlier.is_none() && args.window > 0 && item.outlier && !item.ranking.is_empty() {
+        eval.window_outlier = window_outlier(
+            &item.y_true,
+            &item.ranking,
+            args.window,
+            args.score_offset,
+            args.outlier_fpr,
+        );
+    }
+}
+
+fn window_cluster(
+    args: &Args,
+    y_true: &[i64],
+    y_pred: &[i64],
+    features: &[f64],
+    times: &[f64],
+    n_features: usize,
+    unassigned: i64,
+) -> Option<ClusterScores> {
+    let mut scores = window_scores(y_true, y_pred, args.window, args.score_offset)?;
+    let n = y_true.len().min(y_pred.len());
+    let (start, end) = window_bounds(n, args.score_offset, args.window)?;
+    scores.cmm = point_cmm(
+        &y_true[start..end],
+        &y_pred[start..end],
+        args.cmm_horizon,
+        unassigned,
+    );
+    if args.compute_ts
+        && n_features > 0
+        && features.len() >= end * n_features
+        && times.len() >= end
+    {
+        scores.ts = temporal_silhouette(
+            &features[start * n_features..end * n_features],
+            n_features,
+            &times[start..end],
+            &y_pred[start..end],
+            unassigned,
+            TsParams {
+                window: args.ts_window,
+                neighbors: args.ts_neighbors,
+                sigma: args.ts_sigma,
+            },
+        );
+    }
+    Some(scores)
 }
 
 fn finish_deferred_scores(
@@ -1373,7 +1867,7 @@ fn eval_baseline_file(
                 resolved.intersection_factor,
                 resolved.minimum_weight,
             );
-            baselines::prequential(&mut model, &table.features, n_features)
+            baselines::prequential(&mut model, &table.features, n_features, &times)
         }
         baselines::search::Algorithm::Denstream => {
             let mut model = baselines::DenStream::try_new(
@@ -1385,7 +1879,7 @@ fn eval_baseline_file(
                 resolved.stream_speed,
             )
             .map_err(anyhow::Error::msg)?;
-            baselines::prequential(&mut model, &table.features, n_features)
+            baselines::prequential(&mut model, &table.features, n_features, &times)
         }
         baselines::search::Algorithm::Clustream => {
             let mut model = baselines::CluStream::new(
@@ -1399,7 +1893,7 @@ fn eval_baseline_file(
                 resolved.clu_mu,
                 resolved.sigma,
             );
-            baselines::prequential(&mut model, &table.features, n_features)
+            baselines::prequential(&mut model, &table.features, n_features, &times)
         }
     };
     let elapsed = t0.elapsed();
@@ -1423,7 +1917,15 @@ fn eval_baseline_file(
         sc.ts = f64::NAN;
     }
     let win = if args.window > 0 {
-        window_scores(&table.labels, &y_pred, args.window)
+        window_cluster(
+            args,
+            &table.labels,
+            &y_pred,
+            &table.features,
+            &times,
+            n_features,
+            UNASSIGNED_LABEL,
+        )
     } else {
         None
     };
@@ -1437,13 +1939,17 @@ fn eval_baseline_file(
         true,
         &mut sc,
     );
+    let n_unassigned = y_pred
+        .iter()
+        .filter(|&&label| label == UNASSIGNED_LABEL || label == baselines::BASELINE_UNASSIGNED)
+        .count();
     Ok(BaselineFile {
         eval: PointEval {
             rel_path: rel_display(&args.data_dir, path),
             n_rows,
             n_features,
             n_noise_true,
-            n_unassigned: 0,
+            n_unassigned,
             scores: sc,
             outlier_roc_auc: metrics.outlier.roc_auc,
             outlier_ap: metrics.outlier.average_precision,
@@ -1451,6 +1957,7 @@ fn eval_baseline_file(
             outlier_tpr_at_fpr: metrics.outlier.tpr_at_fpr,
             horizon: metrics.horizon,
             window: win,
+            window_outlier: None,
             elapsed_s: elapsed.as_secs_f64(),
         },
         horizon_blocks: metrics.blocks,
@@ -1638,12 +2145,12 @@ fn eval_file_with_preds(
             y_true: table.labels.clone(),
             y_pred: y_pred.clone(),
             ranking: ranking.clone(),
-            features: if args.compute_ts && !want_now(|metric| metric.needs_ts()) {
+            features: if args.compute_ts && (args.window > 0 || !want_now(|metric| metric.needs_ts())) {
                 table.features.clone()
             } else {
                 Vec::new()
             },
-            times: if args.compute_ts && !want_now(|metric| metric.needs_ts()) {
+            times: if args.compute_ts && (args.window > 0 || !want_now(|metric| metric.needs_ts())) {
                 times_fwd.clone()
             } else {
                 Vec::new()
@@ -1654,7 +2161,26 @@ fn eval_file_with_preds(
         });
     }
     let win = if args.window > 0 && eager_metric().is_none() {
-        window_scores(&table.labels, &y_pred, args.window)
+        window_cluster(
+            args,
+            &table.labels,
+            &y_pred,
+            &table.features,
+            &times_fwd,
+            n_features,
+            UNASSIGNED_LABEL,
+        )
+    } else {
+        None
+    };
+    let win_outlier = if args.window > 0 && args.label_outliers && eager_metric().is_none() {
+        window_outlier(
+            &table.labels,
+            ranking.as_slice(),
+            args.window,
+            score_offset,
+            args.outlier_fpr,
+        )
     } else {
         None
     };
@@ -1695,6 +2221,7 @@ fn eval_file_with_preds(
             outlier_tpr_at_fpr: metrics.outlier.tpr_at_fpr,
             horizon: metrics.horizon,
             window: win,
+            window_outlier: win_outlier,
             elapsed_s: elapsed.as_secs_f64(),
         },
         y_true: table.labels,
@@ -1801,7 +2328,7 @@ fn eval_outlier_loaded(
             rel_path: rel_display(&args.data_dir, path),
             y_true: table.labels.clone(),
             y_pred: y_pred.clone(),
-            ranking,
+            ranking: ranking.clone(),
             features: Vec::new(),
             times: Vec::new(),
             n_features,
@@ -1815,14 +2342,40 @@ fn eval_outlier_loaded(
             n_rows,
             n_features,
             n_noise_true,
-            n_unassigned: 0,
+            n_unassigned: y_pred
+                .iter()
+                .filter(|&&label| label == UNASSIGNED_LABEL)
+                .count(),
             scores: sc,
             outlier_roc_auc: metrics.outlier.roc_auc,
             outlier_ap: metrics.outlier.average_precision,
             outlier_p_at_k: metrics.outlier.precision_at_k,
             outlier_tpr_at_fpr: metrics.outlier.tpr_at_fpr,
             horizon: metrics.horizon,
-            window: None,
+            window: if args.window > 0 && eager_metric().is_none() {
+                window_cluster(
+                    args,
+                    &table.labels,
+                    &y_pred,
+                    &table.features,
+                    &times_fwd,
+                    n_features,
+                    UNASSIGNED_LABEL,
+                )
+            } else {
+                None
+            },
+            window_outlier: if args.window > 0 && eager_metric().is_none() {
+                window_outlier(
+                    &table.labels,
+                    ranking.as_slice(),
+                    args.window,
+                    score_offset,
+                    args.outlier_fpr,
+                )
+            } else {
+                None
+            },
             elapsed_s: elapsed.as_secs_f64(),
         },
         y_true: table.labels.clone(),
@@ -1909,7 +2462,7 @@ fn write_file_artifacts(
         Some(scatter_path)
     };
 
-    if args.write_predictions {
+    if args.write_predictions || outlier {
         if outlier {
             report::write_score_predictions(
                 &plots_dir.join(format!("{stem}_predictions.csv")),
@@ -2000,7 +2553,7 @@ fn check_shards(args: &Args) -> Result<()> {
         }
     }
     if args.trial_shards > 1 && matches!(args.search, Some(SearchMode::Tpe | SearchMode::De)) {
-        bail!("--trial-shards must be 1 for --search tpe and de; each file keeps its own proposal loop");
+        bail!("--trial-shards must be 1 for --search tpe and de; the next draw depends on the previous score");
     }
     Ok(())
 }
@@ -2125,22 +2678,26 @@ fn score_values(evals: &[&PointEval], pick: impl Fn(&PointEval) -> f64) -> Vec<f
     evals.iter().map(|ev| pick(ev)).collect()
 }
 
-/// Per-file median across seeds, then that row's score spans.
+/// Per-file repeat aggregation, then that row's score spans.
 fn aggregate_file(
     per_seed: &[Vec<PointEval>],
     file_index: usize,
+    agg: RepeatAgg,
+    param: f64,
 ) -> (PointEval, ScoreSpan, ScoreSpan, ScoreSpan, ScoreSpan) {
     let evals: Vec<&PointEval> = per_seed.iter().map(|files| &files[file_index]).collect();
     let mut base = evals[0].clone();
-    let ari = span_from(&score_values(&evals, |e| e.scores.ari));
-    let nmi = span_from(&score_values(&evals, |e| e.scores.nmi));
-    let purity = span_from(&score_values(&evals, |e| e.scores.purity));
-    let ts = span_from(&score_values(&evals, |e| e.scores.ts));
-    base.scores.ari = ari.median;
-    base.scores.nmi = nmi.median;
-    base.scores.purity = purity.median;
-    base.scores.ts = ts.median;
-    let med = |pick: fn(&PointEval) -> f64| span_from(&score_values(&evals, pick)).median;
+    let ari = span_reduced_pad(&score_values(&evals, |e| e.scores.ari), agg, param, None, -1.0);
+    let nmi = span_reduced_pad(&score_values(&evals, |e| e.scores.nmi), agg, param, None, 0.0);
+    let purity = span_reduced_pad(&score_values(&evals, |e| e.scores.purity), agg, param, None, 0.0);
+    let ts = span_reduced_pad(&score_values(&evals, |e| e.scores.ts), agg, param, None, -1.0);
+    base.scores.ari = ari.kpi;
+    base.scores.nmi = nmi.kpi;
+    base.scores.purity = purity.kpi;
+    base.scores.ts = ts.kpi;
+    let med = |pick: fn(&PointEval) -> f64| {
+        span_reduced_pad(&score_values(&evals, pick), agg, param, None, 0.0).kpi
+    };
     base.scores.homogeneity = med(|e| e.scores.homogeneity);
     base.scores.completeness = med(|e| e.scores.completeness);
     base.scores.v_measure = med(|e| e.scores.v_measure);
@@ -2177,9 +2734,30 @@ fn aggregate_file(
         evals.iter().filter_map(|e| e.window.as_ref()).collect();
     if !windows.is_empty() {
         let mut window = *windows[0];
-        window.ari = span_from(&windows.iter().map(|w| w.ari).collect::<Vec<_>>()).median;
-        window.nmi = span_from(&windows.iter().map(|w| w.nmi).collect::<Vec<_>>()).median;
-        window.purity = span_from(&windows.iter().map(|w| w.purity).collect::<Vec<_>>()).median;
+        window.ari = span_reduced_pad(
+            &windows.iter().map(|w| w.ari).collect::<Vec<_>>(),
+            agg,
+            param,
+            None,
+            -1.0,
+        )
+        .kpi;
+        window.nmi = span_reduced_pad(
+            &windows.iter().map(|w| w.nmi).collect::<Vec<_>>(),
+            agg,
+            param,
+            None,
+            0.0,
+        )
+        .kpi;
+        window.purity = span_reduced_pad(
+            &windows.iter().map(|w| w.purity).collect::<Vec<_>>(),
+            agg,
+            param,
+            None,
+            0.0,
+        )
+        .kpi;
         base.window = Some(window);
     }
     (base, ari, nmi, purity, ts)
@@ -2290,12 +2868,14 @@ fn eval_trial_across_files(
                 }
                 Err(e) => {
                     eprintln!("  skip {}: {e:#}", rel_display(&args.data_dir, path));
+                    eprintln!("skip trial {trial_no}: a file failed");
+                    return None;
                 }
             }
         }
-        if evals.is_empty() {
-            eprintln!("skip seed {seed}: no successful dataset runs");
-            continue;
+        if evals.len() != files.len() {
+            eprintln!("skip trial {trial_no}: a file failed");
+            return None;
         }
         rank_scores.push(seed_rank_score(&evals, args.metric));
         per_seed.push(evals);
@@ -2395,19 +2975,13 @@ fn eval_trial_across_files(
 }
 
 fn run_search(args: &Args, files: &[PathBuf], report_root: &Path) -> Result<()> {
-    let mode = args.search.context("search mode")?;
-    let algo = if args.algorithm.is_empty() {
-        "sdostream-c"
-    } else {
-        args.algorithm.as_str()
-    };
-    let nested = report_root.join(algo).join(mode.as_str());
-    fs::create_dir_all(&nested).with_context(|| format!("mkdir {}", nested.display()))?;
+    fs::create_dir_all(report_root).with_context(|| format!("mkdir {}", report_root.display()))?;
     if is_cluster_stream(&args.algorithm) || args.algorithm == "sdostream" {
-        run_search_into(args, files, &nested, None, None).map(|_| ())
+        run_search_into(args, files, report_root, None, None)?;
     } else {
-        run_baseline_search_into(args, files, &nested, None, None).map(|_| ())
+        run_baseline_search_into(args, files, report_root, None, None)?;
     }
+    publish_search(args, files, report_root)
 }
 
 struct SearchResume {
@@ -2630,7 +3204,7 @@ fn run_baseline_search_into(
                 Some(index) => vec![&files[index]],
                 None => files.iter().collect(),
             };
-            for path in scoped {
+            for path in &scoped {
                 eprintln!(
                     "trial {trial_no}/{n_trials} seed {seed} {} {}",
                     params.brief(),
@@ -2659,11 +3233,14 @@ fn run_baseline_search_into(
                     }
                     Err(err) => {
                         eprintln!("  skip {}: {err:#}", rel_display(&args.data_dir, path));
+                        eprintln!("skip trial {trial_no}: a file failed");
+                        return None;
                     }
                 }
             }
-            if evals.is_empty() {
-                continue;
+            if evals.len() != scoped.len() {
+                eprintln!("skip trial {trial_no}: a file failed");
+                return None;
             }
             rank_scores.push(seed_rank_score(&evals, args.metric));
             per_seed.push(evals);
@@ -2814,87 +3391,65 @@ fn run_baseline_search_into(
             SearchMode::Tpe => {
                 let n = args.n_trials.unwrap();
                 n_hp = n;
-                let mut done = 0usize;
-                let mut stop_reason = stop::StopReason::Budget;
-                for index in 0..files.len() {
-                    only_file.set(Some(index));
-                    best_score.set(f64::NEG_INFINITY);
-                    let run = baselines::search::run_tpe(
-                        &space,
-                        n,
-                        args.search_seed,
-                        tpe_search::TpeOptions {
-                            startup: args.tpe_startup,
-                            gamma: args.tpe_gamma,
-                            init_sobol: args.tpe_init == TpeInit::Sobol,
-                            random_frac: args.tpe_random,
-                        },
-                        policy,
-                        |trial_no, n_trials, params| match evaluate(
-                            trial_no,
-                            n_trials,
-                            params,
-                            &mut details,
-                        ) {
-                            Some(mut row) => {
-                                if files.len() > 1 {
-                                    row.file = rel_display(&args.data_dir, &files[index]);
-                                }
-                                let score = row.rank_kpi(args.metric);
-                                if score.is_finite() && score > best_score.get() {
-                                    best_score.set(score);
-                                }
-                                scored.push((params.clone(), row));
-                                Ok(Some(score))
+                best_score.set(f64::NEG_INFINITY);
+                let run = baselines::search::run_tpe(
+                    &space,
+                    n,
+                    args.search_seed,
+                    tpe_search::TpeOptions {
+                        startup: args.tpe_startup,
+                        gamma: args.tpe_gamma,
+                        init_sobol: args.tpe_init == TpeInit::Sobol,
+                        random_frac: args.tpe_random,
+                    },
+                    policy,
+                    |trial_no, n_trials, params| match evaluate(
+                        trial_no,
+                        n_trials,
+                        params,
+                        &mut details,
+                    ) {
+                        Some(row) => {
+                            let score = row.rank_kpi(args.metric);
+                            if score.is_finite() && score > best_score.get() {
+                                best_score.set(score);
                             }
-                            None => Ok(None),
-                        },
-                    )?;
-                    done = done.max(run.completed.len());
-                    stop_reason = run.stop;
-                }
-                only_file.set(None);
-                optimizer_done = Some((done, stop_reason));
+                            scored.push((params.clone(), row));
+                            Ok(Some(score))
+                        }
+                        None => Ok(None),
+                    },
+                )?;
+                optimizer_done = Some((run.completed.len(), run.stop));
             }
             SearchMode::De => {
                 let n = args.n_trials.unwrap();
                 n_hp = n;
-                let mut done = 0usize;
-                let mut stop_reason = stop::StopReason::Budget;
-                for index in 0..files.len() {
-                    only_file.set(Some(index));
-                    best_score.set(f64::NEG_INFINITY);
-                    let run = baselines::search::run_de(
-                        &space,
-                        n,
-                        args.search_seed,
-                        Some(args.de_population),
-                        policy,
-                        |trial_no, n_trials, params| match evaluate(
-                            trial_no,
-                            n_trials,
-                            params,
-                            &mut details,
-                        ) {
-                            Some(mut row) => {
-                                if files.len() > 1 {
-                                    row.file = rel_display(&args.data_dir, &files[index]);
-                                }
-                                let score = row.rank_kpi(args.metric);
-                                if score.is_finite() && score > best_score.get() {
-                                    best_score.set(score);
-                                }
-                                scored.push((params.clone(), row));
-                                Ok(Some(score))
+                best_score.set(f64::NEG_INFINITY);
+                let run = baselines::search::run_de(
+                    &space,
+                    n,
+                    args.search_seed,
+                    Some(args.de_population),
+                    policy,
+                    |trial_no, n_trials, params| match evaluate(
+                        trial_no,
+                        n_trials,
+                        params,
+                        &mut details,
+                    ) {
+                        Some(row) => {
+                            let score = row.rank_kpi(args.metric);
+                            if score.is_finite() && score > best_score.get() {
+                                best_score.set(score);
                             }
-                            None => Ok(None),
-                        },
-                    )?;
-                    done = done.max(run.completed.len());
-                    stop_reason = run.stop;
-                }
-                only_file.set(None);
-                optimizer_done = Some((done, stop_reason));
+                            scored.push((params.clone(), row));
+                            Ok(Some(score))
+                        }
+                        None => Ok(None),
+                    },
+                )?;
+                optimizer_done = Some((run.completed.len(), run.stop));
             }
         }
     }
@@ -3201,101 +3756,81 @@ fn run_search_into(
             SearchMode::Tpe => {
                 let n = args.n_trials.unwrap();
                 n_hp = n;
-                trial_rows.reserve(n.saturating_mul(files.len()));
-                let mut done = 0usize;
-                let mut stop_reason = stop::StopReason::Budget;
-                for file in files {
-                    let one = std::slice::from_ref(file);
-                    let best = Cell::new(f64::NEG_INFINITY);
-                    let run = tpe_search::run_tpe_search_with(
-                        &space,
-                        n,
-                        args.search_seed,
-                        tpe_search::TpeOptions {
-                            startup: args.tpe_startup,
-                            gamma: args.tpe_gamma,
-                            init_sobol: args.tpe_init == TpeInit::Sobol,
-                            random_frac: args.tpe_random,
+                trial_rows.reserve(n);
+                let best = Cell::new(f64::NEG_INFINITY);
+                let run = tpe_search::run_tpe_search_with(
+                    &space,
+                    n,
+                    args.search_seed,
+                    tpe_search::TpeOptions {
+                        startup: args.tpe_startup,
+                        gamma: args.tpe_gamma,
+                        init_sobol: args.tpe_init == TpeInit::Sobol,
+                        random_frac: args.tpe_random,
+                    },
+                    policy,
+                    |trial_no, n_trials, hp| match eval_trial_across_files(
+                        args,
+                        files,
+                        trial_no,
+                        n_trials,
+                        hp,
+                        &mut details,
+                        holdout,
+                        {
+                            let current = best.get();
+                            current.is_finite().then_some(current)
                         },
-                        policy,
-                        |trial_no, n_trials, hp| match eval_trial_across_files(
-                            args,
-                            one,
-                            trial_no,
-                            n_trials,
-                            hp,
-                            &mut details,
-                            holdout,
-                            {
-                                let current = best.get();
-                                current.is_finite().then_some(current)
-                            },
-                        ) {
-                            Some(mut row) => {
-                                if files.len() > 1 {
-                                    row.file = rel_display(&args.data_dir, file);
-                                }
-                                let score = row.rank_kpi(args.metric);
-                                if score.is_finite() && score > best.get() {
-                                    best.set(score);
-                                }
-                                trial_rows.push(row);
-                                Ok(Some(score))
+                    ) {
+                        Some(row) => {
+                            let score = row.rank_kpi(args.metric);
+                            if score.is_finite() && score > best.get() {
+                                best.set(score);
                             }
-                            None => Ok(None),
-                        },
-                    )?;
-                    done = done.max(run.completed.len());
-                    stop_reason = run.stop;
-                }
-                optimizer_done = Some((done, stop_reason));
+                            trial_rows.push(row);
+                            Ok(Some(score))
+                        }
+                        None => Ok(None),
+                    },
+                )?;
+                optimizer_done = Some((run.completed.len(), run.stop));
             }
             SearchMode::De => {
                 let n = args.n_trials.unwrap();
                 n_hp = n;
-                trial_rows.reserve(n.saturating_mul(files.len()));
-                let mut done = 0usize;
-                let mut stop_reason = stop::StopReason::Budget;
-                for file in files {
-                    let one = std::slice::from_ref(file);
-                    let best = Cell::new(f64::NEG_INFINITY);
-                    let run = tpe_search::run_de_search(
-                        &space,
-                        n,
-                        args.search_seed,
-                        Some(args.de_population),
-                        policy,
-                        |trial_no, n_trials, hp| match eval_trial_across_files(
-                            args,
-                            one,
-                            trial_no,
-                            n_trials,
-                            hp,
-                            &mut details,
-                            holdout,
-                            {
-                                let current = best.get();
-                                current.is_finite().then_some(current)
-                            },
-                        ) {
-                            Some(mut row) => {
-                                if files.len() > 1 {
-                                    row.file = rel_display(&args.data_dir, file);
-                                }
-                                let score = row.rank_kpi(args.metric);
-                                if score.is_finite() && score > best.get() {
-                                    best.set(score);
-                                }
-                                trial_rows.push(row);
-                                Ok(Some(score))
-                            }
-                            None => Ok(None),
+                trial_rows.reserve(n);
+                let best = Cell::new(f64::NEG_INFINITY);
+                let run = tpe_search::run_de_search(
+                    &space,
+                    n,
+                    args.search_seed,
+                    Some(args.de_population),
+                    policy,
+                    |trial_no, n_trials, hp| match eval_trial_across_files(
+                        args,
+                        files,
+                        trial_no,
+                        n_trials,
+                        hp,
+                        &mut details,
+                        holdout,
+                        {
+                            let current = best.get();
+                            current.is_finite().then_some(current)
                         },
-                    )?;
-                    done = done.max(run.completed.len());
-                    stop_reason = run.stop;
-                }
-                optimizer_done = Some((done, stop_reason));
+                    ) {
+                        Some(row) => {
+                            let score = row.rank_kpi(args.metric);
+                            if score.is_finite() && score > best.get() {
+                                best.set(score);
+                            }
+                            trial_rows.push(row);
+                            Ok(Some(score))
+                        }
+                        None => Ok(None),
+                    },
+                )?;
+                optimizer_done = Some((run.completed.len(), run.stop));
             }
         }
     }
@@ -3696,7 +4231,7 @@ fn run_experiment(args: &Args, files: &[PathBuf], report_root: &Path) -> Result<
         };
         base.join(dataset_rel)
     } else {
-        experiment::next_experiment_dir(&args.out_dir, dataset_rel)?
+        report_root.to_path_buf()
     };
     fs::create_dir_all(&exp_dir)?;
     if args.n_experiments == 0 {
@@ -3727,8 +4262,66 @@ fn run_experiment(args: &Args, files: &[PathBuf], report_root: &Path) -> Result<
         };
         run_experiment_once(&run_args, files, &arms, &run_dir)?;
     }
+    let manifest = artifacts::ExperimentManifest {
+        id: report_root
+            .file_name()
+            .and_then(|name| name.to_str())
+            .unwrap_or("experiment")
+            .to_string(),
+        kind: "experiment",
+        task: args.task.as_str().to_string(),
+        dataset: dataset_label(args, files),
+        place: "local".into(),
+        metric: args.metric.as_str().to_string(),
+        status: "ok".into(),
+        arms: publish_experiment_arms(args, files, &exp_dir, &arms)?,
+    };
+    artifacts::write_experiment(&exp_dir, &manifest)?;
     eprintln!("wrote {}", exp_dir.display());
     Ok(())
+}
+
+fn publish_experiment_arms(
+    args: &Args,
+    files: &[PathBuf],
+    exp_dir: &Path,
+    arms: &[experiment::ArmSpec],
+) -> Result<Vec<artifacts::ExperimentArmRef>> {
+    let exp_id = exp_dir
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or("experiment");
+    let root = if args.n_experiments > 1 {
+        exp_dir.join("run-0")
+    } else {
+        exp_dir.to_path_buf()
+    };
+    let mut refs = Vec::new();
+    for arm in arms {
+        let slug = experiment::arm_slug(&arm.name);
+        let dir = root.join(&slug);
+        let search_id = format!("{exp_id}-{slug}-search");
+        let mut arm_args = apply_arm(args, arm)?;
+        if dir.join("search.csv").is_file() {
+            let _ = materialize_search_trials(&arm_args, files, &dir, &search_id)?;
+        }
+        let test_run_id = format!("{exp_id}-{slug}-test");
+        let test_path = artifacts::run_dir(&args.out_dir, &test_run_id);
+        fs::create_dir_all(&test_path)?;
+        let test_csv = dir.join("test.csv");
+        if test_csv.is_file() {
+            fs::copy(&test_csv, test_path.join("scores.csv"))?;
+            fs::copy(&test_csv, test_path.join("summary.csv"))?;
+        }
+        arm_args = test_args(&arm_args);
+        publish_run(&arm_args, files, &test_path, "ok")?;
+        refs.push(artifacts::ExperimentArmRef {
+            name: arm.name.clone(),
+            search_run_id: search_id,
+            test_run_id,
+        });
+    }
+    Ok(refs)
 }
 
 fn run_experiment_once(
@@ -4098,7 +4691,8 @@ fn run_baseline_einzel(
         trial_spans(&per_seed, repeat_agg, repeat_param, None);
     let mut summaries = Vec::with_capacity(results.len());
     for (i, mut result) in results.into_iter().enumerate() {
-        let (eval, file_ari, file_nmi, file_purity, file_ts) = aggregate_file(&per_seed, i);
+        let (eval, file_ari, file_nmi, file_purity, file_ts) =
+            aggregate_file(&per_seed, i, repeat_agg, repeat_param);
         result.eval = eval;
         summaries.push(SummaryFile {
             result,
@@ -4145,6 +4739,7 @@ fn run_baseline_einzel(
         &args.algorithm,
     )?;
     fs::write(write_root.join("params.txt"), params.brief())?;
+    publish_run(args, files, write_root, "ok")?;
     copy_flat_summary(args, write_root)?;
     let become_active = trial.is_einzel() || args.activate;
     if become_active {
@@ -4165,6 +4760,10 @@ fn run_baseline_einzel(
 
 fn main() -> Result<()> {
     let mut args = Args::parse();
+    if args.print_schema {
+        println!("{}", schema::dashboard_schema_json());
+        return Ok(());
+    }
     if args.algorithm.is_empty() {
         args.algorithm = if args.task == TaskArg::Outlier {
             "sdostream".to_string()
@@ -4237,6 +4836,7 @@ fn main() -> Result<()> {
         bail!("--archive and --overwrite cannot be combined");
     }
     check_flat_summary(&args)?;
+    check_schema(&args)?;
     check_shards(&args)?;
     let all_files = collect_files(&args)?;
     let files: Vec<PathBuf> = all_files
@@ -4270,7 +4870,7 @@ fn main() -> Result<()> {
     }
 
     if args.archive {
-        bail!("--archive is only valid with --search (eval runs use trials/trial-eN)");
+        bail!("--archive is only valid with --search");
     }
 
     let trial = resolve_trial_id(&args, &report_root)?;
@@ -4280,7 +4880,11 @@ fn main() -> Result<()> {
         search_slot_for_trial(&args, &files, &report_root, trial.as_str()).unwrap_or(report_root)
     };
     fs::create_dir_all(&report_root).with_context(|| format!("mkdir {}", report_root.display()))?;
-    let write_root = trial_dir(&report_root, &trial);
+    let write_root = if trial.is_einzel() && args.trial_out.is_none() {
+        report_root.clone()
+    } else {
+        trial_dir(&report_root, &trial)
+    };
     // Replace only this trial folder (never the report-root eval slot).
     prepare_trial_folder(&write_root, true)?;
     fs::create_dir_all(&write_root).with_context(|| format!("mkdir {}", write_root.display()))?;
@@ -4366,6 +4970,7 @@ fn main() -> Result<()> {
             args.task.as_str(),
             &args.algorithm,
         )?;
+        publish_run(&args, &files, &write_root, "ok")?;
         let become_active = trial.is_einzel() || args.activate;
         if become_active {
             write_active_trial(&report_root, &trial)?;
@@ -4461,7 +5066,8 @@ fn main() -> Result<()> {
         trial_spans(&per_seed, repeat_agg, repeat_param, None);
     let mut summaries = Vec::with_capacity(results.len());
     for (i, mut result) in results.into_iter().enumerate() {
-        let (eval, file_ari, file_nmi, file_purity, file_ts) = aggregate_file(&per_seed, i);
+        let (eval, file_ari, file_nmi, file_purity, file_ts) =
+            aggregate_file(&per_seed, i, repeat_agg, repeat_param);
         result.eval = eval;
         summaries.push(SummaryFile {
             result,
@@ -4539,6 +5145,7 @@ fn main() -> Result<()> {
             repeat_param,
         )?;
     }
+    publish_run(&args, &files, &write_root, "ok")?;
     copy_flat_summary(&args, &write_root)?;
     let become_active = trial.is_einzel() || args.activate;
     if become_active {

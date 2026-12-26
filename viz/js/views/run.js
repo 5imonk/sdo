@@ -19,6 +19,7 @@ import {
   STREAM_FIELDS,
   TRIAL_FIELDS,
   ARM_FIELDS,
+  SEARCH_FIELDS,
   selectedAlgorithms,
   REPEAT_AGGS,
   REPEAT_AGG_DEFAULTS,
@@ -30,6 +31,10 @@ import {
   formatCommand,
   HELP,
 } from "../params.js";
+import { mountDatasetPicker } from "../dataset-picker.js";
+import { openParamEditor, parameterLine } from "../param-editor.js";
+import { mountAddList, mountFactorList } from "../add-list.js";
+import { coreOffer, loadSchema } from "../schema.js";
 
 const FORM_STORE_KEY = "sdo-eval.form.v1";
 
@@ -69,6 +74,7 @@ export async function mount(root, pageMode = "trial") {
   let scatterClass = null;
   let scatterTouched = false;
   let savedScatter = null;
+  let refreshEditor = () => {};
   const state = {
     params: cloneParams(DEFAULTS),
     selected: new Set(),
@@ -234,6 +240,7 @@ export async function mount(root, pageMode = "trial") {
     paintTask();
     syncAlgorithms();
     syncSearch();
+    refreshEditor();
     refreshPreview();
     persist(true);
   }
@@ -327,74 +334,22 @@ export async function mount(root, pageMode = "trial") {
       el("div", { className: "meta", text: catalog.data_dir }),
     ]),
   ]);
-  const columns = el("div", { className: "dataset-columns" });
-  const boxes = [];
-  const groups = new Map();
-  for (const target of catalog.targets) {
-    const top = target.id.split("/")[0] || "sonst";
-    if (!groups.has(top)) groups.set(top, []);
-    groups.get(top).push(target);
-  }
-  const groupOrder = ["real", "synthetic", "example", "external"];
-  const ordered = [
-    ...groupOrder.filter((name) => groups.has(name)),
-    ...[...groups.keys()].filter((name) => !groupOrder.includes(name)),
-  ];
-  const groupAll = [];
-  for (const name of ordered) {
-    const members = groups.get(name);
-    const all = el("input", { type: "checkbox" });
-    const list = el("div", { className: "check-col" });
-    const memberBoxes = [];
-    for (const target of members) {
-      const input = el("input", { type: "checkbox", value: target.id });
-      input.addEventListener("change", () => {
-        if (input.checked) state.selected.add(target.id);
-        else state.selected.delete(target.id);
-        syncGroupAll();
-        if (state.selected.size === 1) loadDatasetSlot([...state.selected][0]);
-        applyScatterDefault(false);
-        refreshPreview();
-        persist(false);
-      });
-      const box = { target, input, group: name };
-      boxes.push(box);
-      memberBoxes.push(box);
-      const short = target.label.startsWith(`${name}/`) ? target.label.slice(name.length + 1) : target.label;
-      list.appendChild(
-        el("label", {}, [input, short, el("span", { className: "n", text: ` (${target.n_files})` })])
-      );
-    }
-    all.addEventListener("change", () => {
-      for (const box of memberBoxes) {
-        box.input.checked = all.checked;
-        if (all.checked) state.selected.add(box.target.id);
-        else state.selected.delete(box.target.id);
-      }
-      all.indeterminate = false;
+  const picker = mountDatasetPicker(datasetPanel, {
+    targets: catalog.targets,
+    selected: state.selected,
+    multiple: true,
+    onChange(ids) {
+      state.selected = new Set(ids);
       if (state.selected.size === 1) loadDatasetSlot([...state.selected][0]);
       applyScatterDefault(false);
       refreshPreview();
       persist(false);
-    });
-    groupAll.push({ name, all, memberBoxes });
-    columns.appendChild(
-      el("div", { className: "dataset-col" }, [
-        el("h4", { text: name }),
-        el("label", { className: "col-all" }, [all, "All"]),
-        list,
-      ])
-    );
-  }
-  datasetPanel.appendChild(columns);
+    },
+  });
   root.appendChild(datasetPanel);
 
   function syncGroupAll() {
-    for (const group of groupAll) {
-      const n = group.memberBoxes.filter((box) => state.selected.has(box.target.id)).length;
-      group.all.checked = n > 0 && n === group.memberBoxes.length;
-      group.all.indeterminate = n > 0 && n < group.memberBoxes.length;
-    }
+    picker.setSelected([...state.selected]);
   }
 
   const searchBar = el("details", { className: "panel stack", open: "" });
@@ -402,8 +357,9 @@ export async function mount(root, pageMode = "trial") {
     [
       ["tpe", "tpe"],
       ["de", "de"],
+      ["grid", "grid"],
     ],
-    state.params.search === "de" ? "de" : "tpe",
+    state.params.search === "de" ? "de" : state.params.search === "grid" ? "grid" : "tpe",
     () => {
       state.params.search_method = searchMode.value;
       syncSearch({ swap: true });
@@ -1037,8 +993,8 @@ export async function mount(root, pageMode = "trial") {
   const experimentPanel = el("details", { className: "panel stack", open: "" }, [
     el("summary", { text: "Experiment" }),
     el("div", { className: "control" }, [paramLabel("Runs", "n-experiments", { for: "f-n-experiments" }), nExperiments]),
-    el("div", { className: "control" }, [paramLabel("Validierungsanteil", "val-fraction", { for: "f-val-fraction" }), valFraction]),
-    el("div", { className: "control" }, [paramLabel("Fortsetzen", "test-continue"), testContinue.wrap]),
+    el("div", { className: "control" }, [paramLabel("Validation fraction", "val-fraction", { for: "f-val-fraction" }), valFraction]),
+    el("div", { className: "control" }, [paramLabel("Continue", "test-continue"), testContinue.wrap]),
     el("details", { className: "subpanel", open: "" }, [
       el("summary", { text: "Validation" }),
       valFields,
@@ -1077,6 +1033,7 @@ export async function mount(root, pageMode = "trial") {
   const algorithmMode = radioValue("algorithm", ALGORITHMS, state.params.algorithm || "sdostream-c", (value) => {
     state.params.algorithm = value;
     syncAlgorithms();
+    refreshEditor();
     refreshPreview();
     persist(true);
   });
@@ -1131,6 +1088,7 @@ export async function mount(root, pageMode = "trial") {
       }
       paintAlgos();
       syncAlgorithms();
+      refreshEditor();
       refreshPreview();
       persist(true);
     });
@@ -1218,6 +1176,129 @@ export async function mount(root, pageMode = "trial") {
     kpiPanel
   );
 
+  const schema = await loadSchema().catch(() => null);
+  const settingsRes = await fetch("/api/settings").catch(() => null);
+  const settings = settingsRes && settingsRes.ok ? await settingsRes.json() : {};
+  const paramCatalog = settings.catalog && typeof settings.catalog === "object" ? settings.catalog : {};
+  function currentAlgorithm() {
+    if (state.params.task === "outlier") return "sdostream";
+    return state.params.algorithm || "sdostream-c";
+  }
+  function fieldsFor(algorithmName) {
+    if (algorithmName === "dbstream") return DBSTREAM_FIELDS;
+    if (algorithmName === "denstream") return DENSTREAM_FIELDS;
+    if (algorithmName === "clustream") return CLUSTREAM_FIELDS;
+    return SEARCH_FIELDS.filter(
+      (field) => algorithmName !== "sdostream" || !CLUSTER_FIELDS.some((item) => item.key === field.key)
+    );
+  }
+  function editorFieldsNow() {
+    const algorithmName = currentAlgorithm();
+    return fieldsFor(algorithmName)
+      .filter((field) => {
+        const flag = field.flag || field.label || field.key.replaceAll("_", "-");
+        const entry = paramCatalog[`${algorithmName}:${flag}`];
+        if (pageMode === "trial") return true;
+        return !entry || entry.search !== false;
+      })
+      .map((field) => {
+        const flag = field.flag || field.label || field.key.replaceAll("_", "-");
+        const schemaField = (schema?.algorithms || [])
+          .find((item) => item.name === algorithmName)
+          ?.fields?.find((item) => item.name === flag);
+        return { ...field, depends_on: schemaField?.depends_on || field.depends_on };
+      });
+  }
+  const paramLineNode = el("div", { className: "meta param-line" });
+  const editParams = el("button", { type: "button", text: "Edit parameters" });
+  function paintParamLine() {
+    paramLineNode.textContent = parameterLine(state.params, editorFieldsNow());
+  }
+  editParams.addEventListener("click", () => {
+    openParamEditor({
+      title: "Parameters",
+      mode: state.params.search === "off" ? "fixed" : "search",
+      fields: editorFieldsNow(),
+      params: state.params,
+      onApply() {
+        paintParamLine();
+        refreshPreview();
+        persist(true);
+      },
+    });
+  });
+  root.appendChild(
+    el("div", { className: "panel stack" }, [
+      el("h3", { text: "Parameters" }),
+      paramLineNode,
+      editParams,
+    ])
+  );
+  paintParamLine();
+
+  const addHost = el("div", { className: "panel stack" }, [el("h3", { text: "Search dimensions" })]);
+  let addList = null;
+  let addAlgo = "";
+  let addGrid = false;
+  function paintAddList() {
+    addHost.hidden = pageMode === "trial";
+    if (pageMode === "trial") {
+      return;
+    }
+    const algo = currentAlgorithm();
+    const grid = state.params.search === "grid";
+    if (!addList || addAlgo !== algo || addGrid !== grid) {
+      addHost.querySelector(".add-list")?.remove();
+      addList = mountAddList(addHost, {
+        fields: editorFieldsNow(),
+        params: state.params,
+        core: coreOffer(schema, algo),
+        catalog: paramCatalog,
+        algorithm: algo,
+        grid,
+        onChange() {
+          refreshPreview();
+          persist(true);
+        },
+      });
+      addAlgo = algo;
+      addGrid = grid;
+    } else {
+      addList.paint();
+    }
+  }
+  root.appendChild(addHost);
+  paintAddList();
+  refreshEditor = () => {
+    paintParamLine();
+    paintAddList();
+    refreshPreview();
+  };
+  if (pageMode === "experiment") {
+    const factorHost = el("div", { className: "panel stack" }, [el("h3", { text: "Arms and factors" })]);
+    const armFields = ARM_FIELDS.filter((field) => {
+      const flag = String(field.key || "").replaceAll("_", "-");
+      const names = selectedAlgorithms(state.params);
+      return names.some((name) => {
+        const entry = paramCatalog[`${name}:${flag}`];
+        return !entry || entry.arm !== false;
+      });
+    });
+    mountFactorList(factorHost, {
+      fields: armFields,
+      params: state.params,
+      onChange() {
+        refreshPreview();
+        persist(true);
+      },
+    });
+    root.appendChild(factorHost);
+  }
+  for (const panel of [sdoPanel, streamPanel, compPanel, outlierPanel, clusterPanel, dbPanel, denPanel, cluPanel]) {
+    panel.hidden = true;
+  }
+  for (const star of root.querySelectorAll(".spec-row .star")) star.hidden = true;
+
   function syncAlgorithms() {
     if (!algorithmUiReady) return;
     const experiment = state.params.experiment === true;
@@ -1271,6 +1352,17 @@ export async function mount(root, pageMode = "trial") {
     for (const label of algorithmChecks.querySelectorAll("label")) {
       const input = label.querySelector("input");
       if (input) label.hidden = input.value === "sdostream" ? state.params.task !== "outlier" : false;
+    }
+    sdoPanel.hidden = true;
+    dbPanel.hidden = true;
+    denPanel.hidden = true;
+    cluPanel.hidden = true;
+    streamPanel.hidden = !stream;
+    compPanel.hidden = !stream;
+    outlierPanel.hidden = !stream;
+    clusterPanel.hidden = !active.has("sdostream-c");
+    for (const panel of [streamPanel, compPanel, outlierPanel, clusterPanel]) {
+      for (const list of panel.querySelectorAll(".spec-list")) list.hidden = true;
     }
   }
   algorithmUiReady = true;
@@ -1341,7 +1433,7 @@ export async function mount(root, pageMode = "trial") {
   for (const field of ARM_FIELDS) attachFork(field.key);
 
   function syncForks() {
-    const show = state.params.experiment === true;
+    const show = false && state.params.experiment === true;
     for (const widget of forkWidgets) {
       const flag = state.params.arm_flags[widget.key] || {};
       widget.fork.hidden = !show;
@@ -1434,7 +1526,7 @@ export async function mount(root, pageMode = "trial") {
     const prev = state.params.search;
     const prevExperiment = state.params.experiment === true;
     const experiment = pageMode === "experiment";
-    const method = searchMode.value === "de" ? "de" : "tpe";
+    const method = searchMode.value === "de" ? "de" : searchMode.value === "grid" ? "grid" : "tpe";
     const next = pageMode === "trial" ? "off" : pageMode === "random" ? "random" : method;
     state.params.search_method = pageMode === "random" ? "random" : method;
     const slotFor = (mode, isExperiment) => (isExperiment ? "experiment" : mode === "off" ? "run" : "search");
@@ -1450,7 +1542,7 @@ export async function mount(root, pageMode = "trial") {
         state.params.search = next;
         state.params.experiment = experiment;
         state.params.search_method = state.params.search_method || method;
-        if (next === "tpe" || next === "de") searchMode.value = next;
+        if (next === "tpe" || next === "de" || next === "grid") searchMode.value = next;
         experimentOn.checked = experiment;
         restoring = false;
         syncSearch();
@@ -1477,6 +1569,8 @@ export async function mount(root, pageMode = "trial") {
       syncTsPanel();
     }
     syncForks();
+    paintAddList();
+    paintParamLine();
     state.params.n_trials = nTrials.value.trim();
     state.params.search_seed = searchSeed.value.trim();
     state.params.metric = metric.value;
@@ -1521,14 +1615,6 @@ export async function mount(root, pageMode = "trial") {
       savedScatter = null;
     }
     syncRepeatHint();
-    if (searching) {
-      for (const widget of Object.values(specWidgets)) {
-        if (!widget.include.checked) continue;
-        if (!widget.lo.value.trim()) widget.lo.value = widget.value.value.trim();
-        if (!widget.hi.value.trim()) widget.hi.value = widget.value.value.trim();
-      }
-    }
-    for (const widget of Object.values(specWidgets)) widget.sync();
   }
   for (const node of [nTrials, searchSeed, tpeStartup, tpeGamma, tpeRandom, dePopulation, stopPatience, stopDelta, stopWindow, stopRel]) {
     node.addEventListener("input", () => {
@@ -1706,6 +1792,9 @@ export async function mount(root, pageMode = "trial") {
     let res;
     let body = {};
     try {
+      const settingsRes = await fetch("/api/settings");
+      const settings = settingsRes.ok ? await settingsRes.json() : {};
+      if (settings.dispatch && settings.token_set) payload.mode = "dispatch";
       res = await fetch("/api/scenario", {
         method: "POST",
         headers: { "content-type": "application/json" },
@@ -1962,7 +2051,9 @@ export async function mount(root, pageMode = "trial") {
     if (!next.arm_flags || typeof next.arm_flags !== "object") next.arm_flags = {};
     experimentOn.checked = pageMode === "experiment";
     if (next.search === "de" || next.search === "tpe") searchMode.value = next.search;
-    else if (next.search_method === "de" || next.search_method === "tpe") searchMode.value = next.search_method;
+    else if (next.search_method === "de" || next.search_method === "tpe" || next.search_method === "grid") {
+      searchMode.value = next.search_method;
+    }
     nExperiments.value = next.n_experiments || "1";
     valFraction.value = next.val_fraction || "0.5";
     valOffset.value = next.score_offset ?? "";
@@ -2078,7 +2169,7 @@ export async function mount(root, pageMode = "trial") {
 
   function setSelection(ids) {
     state.selected = new Set(ids);
-    for (const box of boxes) box.input.checked = state.selected.has(box.target.id);
+    picker.setSelected(ids);
     syncGroupAll();
     applyScatterDefault(false);
     refreshPreview();
@@ -2211,6 +2302,15 @@ export async function mount(root, pageMode = "trial") {
       logDock.setStatus("Select at least one dataset.", "warn");
       return;
     }
+    if (
+      state.params.search !== "off" &&
+      (state.params.algorithm === "clustream" || (state.params.algorithms || []).includes("clustream")) &&
+      !String(state.params.n_macro_clusters || state.params.specs?.n_macro_clusters?.value || "").trim()
+    ) {
+      state.statusHold = true;
+      logDock.setStatus("CluStream search requires n-macro-clusters.", "warn");
+      return;
+    }
     if (state.params.search === "off") {
       const vizChoice = await askVizChoice();
       if (vizChoice == null) return;
@@ -2301,6 +2401,21 @@ export async function mount(root, pageMode = "trial") {
     refreshPreview();
   }
   setSelection(store.selected.filter((id) => known.has(id)));
+  const front = sessionStorage.getItem("sdo-front-preset");
+  if (front) {
+    sessionStorage.removeItem("sdo-front-preset");
+    try {
+      const point = JSON.parse(front);
+      for (const [key, value] of Object.entries(point)) {
+        const field = key.replaceAll("-", "_");
+        if (state.params.specs?.[field]) state.params.specs[field].value = String(value);
+        if (field in state.params) state.params[field] = String(value);
+      }
+      applyStored(state.params);
+    } catch {
+      /* ignore a broken front point */
+    }
+  }
   if (!store.form) applyScatterDefault(true);
   ready = true;
   fillBranch().catch(() => {});
@@ -2695,10 +2810,10 @@ function sanitizeParams(raw) {
   for (const key of BOOL_KEYS) {
     if (typeof raw[key] === "boolean") base[key] = raw[key];
   }
-  if (raw.search === "off" || raw.search === "random" || raw.search === "tpe" || raw.search === "de") {
+  if (raw.search === "off" || raw.search === "random" || raw.search === "tpe" || raw.search === "de" || raw.search === "grid") {
     base.search = raw.search;
   }
-  if (raw.search_method === "random" || raw.search_method === "tpe" || raw.search_method === "de") {
+  if (raw.search_method === "random" || raw.search_method === "tpe" || raw.search_method === "de" || raw.search_method === "grid") {
     base.search_method = raw.search_method;
   } else if (base.search !== "off") {
     base.search_method = base.search;

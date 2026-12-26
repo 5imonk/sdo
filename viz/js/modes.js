@@ -12,6 +12,7 @@ export const REPORT_MODES = [
   ["results", "Runs"],
   ["experiments", "Experiments"],
   ["searchspace", "Search space"],
+  ["pareo-report", "Pareo"],
 ];
 
 export const VIZ_MODES = [["viz", "Observer"]];
@@ -29,6 +30,7 @@ const SECTION = {
   results: "results",
   experiments: "results",
   searchspace: "results",
+  "pareo-report": "results",
   viz: "viz",
   settings: "settings",
 };

@@ -17,6 +17,50 @@ from collections import defaultdict
 from pathlib import Path
 
 
+def _repeat_reduce(values: list[float], agg: str, param: float) -> float:
+    finite = [v for v in values if math.isfinite(v)]
+    if not finite:
+        return math.nan
+    finite.sort()
+    if agg == "mean-std":
+        mean, std = _mean_std(finite)
+        return mean - param * std
+    if agg == "cvar":
+        take = max(1, math.ceil(param * len(finite)))
+        worst = finite[:take]
+        return sum(worst) / len(worst)
+    if agg == "lower-bound":
+        mean, std = _mean_std(finite)
+        return mean - param * std / math.sqrt(len(finite))
+    median = _median(finite)
+    worst = finite[0]
+    return median - param * (median - worst)
+
+
+def _repeat_agg(dest_dir: Path, template_paths: list[Path]) -> tuple[str, float]:
+    for folder in [dest_dir, *[path.parent for path in template_paths]]:
+        md = folder / "search.md"
+        if not md.is_file():
+            continue
+        text = md.read_text(encoding="utf-8")
+        agg = "penalized-median"
+        param = 0.0
+        for line in text.splitlines():
+            if "repeat-agg:" in line or "repeat_agg:" in line:
+                for part in line.split("·"):
+                    part = part.strip()
+                    if part.startswith("repeat-agg:") or part.startswith("repeat_agg:"):
+                        agg = part.split(":", 1)[1].strip().strip("`")
+                    if part.startswith("repeat-agg-param:") or part.startswith("repeat_agg_param:"):
+                        raw = part.split(":", 1)[1].strip().strip("`")
+                        try:
+                            param = float(raw)
+                        except ValueError:
+                            param = 0.0
+        return agg, param
+    return "penalized-median", 0.0
+
+
 def _median(values: list[float]) -> float:
     finite = sorted(v for v in values if math.isfinite(v))
     if not finite:
@@ -133,6 +177,7 @@ def _rescore(detail_paths: list[Path], template_paths: list[Path], dest_dir: Pat
         by_trial[key].append(row)
 
     scored: list[dict[str, str]] = []
+    repeat_agg, repeat_param = _repeat_agg(dest_dir, template_paths)
     for (file, trial), rows in by_trial.items():
         base = dict(template.get((file, trial)) or {})
         base.setdefault("trial", trial)
@@ -163,11 +208,11 @@ def _rescore(detail_paths: list[Path], template_paths: list[Path], dest_dir: Pat
             finite = [v for v in per_seed[name] if math.isfinite(v)]
             base[f"min_{name}"] = f"{(min(finite) if finite else math.nan):.6g}"
             base[f"max_{name}"] = f"{(max(finite) if finite else math.nan):.6g}"
-            base[f"kpi_{name}"] = base[f"median_{name}"]
+            base[f"kpi_{name}"] = f"{_repeat_reduce(per_seed[name], repeat_agg, repeat_param):.6g}"
         base["median_outlier_roc_auc"] = f"{_median(per_seed['outlier_roc_auc']):.6g}"
         base["median_outlier_ap"] = f"{_median(per_seed['outlier_ap']):.6g}"
-        base["kpi_outlier_roc_auc"] = base["median_outlier_roc_auc"]
-        base["kpi_outlier_ap"] = base["median_outlier_ap"]
+        base["kpi_outlier_roc_auc"] = f"{_repeat_reduce(per_seed['outlier_roc_auc'], repeat_agg, repeat_param):.6g}"
+        base["kpi_outlier_ap"] = f"{_repeat_reduce(per_seed['outlier_ap'], repeat_agg, repeat_param):.6g}"
         metric_key = _rank_metric(dest_dir, template_paths).replace("-", "_")
         if metric_key not in per_seed and any(metric_key in row for row in rows):
             seed_vals = []
@@ -175,7 +220,7 @@ def _rescore(detail_paths: list[Path], template_paths: list[Path], dest_dir: Pat
                 seed_rows = [row for row in rows if row.get("seed") == seed]
                 seed_vals.append(_mean_std([_num(row.get(metric_key, "")) for row in seed_rows])[0])
             base[f"median_{metric_key}"] = f"{_median(seed_vals):.6g}"
-            base[f"kpi_{metric_key}"] = base[f"median_{metric_key}"]
+            base[f"kpi_{metric_key}"] = f"{_repeat_reduce(seed_vals, repeat_agg, repeat_param):.6g}"
         mean_elapsed, _ = _mean_std(elapsed)
         finite_elapsed = [v for v in elapsed if math.isfinite(v)]
         base["elapsed_s"] = f"{mean_elapsed:.4f}"
@@ -235,13 +280,31 @@ def main() -> None:
     for rel, details in groups.items():
         templates = [path.parent / "search.csv" for path in details]
         _rescore(details, templates, dest / rel)
-    for name in ("test.csv", "validation.csv", "summary.csv", "budget.csv"):
+    for name in (
+        "test.csv",
+        "validation.csv",
+        "summary.csv",
+        "scores.csv",
+        "repeats.csv",
+        "horizon.csv",
+        "kpi.csv",
+        "trials.csv",
+        "budget.csv",
+    ):
         buckets: dict[Path, list[Path]] = defaultdict(list)
         for shard in shards:
             for path in shard.rglob(name):
                 buckets[path.relative_to(shard)].append(path)
         for rel, paths in buckets.items():
             _concat(paths, dest / rel)
+    for name in ("run.json", "search.json", "experiment.json", "search.md", "search.html", "index.html", "summary.md"):
+        for shard in shards:
+            for path in shard.rglob(name):
+                dest_path = dest / path.relative_to(shard)
+                if dest_path.is_file():
+                    continue
+                dest_path.parent.mkdir(parents=True, exist_ok=True)
+                dest_path.write_bytes(path.read_bytes())
     meta = {
         "shards": len(shards),
         "search_seed_note": "Trial order follows one --search-seed; shard index selects every k-th draw.",

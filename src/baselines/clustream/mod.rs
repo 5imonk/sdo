@@ -145,6 +145,28 @@ impl CluStream {
 impl StreamCluster for CluStream {
     fn learn_one(&mut self, x: &[f64]) {
         self.timestamp += 1;
+        self.learn_body(x);
+    }
+
+    fn learn_at(&mut self, x: &[f64], time: f64) {
+        self.timestamp = time.max(0.0).round() as i64;
+        self.learn_body(x);
+    }
+
+    fn predict_one(&self, x: &[f64]) -> i64 {
+        let Some(kmeans) = &self.kmeans else {
+            return crate::baselines::BASELINE_UNASSIGNED;
+        };
+        if self.micros.is_empty() {
+            return crate::baselines::BASELINE_UNASSIGNED;
+        }
+        let (index, _) = self.closest(x);
+        kmeans.predict_one(&self.micros[index].center())
+    }
+}
+
+impl CluStream {
+    fn learn_body(&mut self, x: &[f64]) {
         if !self.initialized {
             let stamp = (self.max_micro as i64 - 1) as f64;
             self.micros.push(MicroCluster::spawn(x, stamp));
@@ -157,17 +179,6 @@ impl StreamCluster for CluStream {
         if self.time_gap > 0 && self.timestamp % self.time_gap == self.time_gap - 1 {
             self.refit_macro();
         }
-    }
-
-    fn predict_one(&self, x: &[f64]) -> i64 {
-        let Some(kmeans) = &self.kmeans else {
-            return 0;
-        };
-        if self.micros.is_empty() {
-            return 0;
-        }
-        let (index, _) = self.closest(x);
-        kmeans.predict_one(&self.micros[index].center())
     }
 }
 
@@ -195,6 +206,11 @@ mod tests {
         let labels = doc["labels"].as_array().unwrap();
         for (i, x) in points.iter().enumerate() {
             let predicted = model.predict_one(x);
+            let predicted = if predicted == crate::baselines::BASELINE_UNASSIGNED {
+                0
+            } else {
+                predicted
+            };
             let expected = labels[i].as_i64().unwrap();
             assert_eq!(predicted, expected, "clustream label at {i}");
             model.learn_one(x);

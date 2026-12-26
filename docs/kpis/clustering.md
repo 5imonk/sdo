@@ -28,7 +28,7 @@ Point sets:
 
 Homogeneity and completeness are listed, not ranked.
 
-**Today** the window writes only `window_ari`, `window_nmi`, and `window_purity`. The target window uses the same clustering scores on the scored suffix.
+The window writes the same clustering scores on the scored suffix, including `window_v_measure`, `window_macro_f1`, `window_ami`, `window_cmm`, and `window_ts`.
 
 ## Temporal silhouette
 

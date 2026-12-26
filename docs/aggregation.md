@@ -13,7 +13,7 @@ Three families. They are not interchangeable.
 | `cvar` | 0.25 | mean of the worst `ceil(α · n)` seeds, at least one | — |
 | `lower-bound` | 1 | mean − t · s / sqrt(n) | mean |
 
-The default operator of a run is `penalized-median` with parameter 0. The summary row, the search rank, the experiment, and the CI merge all follow the chosen operator. **Today** the one-shot `summary.csv` still writes the median for quality columns and the mean for `elapsed_s`, and the CI merge writes `kpi_*` as a median.
+The default operator of a run is `penalized-median` with parameter 0. The summary row, the search rank, the experiment, and the CI merge all follow the chosen operator.
 
 Pareo applies the same palette sense-aware. For `sense: min` the penalty moves toward the worse, larger value. The formula lives here. Pareo refers to this page.
 

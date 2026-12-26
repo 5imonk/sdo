@@ -1,0 +1,552 @@
+{
+  "algorithms": [
+    {
+      "name": "sdostream-c",
+      "task": "cluster",
+      "protocol": "train-then-predict",
+      "core_offer": [
+        "k",
+        "x",
+        "rho",
+        "t",
+        "target-sampling-rate",
+        "chi",
+        "zeta"
+      ],
+      "fields": [
+        {
+          "name": "k",
+          "default": "100",
+          "searchable": true,
+          "core": true,
+          "depends_on": null
+        },
+        {
+          "name": "x",
+          "default": "5",
+          "searchable": true,
+          "core": true,
+          "depends_on": "active observers"
+        },
+        {
+          "name": "t",
+          "default": "250",
+          "searchable": true,
+          "core": true,
+          "depends_on": null
+        },
+        {
+          "name": "chi",
+          "default": "0.15",
+          "searchable": true,
+          "core": true,
+          "depends_on": "k"
+        },
+        {
+          "name": "zeta",
+          "default": "0.5",
+          "searchable": true,
+          "core": true,
+          "depends_on": null
+        },
+        {
+          "name": "chi-buffer",
+          "default": "1",
+          "searchable": true,
+          "core": false,
+          "depends_on": "zeta < 1"
+        },
+        {
+          "name": "e",
+          "default": "3",
+          "searchable": true,
+          "core": false,
+          "depends_on": null
+        },
+        {
+          "name": "rho",
+          "default": "0.1",
+          "searchable": true,
+          "core": true,
+          "depends_on": "k"
+        },
+        {
+          "name": "target-sampling-rate",
+          "default": "0.2",
+          "searchable": true,
+          "core": true,
+          "depends_on": null
+        },
+        {
+          "name": "weighted-sampling",
+          "default": "true",
+          "searchable": false,
+          "core": false,
+          "depends_on": null
+        },
+        {
+          "name": "neutral-ratio",
+          "default": "1",
+          "searchable": true,
+          "core": false,
+          "depends_on": "weighted-sampling"
+        },
+        {
+          "name": "max-weight",
+          "default": "2",
+          "searchable": true,
+          "core": false,
+          "depends_on": "weighted-sampling"
+        },
+        {
+          "name": "ratio-agg",
+          "default": "geometric-mean",
+          "searchable": false,
+          "core": false,
+          "depends_on": "weighted-sampling"
+        },
+        {
+          "name": "sample-repair",
+          "default": "full",
+          "searchable": false,
+          "core": false,
+          "depends_on": "weighted-sampling"
+        },
+        {
+          "name": "weighted-observe",
+          "default": "false",
+          "searchable": false,
+          "core": false,
+          "depends_on": null
+        },
+        {
+          "name": "observe-neutral-ratio",
+          "default": "1",
+          "searchable": true,
+          "core": false,
+          "depends_on": "weighted-observe"
+        },
+        {
+          "name": "observe-max-weight",
+          "default": "2",
+          "searchable": true,
+          "core": false,
+          "depends_on": "weighted-observe"
+        },
+        {
+          "name": "observe-ratio-agg",
+          "default": "geometric-mean",
+          "searchable": false,
+          "core": false,
+          "depends_on": "weighted-observe"
+        },
+        {
+          "name": "outlier-score",
+          "default": "both",
+          "searchable": false,
+          "core": false,
+          "depends_on": null
+        },
+        {
+          "name": "outlier-ref-ratio",
+          "default": "5",
+          "searchable": true,
+          "core": false,
+          "depends_on": "relative score, or absolute with label-outliers"
+        },
+        {
+          "name": "outlier-ref-prob",
+          "default": "0.5",
+          "searchable": false,
+          "core": false,
+          "depends_on": "outlier-ref-ratio"
+        },
+        {
+          "name": "absolute-outlier-agg",
+          "default": "median",
+          "searchable": false,
+          "core": false,
+          "depends_on": "absolute or both"
+        },
+        {
+          "name": "relative-outlier-agg",
+          "default": "geometric-mean",
+          "searchable": false,
+          "core": false,
+          "depends_on": "relative score, or absolute with label-outliers"
+        },
+        {
+          "name": "label-outliers",
+          "default": "true",
+          "searchable": false,
+          "core": false,
+          "depends_on": null
+        },
+        {
+          "name": "weight-labels-by-fit",
+          "default": "true",
+          "searchable": false,
+          "core": false,
+          "depends_on": "not absolute"
+        }
+      ]
+    },
+    {
+      "name": "sdostream",
+      "task": "outlier",
+      "protocol": "train-then-predict",
+      "core_offer": [
+        "k",
+        "x",
+        "rho",
+        "t",
+        "target-sampling-rate",
+        "outlier-ref-ratio"
+      ],
+      "fields": [
+        {
+          "name": "k",
+          "default": "100",
+          "searchable": true,
+          "core": true,
+          "depends_on": null
+        },
+        {
+          "name": "x",
+          "default": "5",
+          "searchable": true,
+          "core": true,
+          "depends_on": "active observers"
+        },
+        {
+          "name": "t",
+          "default": "250",
+          "searchable": true,
+          "core": true,
+          "depends_on": null
+        },
+        {
+          "name": "rho",
+          "default": "0.1",
+          "searchable": true,
+          "core": true,
+          "depends_on": "k"
+        },
+        {
+          "name": "target-sampling-rate",
+          "default": "0.2",
+          "searchable": true,
+          "core": true,
+          "depends_on": null
+        },
+        {
+          "name": "weighted-sampling",
+          "default": "true",
+          "searchable": false,
+          "core": false,
+          "depends_on": null
+        },
+        {
+          "name": "neutral-ratio",
+          "default": "1",
+          "searchable": true,
+          "core": false,
+          "depends_on": "weighted-sampling"
+        },
+        {
+          "name": "max-weight",
+          "default": "2",
+          "searchable": true,
+          "core": false,
+          "depends_on": "weighted-sampling"
+        },
+        {
+          "name": "ratio-agg",
+          "default": "geometric-mean",
+          "searchable": false,
+          "core": false,
+          "depends_on": "weighted-sampling"
+        },
+        {
+          "name": "sample-repair",
+          "default": "full",
+          "searchable": false,
+          "core": false,
+          "depends_on": "weighted-sampling"
+        },
+        {
+          "name": "weighted-observe",
+          "default": "false",
+          "searchable": false,
+          "core": false,
+          "depends_on": null
+        },
+        {
+          "name": "observe-neutral-ratio",
+          "default": "1",
+          "searchable": true,
+          "core": false,
+          "depends_on": "weighted-observe"
+        },
+        {
+          "name": "observe-max-weight",
+          "default": "2",
+          "searchable": true,
+          "core": false,
+          "depends_on": "weighted-observe"
+        },
+        {
+          "name": "observe-ratio-agg",
+          "default": "geometric-mean",
+          "searchable": false,
+          "core": false,
+          "depends_on": "weighted-observe"
+        },
+        {
+          "name": "outlier-score",
+          "default": "both",
+          "searchable": false,
+          "core": false,
+          "depends_on": null
+        },
+        {
+          "name": "outlier-ref-ratio",
+          "default": "5",
+          "searchable": true,
+          "core": true,
+          "depends_on": "relative score, or absolute with label-outliers"
+        },
+        {
+          "name": "outlier-ref-prob",
+          "default": "0.5",
+          "searchable": false,
+          "core": false,
+          "depends_on": "outlier-ref-ratio"
+        },
+        {
+          "name": "absolute-outlier-agg",
+          "default": "median",
+          "searchable": false,
+          "core": false,
+          "depends_on": "absolute or both"
+        },
+        {
+          "name": "relative-outlier-agg",
+          "default": "geometric-mean",
+          "searchable": false,
+          "core": false,
+          "depends_on": "relative score, or absolute with label-outliers"
+        },
+        {
+          "name": "label-outliers",
+          "default": "true",
+          "searchable": false,
+          "core": false,
+          "depends_on": null
+        },
+        {
+          "name": "weight-labels-by-fit",
+          "default": "true",
+          "searchable": false,
+          "core": false,
+          "depends_on": "not absolute"
+        }
+      ]
+    },
+    {
+      "name": "dbstream",
+      "task": "cluster",
+      "protocol": "predict-then-train",
+      "core_offer": [
+        "clustering-threshold",
+        "fading-factor",
+        "intersection-factor",
+        "minimum-weight"
+      ],
+      "fields": [
+        {
+          "name": "clustering-threshold",
+          "default": "1",
+          "searchable": true,
+          "core": true,
+          "depends_on": null
+        },
+        {
+          "name": "fading-factor",
+          "default": "0.1",
+          "searchable": true,
+          "core": true,
+          "depends_on": null
+        },
+        {
+          "name": "intersection-factor",
+          "default": "0.5",
+          "searchable": true,
+          "core": true,
+          "depends_on": null
+        },
+        {
+          "name": "minimum-weight",
+          "default": "0.5",
+          "searchable": true,
+          "core": true,
+          "depends_on": null
+        },
+        {
+          "name": "cleanup-interval",
+          "default": "10",
+          "searchable": true,
+          "core": false,
+          "depends_on": null
+        }
+      ]
+    },
+    {
+      "name": "denstream",
+      "task": "cluster",
+      "protocol": "predict-then-train",
+      "core_offer": [
+        "decaying-factor",
+        "beta",
+        "epsilon"
+      ],
+      "fields": [
+        {
+          "name": "decaying-factor",
+          "default": "0.5",
+          "searchable": true,
+          "core": true,
+          "depends_on": null
+        },
+        {
+          "name": "beta",
+          "default": "0.5",
+          "searchable": true,
+          "core": true,
+          "depends_on": "beta * mu > 1"
+        },
+        {
+          "name": "epsilon",
+          "default": "0.1",
+          "searchable": true,
+          "core": true,
+          "depends_on": null
+        },
+        {
+          "name": "mu",
+          "default": "20",
+          "searchable": true,
+          "core": false,
+          "depends_on": "beta * mu > 1"
+        },
+        {
+          "name": "stream-speed",
+          "default": "10",
+          "searchable": true,
+          "core": false,
+          "depends_on": null
+        },
+        {
+          "name": "n-samples-init",
+          "default": "40",
+          "searchable": true,
+          "core": false,
+          "depends_on": null
+        }
+      ]
+    },
+    {
+      "name": "clustream",
+      "task": "cluster",
+      "protocol": "predict-then-train",
+      "core_offer": [
+        "micro-cluster-r-factor",
+        "halflife",
+        "sigma",
+        "clu-mu"
+      ],
+      "fields": [
+        {
+          "name": "micro-cluster-r-factor",
+          "default": "2",
+          "searchable": true,
+          "core": true,
+          "depends_on": null
+        },
+        {
+          "name": "halflife",
+          "default": "0.5",
+          "searchable": true,
+          "core": true,
+          "depends_on": null
+        },
+        {
+          "name": "sigma",
+          "default": "1",
+          "searchable": true,
+          "core": true,
+          "depends_on": null
+        },
+        {
+          "name": "clu-mu",
+          "default": "0",
+          "searchable": true,
+          "core": true,
+          "depends_on": null
+        },
+        {
+          "name": "time-gap",
+          "default": "10",
+          "searchable": true,
+          "core": false,
+          "depends_on": null
+        },
+        {
+          "name": "time-window",
+          "default": "",
+          "searchable": true,
+          "core": false,
+          "depends_on": null
+        },
+        {
+          "name": "max-micro-clusters",
+          "default": "",
+          "searchable": true,
+          "core": false,
+          "depends_on": null
+        },
+        {
+          "name": "n-macro-clusters",
+          "default": "",
+          "searchable": true,
+          "core": false,
+          "depends_on": null
+        }
+      ]
+    }
+  ],
+  "protocol_defaults": {
+    "batch_mode": "parallel",
+    "chunk_size": 16,
+    "window": 1000,
+    "horizon": 1000,
+    "cmm_horizon": 1000,
+    "score_offset": 0,
+    "outlier_fpr": 0.01,
+    "seed": 0,
+    "n_repeats": 1,
+    "repeat_agg": "penalized-median"
+  },
+  "optimizer_defaults": {
+    "n_trials": 20,
+    "search_seed": 0,
+    "sample": "uniform",
+    "tpe_startup": 10,
+    "tpe_gamma": 0.4,
+    "tpe_init": "random",
+    "tpe_random": 0.25,
+    "de_population": 20,
+    "repeat_prune": true,
+    "repeat_prune_after": 2
+  }
+}

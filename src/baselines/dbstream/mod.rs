@@ -223,8 +223,16 @@ impl StreamCluster for DbStream {
         self.learn_at(x);
     }
 
+    fn learn_at(&mut self, x: &[f64], time: f64) {
+        self.time = time.max(0.0).round() as u64;
+        self.learn_at(x);
+    }
+
     fn predict_one(&self, x: &[f64]) -> i64 {
         let centers = self.macro_centers();
+        if centers.is_empty() {
+            return crate::baselines::BASELINE_UNASSIGNED;
+        }
         let mut best = 0i64;
         let mut best_distance = f64::INFINITY;
         for (label, center) in centers.iter().enumerate() {
@@ -259,6 +267,11 @@ mod tests {
             let labels = doc["labels"].as_array().unwrap();
             for (i, x) in points.iter().enumerate() {
                 let predicted = model.predict_one(x);
+                let predicted = if predicted == crate::baselines::BASELINE_UNASSIGNED {
+                    0
+                } else {
+                    predicted
+                };
                 let expected = labels[i].as_i64().unwrap();
                 assert_eq!(predicted, expected, "{name} label at {i}");
                 model.learn_one(x);

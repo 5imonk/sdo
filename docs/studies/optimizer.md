@@ -1,8 +1,8 @@
 # Optimizer
 
-Single-objective search. Methods: `random`, `grid`, `tpe`, `de`. Grid is an optimizer mode of the same parameter editor, not its own navigation entry. The editor must accept list and range before Grid appears in the dashboard. **Today** Grid is CLI only.
+Single-objective search. Methods: `random`, `grid`, `tpe`, `de`. Grid is an optimizer mode of the same parameter editor, not its own navigation entry. The Search chip offers TPE, DE, and Grid.
 
-The ranking metric comes from the task catalog. Clustering defaults to a cluster score. Outlier defaults to an outlier score. The search ranks exactly that one metric. With several files the rank is the mean across the chosen files, for every method, unless the user picks one file. **Today** TPE and DE rank each file on its own.
+The ranking metric comes from the task catalog. Clustering defaults to a cluster score. Outlier defaults to an outlier score. The search ranks exactly that one metric. With several files the rank is the mean across the chosen files, for every method, unless the user picks one file.
 
 A trial is invalid when any chosen file fails. A skipped file must not change the denominator.
 

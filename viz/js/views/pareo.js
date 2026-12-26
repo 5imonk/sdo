@@ -4,6 +4,10 @@ import { iconButton } from "../icons.js";
 import { mountLogDock, unmountLogDock } from "../logdock.js";
 import { EVAL_MODES, viewTitle } from "../modes.js";
 import { DEFAULTS, HELP, SEARCH_FIELDS, specsFrom } from "../params.js";
+import { mountDatasetPicker } from "../dataset-picker.js";
+import { mountAddList } from "../add-list.js";
+import { openParamEditor, parameterLine } from "../param-editor.js";
+import { coreOffer, loadSchema } from "../schema.js";
 
 const PRESET_NAME = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
 const CLUSTER_KPIS = [
@@ -203,6 +207,7 @@ export async function mount(root) {
     fetch("/api/form").then(async (res) => (res.ok ? res.json() : { pages: {} })),
   ]);
   const files = Array.isArray(filesBody.files) ? filesBody.files : [];
+  const schema = await loadSchema().catch(() => null);
   const known = new Set(files.map((item) => item.id));
   const opened = store.pages?.pareo && typeof store.pages.pareo === "object" ? store.pages.pareo : {};
   const state = {
@@ -211,6 +216,13 @@ export async function mount(root) {
     objectives: Array.isArray(opened.objectives) ? opened.objectives : defaultObjectives(),
     specs: opened.specs && typeof opened.specs === "object" ? { ...defaultSpecs(), ...opened.specs } : defaultSpecs(),
     study: { ...defaultStudy(), ...(opened.study && typeof opened.study === "object" ? opened.study : {}) },
+    form: {
+      weighted_sampling: opened.form?.weighted_sampling !== false,
+      weighted_observe: opened.form?.weighted_observe === true,
+      label_outliers: opened.form?.label_outliers !== false,
+      batch_mode: opened.form?.batch_mode || "parallel",
+      chunk_size: opened.form?.chunk_size || "16",
+    },
   };
   if (!Array.isArray(state.objectives) || state.objectives.length !== 2) state.objectives = defaultObjectives();
   let loadedPreset =
@@ -265,36 +277,15 @@ export async function mount(root) {
       el("div", { className: "meta", text: filesBody.data_dir || "" }),
     ]),
   ]);
-  const columns = el("div", { className: "dataset-columns" });
-  const groups = new Map();
-  for (const target of files) {
-    const top = target.id.split("/")[0] || "other";
-    if (!groups.has(top)) groups.set(top, []);
-    groups.get(top).push(target);
-  }
-  const groupOrder = ["real", "synthetic", "example", "external"];
-  const ordered = [
-    ...groupOrder.filter((name) => groups.has(name)),
-    ...[...groups.keys()].filter((name) => !groupOrder.includes(name)),
-  ];
-  const fileInputs = [];
-  for (const name of ordered) {
-    const list = el("div", { className: "check-col" });
-    for (const target of groups.get(name)) {
-      const input = el("input", { type: "radio", name: "pareo-file", value: target.id });
-      input.checked = target.id === state.file;
-      input.addEventListener("change", () => {
-        if (!input.checked) return;
-        state.file = target.id;
-        persist();
-      });
-      fileInputs.push(input);
-      const short = target.label.startsWith(`${name}/`) ? target.label.slice(name.length + 1) : target.label;
-      list.appendChild(el("label", {}, [input, short]));
-    }
-    columns.appendChild(el("div", { className: "dataset-col" }, [el("h4", { text: name }), list]));
-  }
-  datasetPanel.appendChild(bindHelp(columns, "pareo-file"));
+  const picker = mountDatasetPicker(datasetPanel, {
+    targets: files,
+    selected: state.file ? [state.file] : [],
+    multiple: false,
+    onChange(ids) {
+      state.file = ids[0] || "";
+      persist();
+    },
+  });
   root.appendChild(datasetPanel);
 
   const obj0 = el("select");
@@ -353,8 +344,57 @@ export async function mount(root) {
   const specWidgets = {};
   const specList = el("div", { className: "spec-list" });
   for (const field of SEARCH_FIELDS) specList.appendChild(makeSpecRow(field));
+  const searchPanel = el("details", { className: "panel", open: "" }, [
+    el("summary", { text: "Search space" }),
+    specList,
+  ]);
+  searchPanel.hidden = true;
+  root.appendChild(searchPanel);
+  const addHost = el("div", { className: "panel stack" }, [el("h3", { text: "Search dimensions" })]);
+  mountAddList(addHost, {
+    fields: SEARCH_FIELDS,
+    params: {
+      specs: state.specs,
+      algorithm: "sdostream-c",
+      weighted_sampling: state.form.weighted_sampling,
+      weighted_observe: state.form.weighted_observe,
+      outlier_score: "both",
+      label_outliers: state.form.label_outliers,
+    },
+    core: coreOffer(schema, state.form?.algorithm || "sdostream-c").length
+      ? coreOffer(schema, state.form?.algorithm || "sdostream-c")
+      : ["k", "x", "rho", "t", "target-sampling-rate", "chi", "zeta"],
+    grid: false,
+    onChange() {
+      persist();
+    },
+  });
+  root.appendChild(addHost);
+  const paramLineNode = el("div", { className: "meta param-line", text: parameterLine({ ...state.form, specs: state.specs }, SEARCH_FIELDS) });
+  const editParams = el("button", { type: "button", text: "Edit parameters" });
+  editParams.addEventListener("click", () => {
+    openParamEditor({
+      title: "Parameters",
+      mode: "fixed",
+      fields: SEARCH_FIELDS,
+      params: { ...state.form, specs: state.specs },
+      onApply() {
+        persist();
+      },
+    });
+  });
+  root.appendChild(el("div", { className: "panel stack" }, [el("h3", { text: "Parameters" }), paramLineNode, editParams]));
+  const observeBox = el("input", { type: "checkbox" });
+  observeBox.checked = state.form.weighted_observe === true;
+  observeBox.addEventListener("change", () => {
+    state.form.weighted_observe = observeBox.checked;
+    persist();
+  });
   root.appendChild(
-    el("details", { className: "panel", open: "" }, [el("summary", { text: "Search space" }), specList])
+    el("div", { className: "panel" }, [
+      el("h3", { text: "Trial switches" }),
+      el("label", { className: "radio" }, [observeBox, "weighted-observe"]),
+    ])
   );
 
   const studyInputs = {};
@@ -606,7 +646,7 @@ export async function mount(root) {
   function applyState() {
     restoring = true;
     scenarioName.value = state.scenario;
-    for (const input of fileInputs) input.checked = input.value === state.file;
+    picker.setSelected(state.file ? [state.file] : []);
     fillKpis();
     sense0.value = state.objectives[0].sense === "min" ? "min" : "max";
     sense1.value = state.objectives[1].sense === "min" ? "min" : "max";
@@ -648,6 +688,7 @@ export async function mount(root) {
       objectives: clone(state.objectives),
       specs: clone(state.specs),
       study: clone(state.study),
+      form: clone(state.form),
       preset: loadedPreset,
     };
   }
@@ -693,11 +734,19 @@ export async function mount(root) {
       objectives: snap.objectives,
       specs: snap.specs,
       study: snap.study,
+      form: snap.form,
     };
   }
 
   async function writeScenario() {
     const body = payload();
+    try {
+      const settingsRes = await fetch("/api/settings");
+      const settings = settingsRes.ok ? await settingsRes.json() : {};
+      if (settings.dispatch && settings.token_set) body.mode = "dispatch";
+    } catch {
+      /* copy-paste remains the start */
+    }
     if (!PRESET_NAME.test(body.scenario)) {
       logDock.setStatus("Scenario name is missing or has invalid characters.", "warn");
       return null;

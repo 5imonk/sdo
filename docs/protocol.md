@@ -52,7 +52,7 @@ One file, one parameterization, no search, no experiment. The driver reads one s
 
 ## Rank
 
-One ranking metric per search or experiment arm. The report shows that same number as the rank, including baselines. **Today** some baseline reports show median ARI, NMI, and purity instead of the ranking metric.
+One ranking metric per search or experiment arm. The report shows that same number as the rank, including baselines.
 
 ## Throughput
 

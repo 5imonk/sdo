@@ -157,6 +157,8 @@ export async function mount(root) {
     hpImportance: null,
     hpCorr: null,
     hpPar: null,
+    pairX: "k",
+    pairY: "chi",
     eval: evalState(stored),
     hpLocal: stored.hpLocal && typeof stored.hpLocal === "object" ? stored.hpLocal : {},
     ...stored,
@@ -172,6 +174,8 @@ export async function mount(root) {
   if (ui.compare === ui.primary || !reports.some((r) => r.id === ui.compare)) ui.compare = "";
   if (typeof ui.primaryFile !== "string" || !ui.primaryFile) ui.primaryFile = ALL_FILES;
   if (typeof ui.compareFile !== "string" || !ui.compareFile) ui.compareFile = ALL_FILES;
+  if (typeof ui.pairX !== "string" || !ui.pairX) ui.pairX = "k";
+  if (typeof ui.pairY !== "string" || !ui.pairY) ui.pairY = "chi";
 
   const picker = reportFilterBar(el, reports, {
     reportLabel: "Search",
@@ -179,7 +183,7 @@ export async function mount(root) {
   });
   const reportSelect = picker.reportSelect;
   const comparePicker = reportFilterBar(el, reports, {
-    reportLabel: "Vergleich",
+    reportLabel: "Compare",
     allowNone: true,
     stored: {
       dataset: ui.compareDataset,
@@ -284,7 +288,7 @@ export async function mount(root) {
     const maxRate = maxRateRaw === "" ? Infinity : Number(maxRateRaw);
     const topRaw = String(spec.topFrac ?? "").trim();
     const topFrac = Number(topRaw === "" ? "0.8" : topRaw);
-    const family = classifyReport(ui.primary).algorithm === "sdostream" ? "sdostream" : "sdostream-c";
+    const family = classifyReport(reportById(ui.primary) || ui.primary).algorithm === "sdostream" ? "sdostream" : "sdostream-c";
     const allowed = favoriteEntries(favorites, family);
     if (allowed.length && !allowed.some((item) => item.key === spec.metric)) {
       spec.metric = allowed[0].key;
@@ -365,6 +369,8 @@ export async function mount(root) {
     });
     return {
       id: data.report.id,
+      dataset: data.report.dataset || classifyReport(data.report).dataset,
+      algorithm: data.report.algorithm || classifyReport(data.report).algorithm,
       label: shortReportLabel(data.report.id, reports),
       color: colorAt(colorIndex),
       hasDetail: data.hasDetail,
@@ -434,7 +440,7 @@ export async function mount(root) {
     }
     const compareReport = ui.compare ? reportById(ui.compare) : null;
     status.textContent = compareReport
-      ? `${shortReportLabel(primaryReport.id, reports)} · Vergleich ${shortReportLabel(compareReport.id, reports)}`
+      ? `${shortReportLabel(primaryReport.id, reports)} · Compare ${shortReportLabel(compareReport.id, reports)}`
       : shortReportLabel(primaryReport.id, reports);
 
     const primaryData = await loadReportData(primaryReport);
@@ -498,11 +504,13 @@ export async function mount(root) {
     if (stale()) return;
     await renderScatter(body);
     if (stale()) return;
-    await renderImportance(body);
+    const hints = el("details", { className: "eval-fold" }, [el("summary", { text: "Importance and correlations" })]);
+    body.appendChild(hints);
+    await renderImportance(hints);
     if (stale()) return;
     await renderRuntime(body);
     if (stale()) return;
-    await renderHeatmaps(body);
+    await renderHeatmaps(hints);
     if (stale()) return;
     await renderParCoords(body);
     if (stale()) return;
@@ -648,7 +656,7 @@ export async function mount(root) {
       ...(key === base ? {} : ui.eval[key] || {}),
     };
     const metricSelect = el("select");
-    const metricFamily = classifyReport(ui.primary).algorithm === "sdostream" ? "sdostream" : "sdostream-c";
+    const metricFamily = classifyReport(reportById(ui.primary) || ui.primary).algorithm === "sdostream" ? "sdostream" : "sdostream-c";
     metricSelect.replaceChildren();
     for (const item of favoriteEntries(favorites, metricFamily)) {
       metricSelect.appendChild(el("option", { value: item.key, text: item.label }));
@@ -797,7 +805,7 @@ export async function mount(root) {
       const wrap = el("div", { className: "plot" });
       const canvas = el("canvas");
       wrap.appendChild(canvas);
-      const title = `Score-Verteilung (${spec.metricLabel}, ≥ ${spec.topFrac} × best)`;
+      const title = `Score distribution (${spec.metricLabel}, ≥ ${spec.topFrac} × best)`;
       split.add(
         section(own ? `${title} · ${group[0].label}` : title, wrap, el("div", { className: "section-tools" }, [
           evalPanel(evalKeyFor("hist", group[0].id, own)),
@@ -878,7 +886,7 @@ export async function mount(root) {
       const wrap = el("div", { className: "plot plot-tall" });
       const canvas = el("canvas");
       wrap.appendChild(canvas);
-      const title = `Parameter-Importance (|OLS|, Score ≥ ${spec.topFrac} × best)`;
+      const title = `Parameter importance (|OLS|, Score ≥ ${spec.topFrac} × best)`;
       split.add(
         section(
           own ? `${title} · ${group[0].label}` : title,
@@ -1067,7 +1075,7 @@ export async function mount(root) {
       const spec = readEval(evalKeyFor("corr", group[0].id, own));
       const keys = localList("hpCorr", group[0].id, own);
       const blocks = group.map((item) => heatmapBlock(item, spec.topFrac, keys));
-      const title = `Korrelationen (Score ≥ ${spec.topFrac} × best)`;
+      const title = `Correlations (Score ≥ ${spec.topFrac} × best)`;
       split.add(
         section(
           own ? `${title} · ${group[0].label}` : title,
@@ -1116,33 +1124,55 @@ export async function mount(root) {
     const series = await loadPair("par", splitOn);
     const groups = chartGroups(series, sameAlgorithm);
     const split = openSplit();
-    const redraws = [];
     groups.forEach((group) => {
       const own = groups.length > 1;
       const spec = readEval(evalKeyFor("par", group[0].id, own));
-      const axisKeys = localList("hpPar", group[0].id, own);
-      const blocks = group.map((item) => parBlock(item, redraws, axisKeys, spec.topFrac));
+      const keys = group[0].keys || primaryKeys();
+      let xKey = localChoice("pairX", group[0].id, own) || keys[0] || "k";
+      let yKey = localChoice("pairY", group[0].id, own) || keys[1] || keys[0] || "chi";
+      if (!keys.includes(xKey)) xKey = keys[0] || "k";
+      if (!keys.includes(yKey)) yKey = keys[1] || keys[0] || "chi";
+      const canvas = el("canvas");
+      const wrap = el("div", { className: "plot" }, [canvas]);
+      const points = topFraction(group[0].trials, spec.topFrac)
+        .filter((trial) => Number.isFinite(trial.score))
+        .map((trial) => ({
+          x: Number(trial.hparams[xKey]),
+          y: Number(trial.hparams[yKey]),
+          score: trial.score,
+        }));
       split.add(
         section(
-          own ? `Parallel Coordinates · ${group[0].label}` : `Parallel Coordinates (≥ ${spec.topFrac} × best)`,
-          sideBySide(blocks),
+          own ? `Two parameters · ${group[0].label}` : "Two parameters",
+          wrap,
           el("div", { className: "section-tools" }, [
-            el("div", { className: "section-tool" }, [
-              el("div", { className: "tool-label", text: "Axes" }),
-              hpPicker("hpPar", group[0].id, own),
+            el("label", { className: "section-field" }, [
+              el("span", { text: "X" }),
+              hpSelect("pairX", group[0].id, own, keys),
+            ]),
+            el("label", { className: "section-field" }, [
+              el("span", { text: "Y" }),
+              hpSelect("pairY", group[0].id, own, keys),
             ]),
             evalPanel(evalKeyFor("par", group[0].id, own)),
           ])
         )
       );
+      charts.push(
+        scatterChart(canvas.getContext("2d"), {
+          datasets: [
+            {
+              label: spec.metricLabel || "score",
+              data: points,
+              backgroundColor: points.map((point) => colorAt(Math.round((point.score || 0) * 8))),
+            },
+          ],
+          xTitle: xKey,
+          yTitle: yKey,
+        })
+      );
     });
     split.mount(host);
-    if (redraws.length) {
-      resizeObserver = new ResizeObserver(() => {
-        for (const item of redraws) item.draw();
-      });
-      for (const item of redraws) resizeObserver.observe(item.canvas);
-    }
   }
 
   function rateBlock(series, metricLabel) {
@@ -1190,7 +1220,7 @@ export async function mount(root) {
     const series = await loadPair("rate", false);
     host.appendChild(
       section(
-        `Sampling-Rate-Tabelle (best ${spec.metricLabel})`,
+        `Sampling-rate table (best ${spec.metricLabel})`,
         sideBySide(series.map((item) => rateBlock(item, spec.metricLabel))),
         el("div", { className: "section-tools" }, [evalPanel("rate")])
       )
@@ -1301,12 +1331,14 @@ function formatHp(value) {
 }
 
 function sameDataset(a, b) {
-  return classifyReport(a.id).dataset === classifyReport(b.id).dataset;
+  const left = a?.dataset ?? classifyReport(a).dataset;
+  const right = b?.dataset ?? classifyReport(b).dataset;
+  return left === right;
 }
 
 function sameAlgorithm(a, b) {
-  const left = classifyReport(a.id).algorithm;
-  const right = classifyReport(b.id).algorithm;
+  const left = a?.algorithm ?? classifyReport(a).algorithm;
+  const right = b?.algorithm ?? classifyReport(b).algorithm;
   return left !== "" && left === right;
 }
 
@@ -1346,9 +1378,8 @@ function filesFromLoaded(loaded) {
   return files;
 }
 
-function optimizerReport(report) {
-  const mode = classifyReport(report?.id).mode;
-  return mode === "tpe" || mode === "de";
+function optimizerReport(_report) {
+  return false;
 }
 
 function sameFile(left, right) {

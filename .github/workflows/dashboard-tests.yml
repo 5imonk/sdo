@@ -16,4 +16,15 @@ jobs:
       - name: JavaScript syntax
         run: |
           node --check viz/js/params.js
+          node --check viz/js/schema.js
+          node --check viz/js/dataset-picker.js
+          node --check viz/js/param-editor.js
+          node --check viz/js/add-list.js
+          node --check viz/js/logdock.js
+          node --check viz/js/views/run.js
           node --check viz/js/views/pareo.js
+          node --check viz/js/views/results.js
+          node --check viz/js/views/searchspace.js
+          node --check viz/js/views/viz.js
+          node --check viz/js/views/settings.js
+          node --check viz/js/views/pareo-report.js

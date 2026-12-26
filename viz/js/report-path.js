@@ -30,6 +30,13 @@ export function reportPlace(item) {
 }
 
 export function classifyReport(id) {
+  if (id && typeof id === "object") {
+    return {
+      dataset: id.dataset || "",
+      algorithm: id.algorithm || "",
+      mode: id.mode || "",
+    };
+  }
   const parts = splitReportId(id)
     .core.split("/")
     .filter(Boolean);
@@ -55,8 +62,9 @@ export function matchesReport(id, filter) {
   if (filter.dataset && filter.dataset !== "all" && info.dataset !== filter.dataset) return false;
   if (filter.algorithm && filter.algorithm !== "all" && info.algorithm !== filter.algorithm) return false;
   if (filter.mode === "random") return info.mode === "random";
-  if (filter.mode === "optimizer") return info.mode === "tpe" || info.mode === "de";
-  if (filter.place && filter.place !== "all" && reportPlace(id) !== filter.place) return false;
+  if (filter.mode === "optimizer") return info.mode === "tpe" || info.mode === "de" || info.mode === "grid";
+  const place = typeof id === "object" ? id.place || id.source || "local" : reportPlace(id);
+  if (filter.place && filter.place !== "all" && place !== filter.place) return false;
   return true;
 }
 
@@ -97,8 +105,7 @@ export function shortPathLabels(items) {
 }
 
 export function reportIdentity(item) {
-  const id = typeof item === "string" ? item : item?.id;
-  const info = classifyReport(id);
+  const info = classifyReport(item);
   const bits = [info.dataset || "(no dataset)"];
   if (info.algorithm) bits.push(info.algorithm);
   if (info.mode) bits.push(info.mode);
@@ -222,9 +229,9 @@ export function reportFilterBar(el, reports, { reportLabel = "Report", stored = 
   let visibleReports = [];
   let visibleLabels = new Map();
 
-  const datasets = [...new Set(reports.map((report) => classifyReport(report.id).dataset))].sort();
+  const datasets = [...new Set(reports.map((report) => classifyReport(report).dataset))].sort();
   const algorithms = [
-    ...new Set(reports.map((report) => classifyReport(report.id).algorithm).filter(Boolean)),
+    ...new Set(reports.map((report) => classifyReport(report).algorithm).filter(Boolean)),
   ].sort();
   optionList(el, datasetSelect, [["all", "all"], ...datasets.map((dataset) => [dataset, dataset || "(no dataset)"])]);
   optionList(el, algorithmSelect, [["all", "all"], ...algorithms.map((algorithm) => [algorithm, algorithm])]);
@@ -279,7 +286,7 @@ export function reportFilterBar(el, reports, { reportLabel = "Report", stored = 
   function fill(list, preferredId) {
     const filter = values();
     const visible = list.filter(
-      (report) => (archiveBox.checked || !report.archived) && matchesReport(report.id, filter)
+      (report) => (archiveBox.checked || !report.archived) && matchesReport(report, filter)
     );
     visibleReports = visible;
     visibleLabels = reportChoiceLabels(visible);

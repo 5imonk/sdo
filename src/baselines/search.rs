@@ -340,7 +340,9 @@ pub fn build_space(algorithm: Algorithm, cli: &CliBaseline) -> Result<BaselineSp
     };
     let (n_macro_kappa, n_macro_fixed, dims) = if algorithm == Algorithm::Clustream {
         match &cli.n_macro_clusters {
-            None => (true, 1, dims),
+            None => {
+                bail!("CluStream search requires n-macro-clusters");
+            }
             Some(spec) => {
                 let mut dims = dims;
                 dims.insert(
@@ -1120,14 +1122,17 @@ mod tests {
 
     #[test]
     fn clustream_quantiles_follow_n_and_kappa() {
-        let space = build_space(Algorithm::Clustream, &defaults()).unwrap();
-        let params = space.pack(vec![0.0, 1.0, 2.0, 0.5, 1.0, 0.0, 10.0]);
+        assert!(build_space(Algorithm::Clustream, &defaults()).is_err());
+        let mut cli = defaults();
+        cli.n_macro_clusters = Some(UsizeSpec::Fixed(4));
+        let space = build_space(Algorithm::Clustream, &cli).unwrap();
+        let params = space.pack(vec![4.0, 0.0, 1.0, 2.0, 0.5, 1.0, 0.0, 10.0]);
         let resolved = resolve(&params, 1000, 2).unwrap();
         assert_eq!(resolved.time_window, 10);
         assert_eq!(resolved.max_micro, 40);
-        assert_eq!(resolved.n_macro, 2);
+        assert_eq!(resolved.n_macro, 4);
         assert_eq!(resolved.time_gap, 10);
-        let high = space.pack(vec![1.0, 0.0, 2.0, 0.5, 1.0, 0.0, 10.0]);
+        let high = space.pack(vec![4.0, 1.0, 0.0, 2.0, 0.5, 1.0, 0.0, 10.0]);
         let resolved = resolve(&high, 1000, 2).unwrap();
         assert_eq!(resolved.time_window, 100);
         assert_eq!(resolved.max_micro, 10);
