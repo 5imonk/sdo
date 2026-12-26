@@ -273,6 +273,14 @@ export async function mount(root) {
     return reports.find((r) => r.id === id);
   }
 
+  function analysisFavorites(report) {
+    const algorithm = classifyReport(report || {}).algorithm;
+    if (algorithm === "sdostream") return favoriteEntries(favorites, "sdostream");
+    const items = [...favoriteEntries(favorites, "sdostream-c")];
+    if (report?.replay?.label_outliers !== false) items.push(...favoriteEntries(favorites, "sdostream"));
+    return items;
+  }
+
   function fileChoice(report) {
     if (!report) return "";
     if (report.id === reportSelect.value) return ui.primaryFile;
@@ -288,8 +296,7 @@ export async function mount(root) {
     const maxRate = maxRateRaw === "" ? Infinity : Number(maxRateRaw);
     const topRaw = String(spec.topFrac ?? "").trim();
     const topFrac = Number(topRaw === "" ? "0.8" : topRaw);
-    const family = classifyReport(reportById(ui.primary) || ui.primary).algorithm === "sdostream" ? "sdostream" : "sdostream-c";
-    const allowed = favoriteEntries(favorites, family);
+    const allowed = analysisFavorites(reportById(ui.primary));
     if (allowed.length && !allowed.some((item) => item.key === spec.metric)) {
       spec.metric = allowed[0].key;
     }
@@ -656,9 +663,8 @@ export async function mount(root) {
       ...(key === base ? {} : ui.eval[key] || {}),
     };
     const metricSelect = el("select");
-    const metricFamily = classifyReport(reportById(ui.primary) || ui.primary).algorithm === "sdostream" ? "sdostream" : "sdostream-c";
     metricSelect.replaceChildren();
-    for (const item of favoriteEntries(favorites, metricFamily)) {
+    for (const item of analysisFavorites(reportById(ui.primary))) {
       metricSelect.appendChild(el("option", { value: item.key, text: item.label }));
     }
     if (![...metricSelect.options].some((option) => option.value === spec.metric)) {

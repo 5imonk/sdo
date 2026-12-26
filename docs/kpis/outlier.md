@@ -20,7 +20,7 @@ The window uses the same outlier scores on the scored suffix.
 
 ## Favorites
 
-Settings keep at most three outlier favorites, and at least one. An outlier report does not show the clustering chart.
+Settings keep at most three outlier favorites, and at least one. An outlier report does not show the clustering chart. A clustering report that scored outliers shows the outlier favorites on the KPI strip and in the trial table.
 
 ## Default rank
 

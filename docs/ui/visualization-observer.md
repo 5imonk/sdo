@@ -10,7 +10,7 @@ View. Empty means no finished trial with a scatter. Loading covers the player. E
 
 ## Data contract
 
-Loads the report catalog and one trial. Clustering and outlier runs load the same scatter snapshot. Outlier colors the score and marks ground-truth `−1`. There are no observers. A materialized search trial keeps its scatter in the catalog even when the file still sits in `trials/trial-<n>`. The KPI strip reads the chosen trial `scores.csv`.
+Loads the report catalog and one trial. Clustering and outlier runs load the same scatter snapshot. Outlier colors the score and marks ground-truth `−1`. There are no observers. A materialized search trial keeps its scatter in the catalog even when the file still sits in `trials/trial-<n>`. The KPI strip reads the chosen trial `scores.csv`. A clustering trial with outlier scores shows Cluster / Label and Outlier together.
 
 ## Actions
 

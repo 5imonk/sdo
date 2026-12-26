@@ -10,7 +10,7 @@ View. A comparison is a second search beside the first. Archive is read-only.
 
 ## Data contract
 
-Loads the search trials and detail rows. Each parameterization is one trial row. Seed repeats stay in `search_detail.csv`. The ranking metric, aggregator, file, top fraction, and max rate belong to the mask. The search list shows searches, not the materialized trials of a search.
+Loads the search trials and detail rows. Each parameterization is one trial row. Seed repeats stay in `search_detail.csv`. The ranking metric, aggregator, file, top fraction, and max rate belong to the mask. The search list shows searches, not the materialized trials of a search. A clustering search that scored outliers offers the outlier favorites as analysis KPIs beside the clustering favorites.
 
 ## Actions
 

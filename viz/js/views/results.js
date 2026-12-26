@@ -447,11 +447,11 @@ export async function mount(root) {
   function layoutFor(report) {
     const primary = kpiByKey(report?.replay?.metric || "");
     const clusterOn = Boolean(report) && !isOutlierReport(report);
-    const outlierOn = Boolean(report) && isOutlierReport(report);
+    const outlierOn = Boolean(report) && outlierScoresOn(report);
     fillGroup(clusterGroup, clusterOn ? clusterFavorites : []);
     fillGroup(outlierGroup, outlierOn ? outlierFavorites : []);
     clusterWrap.hidden = !clusterOn;
-    outlierWrap.hidden = !outlierOn;
+    outlierWrap.hidden = !Boolean(report) || !isOutlierReport(report);
     if (!report || searchReportId === report.id) return;
     searchReportId = report.id;
     searchFile = ALL_FILES;
