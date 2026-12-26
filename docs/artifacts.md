@@ -26,7 +26,7 @@ out/searches/<search-id>/
   detail
 ```
 
-A materialized trial points at a run id. The search rank is the ranking metric of the task.
+A materialized trial points at a run id. Scatter and horizon of a later visualization may sit in that run folder or in `trials/trial-<n>`; the catalog reads both. The search rank is the ranking metric of the task.
 
 ## Experiment
 

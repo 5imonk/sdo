@@ -11,10 +11,11 @@ jobs:
       - uses: actions/checkout@v4
       - name: Python tests
         run: |
-          python3 -m py_compile scripts/viz_server.py scripts/ci_matrix.py scripts/ci_prepare_data.py tests/test_viz_server.py tests/test_ci_matrix.py tests/test_ci_prepare_data.py
-          python3 -m unittest tests/test_viz_server.py tests/test_ci_matrix.py tests/test_ci_prepare_data.py -v
+          python3 -m py_compile scripts/viz_server.py scripts/catalog.py scripts/ci_matrix.py scripts/ci_prepare_data.py tests/test_viz_server.py tests/test_catalog.py tests/test_ci_matrix.py tests/test_ci_prepare_data.py
+          python3 -m unittest tests/test_viz_server.py tests/test_catalog.py tests/test_ci_matrix.py tests/test_ci_prepare_data.py -v
       - name: JavaScript syntax
         run: |
+          node --check viz/js/csv.js
           node --check viz/js/params.js
           node --check viz/js/schema.js
           node --check viz/js/dataset-picker.js

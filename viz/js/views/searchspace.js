@@ -11,7 +11,7 @@ import {
   spanWantsLog,
 } from "../charts.js";
 import { REPORT_MODES, viewTitle } from "../modes.js";
-import { loadCsv } from "../csv.js";
+import { loadCsv, searchDetailPath } from "../csv.js";
 import {
   BASELINE_FIELDS,
   HELP,
@@ -251,10 +251,10 @@ export async function mount(root) {
     const search = await loadCsv(`/${report.search}`);
     let detailRows = [];
     let hasDetail = false;
-    const detailPath = String(report.search).replace(/search\.csv$/, "search_detail.csv");
+    const detailPath = searchDetailPath(report.search);
     try {
       detailRows = (await loadCsv(`/${detailPath}`)).rows;
-      hasDetail = detailRows.length > 0;
+      hasDetail = detailRows.length > 0 && detailRows.some((row) => row.seed != null || row.ari != null || row.h_ami != null);
     } catch {
       hasDetail = false;
     }

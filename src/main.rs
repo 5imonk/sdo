@@ -969,7 +969,7 @@ fn materialize_search_trials(
                 continue;
             }
             let run_id = format!("{search_id}-{trial}");
-            let run_path = artifacts::run_dir(&args.out_dir, &run_id);
+            let run_path = artifacts::run_dir(&catalog_root(dir, &args.out_dir), &run_id);
             fs::create_dir_all(&run_path)?;
             let trial_folder = dir.join("trials").join(format!("trial-{trial}"));
             if trial_folder.is_dir() {
@@ -1023,7 +1023,7 @@ fn materialize_search_trials(
                 let name = entry.file_name().to_string_lossy().to_string();
                 if let Some(trial) = name.strip_prefix("trial-") {
                     let run_id = format!("{search_id}-{trial}");
-                    let run_path = artifacts::run_dir(&args.out_dir, &run_id);
+                    let run_path = artifacts::run_dir(&catalog_root(dir, &args.out_dir), &run_id);
                     fs::create_dir_all(&run_path)?;
                     let _ = copy_dir_files(&entry.path(), &run_path);
                     publish_run(args, files, &run_path, "ok")?;
@@ -1048,6 +1048,61 @@ fn copy_dir_files(src: &Path, dest: &Path) -> Result<()> {
         }
     }
     Ok(())
+}
+
+fn catalog_root(search_dir: &Path, fallback: &Path) -> PathBuf {
+    if search_dir
+        .parent()
+        .and_then(|parent| parent.file_name())
+        .and_then(|name| name.to_str())
+        == Some("searches")
+    {
+        if let Some(root) = search_dir.parent().and_then(|parent| parent.parent()) {
+            return root.to_path_buf();
+        }
+    }
+    fallback.to_path_buf()
+}
+
+fn copy_viz_artifacts(src: &Path, dest: &Path) -> Result<()> {
+    if !src.is_dir() {
+        return Ok(());
+    }
+    fs::create_dir_all(dest)?;
+    for entry in fs::read_dir(src)? {
+        let entry = entry?;
+        let path = entry.path();
+        if !path.is_file() {
+            continue;
+        }
+        let name = entry.file_name();
+        let text = name.to_string_lossy();
+        let keep = text == "horizon.csv"
+            || text.ends_with("_scatter.html")
+            || text.ends_with("_hist.svg")
+            || text.ends_with("_clusters.svg")
+            || text.ends_with("_scores.svg")
+            || text.ends_with("_predictions.csv");
+        if keep {
+            fs::copy(&path, dest.join(&name))?;
+        }
+    }
+    Ok(())
+}
+
+fn publish_search_trial_viz(args: &Args, report_root: &Path, trial: &TrialId, write_root: &Path) -> Result<()> {
+    if trial.is_einzel() {
+        return Ok(());
+    }
+    let search_id = report_root
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or("search");
+    let run_path = artifacts::run_dir(
+        &catalog_root(report_root, &args.out_dir),
+        &format!("{search_id}-{}", trial.as_str()),
+    );
+    copy_viz_artifacts(write_root, &run_path)
 }
 
 fn check_schema(args: &Args) -> Result<()> {
@@ -4964,6 +5019,7 @@ fn main() -> Result<()> {
             &args.algorithm,
         )?;
         publish_run(&args, &files, &write_root, "ok")?;
+        publish_search_trial_viz(&args, &report_root, &trial, &write_root)?;
         let become_active = trial.is_einzel() || args.activate;
         if become_active {
             write_active_trial(&report_root, &trial)?;
@@ -5139,6 +5195,7 @@ fn main() -> Result<()> {
         )?;
     }
     publish_run(&args, &files, &write_root, "ok")?;
+    publish_search_trial_viz(&args, &report_root, &trial, &write_root)?;
     copy_flat_summary(&args, &write_root)?;
     let become_active = trial.is_einzel() || args.activate;
     if become_active {

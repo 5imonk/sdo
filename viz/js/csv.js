@@ -58,6 +58,15 @@ function coerce(v) {
   return v;
 }
 
+/** `search_detail.csv` sits next to the trial table, whether that table is `search.csv` or `trials.csv`. */
+export function searchDetailPath(searchPath) {
+  const text = String(searchPath || "").replace(/\\/g, "/");
+  if (!text) return "";
+  const slash = text.lastIndexOf("/");
+  const dir = slash >= 0 ? text.slice(0, slash + 1) : "";
+  return `${dir}search_detail.csv`;
+}
+
 export async function loadCsv(path, signal) {
   const res = await fetch(path, signal ? { signal } : undefined);
   if (!res.ok) {

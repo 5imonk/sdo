@@ -3,7 +3,7 @@ import { REPORT_MODES, viewTitle } from "../modes.js";
 import { CLUSTREAM_FIELDS, DBSTREAM_FIELDS, DENSTREAM_FIELDS, HELP, paramLine } from "../params.js";
 import { classifyReport, reportFilterBar } from "../report-path.js";
 import { rememberViz } from "./viz.js";
-import { loadCsv } from "../csv.js";
+import { loadCsv, searchDetailPath } from "../csv.js";
 import { askDelete, askRestore } from "../dialog.js";
 import { iconButton } from "../icons.js";
 import { KPI_CATALOG, favoriteEntries, kpiByKey, loadFavorites } from "../kpis.js";
@@ -249,7 +249,11 @@ export async function mount(root) {
     el("div", { className: "plot" }, [searchCanvas]),
   ]);
   root.appendChild(searchWrap);
-  const searchTable = el("div", { className: "table-wrap" });
+  const searchTableBody = el("div", { className: "table-wrap" });
+  const searchTable = el("details", { className: "panel", open: "" }, [
+    el("summary", { text: "Trials" }),
+    searchTableBody,
+  ]);
   root.appendChild(searchTable);
   const appendCount = el("input", { type: "text", value: "200" });
   const appendBtn = el("button", { type: "button", text: "Append trials" });
@@ -504,6 +508,7 @@ export async function mount(root) {
 
     let searchRows = [];
     let detailRows = [];
+    let summaryRows = [];
     if (hasSearch) {
       const loaded = await loadCsv(`/${report.search}`);
       if (stale()) return;
@@ -522,13 +527,17 @@ export async function mount(root) {
       let { rows } = await loadCsv(`/${report.summary}`);
       if (stale()) return;
       if (oneFile) rows = rows.filter((row) => sameFile(row.file, searchFile));
-      await paintHorizon(report.summary, horizonCanvas, horizonWrap, oneFile ? searchFile : "", rankKey || report.replay?.metric || "");
+      summaryRows = rows;
+      await paintHorizon(report.horizon || report.summary, horizonCanvas, horizonWrap, oneFile ? searchFile : "", rankKey || report.replay?.metric || "");
       if (stale()) return;
       const labels = rows.map((row) => stem(String(row.file || "")));
       const emptyStats = {};
       const samples = {};
       for (const [name] of METRICS) {
-        samples[name] = rows.map((row) => Number(row[name]));
+        samples[name] = rows.map((row) => {
+          const n = finiteMetric(metricValue(row, name).value);
+          return Number.isFinite(n) ? n : null;
+        });
         emptyStats[name] = rows.map(() => null);
       }
       activePlot = scorePlot(labels, samples, emptyStats);
@@ -690,7 +699,7 @@ export async function mount(root) {
           row[`max_${name}`] = stat.max;
         }
       }
-      searchTable.replaceChildren(
+      searchTableBody.replaceChildren(
         pagedTrials(merged, report, { kind: "search", sort: sortFor(report), metrics: tableMetrics(report) })
       );
       if (report.active_trial) {
@@ -721,8 +730,24 @@ export async function mount(root) {
             trial: active.trial,
             vizSeed: folderKpi?.viz_seed || active.viz_seed,
           });
+          fillReportLinks(linkHost, {
+            ...report,
+            scatters: (report.trials || []).find((item) => String(item.trial) === String(active.trial))?.scatters || report.scatters,
+            index: (report.trials || []).find((item) => String(item.trial) === String(active.trial))?.index || report.index,
+          });
+          const activeTrial = (report.trials || []).find((item) => String(item.trial) === String(active.trial));
+          await paintHorizon(
+            activeTrial?.horizon || report.horizon || active.summary || report.summary,
+            horizonCanvas,
+            horizonWrap,
+            oneFile ? searchFile : "",
+            rankKey || report.replay?.metric || ""
+          );
         }
       }
+    }
+    if (!scoreChartHasSpread(summaryRows, detailRows, report)) {
+      chartRow.hidden = true;
     }
   }
 
@@ -1437,7 +1462,10 @@ async function paintHorizon(summaryPath, canvas, wrap, fileName, metricName) {
   destroyChart(horizonChart);
   horizonChart = null;
   wrap.hidden = true;
-  const path = String(summaryPath || "").replace(/(?:summary|scores)\.csv$/, "horizon.csv");
+  const raw = String(summaryPath || "");
+  const path = raw.endsWith("horizon.csv")
+    ? raw
+    : raw.replace(/(?:summary|scores)\.csv$/, "horizon.csv");
   if (!path.endsWith("horizon.csv")) return;
   let rows = [];
   try {
@@ -1722,6 +1750,18 @@ function searchIcons(currentId, reportList) {
   return row;
 }
 
+function scoreChartHasSpread(summaryRows, detailRows, report) {
+  const files = new Set();
+  for (const row of [...(summaryRows || []), ...(detailRows || [])]) {
+    if (row?.file) files.add(String(row.file));
+  }
+  if (files.size > 1) return true;
+  const repeats = Number(report?.replay?.n_repeats);
+  if (Number.isFinite(repeats) && repeats > 1) return true;
+  const seeds = new Set((detailRows || []).map((row) => String(row.seed ?? "")).filter(Boolean));
+  return seeds.size > 1;
+}
+
 function firstFilled(...values) {
   for (const value of values) {
     if (value != null && value !== "") return value;
@@ -1834,9 +1874,11 @@ function medianOf(values) {
 
 async function loadSearchDetail(searchPath) {
   if (!searchPath) return [];
-  const detailPath = String(searchPath).replace(/search\.csv$/, "search_detail.csv");
+  const detailPath = searchDetailPath(searchPath);
   try {
-    return (await loadCsv(`/${detailPath}`)).rows;
+    const rows = (await loadCsv(`/${detailPath}`)).rows;
+    if (!rows.some((row) => row.seed != null || row.ari != null || row.h_ami != null)) return [];
+    return rows;
   } catch {
     return [];
   }

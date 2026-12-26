@@ -84,17 +84,106 @@ def _replay(doc: dict | None, extra: dict | None = None) -> dict:
     return replay
 
 
-def _trial_entry(folder: Path, trial: str, run_id: str, repo: Path, kind: str) -> dict:
-    scores = _scores(folder)
+def sibling_runs_dir(search_folder: Path) -> Path | None:
+    if search_folder.parent.name == "searches":
+        return search_folder.parent.parent / "runs"
+    return None
+
+
+def trial_folders(out: Path, search_folder: Path, run_id: str, trial: str) -> list[Path]:
+    found: list[Path] = []
+    sibling = sibling_runs_dir(search_folder)
+    if sibling is not None:
+        found.append(sibling / run_id)
+    local = out / "runs" / run_id
+    if local not in found:
+        found.append(local)
+    trial_folder = search_folder / "trials" / f"trial-{trial}"
+    if trial_folder not in found:
+        found.append(trial_folder)
+    return found
+
+
+def kpi_folder(folders: list[Path]) -> Path:
+    for folder in folders:
+        if folder.is_dir() and _scores(folder) and folder.parent.name == "runs":
+            return folder
+    for folder in folders:
+        if folder.is_dir() and (_scores(folder) or (folder / "run.json").is_file()):
+            return folder
+    return folders[0] if folders else Path()
+
+
+def _first_named(folders: list[Path], name: str) -> Path | None:
+    for folder in folders:
+        path = folder / name
+        if path.is_file():
+            return path
+    return None
+
+
+def _glob_unique(repo: Path, folders: list[Path], pattern: str) -> list[str]:
+    seen: set[str] = set()
+    found: list[str] = []
+    for folder in folders:
+        if not folder.is_dir():
+            continue
+        for path in sorted(folder.glob(pattern)):
+            rel = _rel_repo(repo, path)
+            if rel not in seen:
+                seen.add(rel)
+                found.append(rel)
+    return found
+
+
+def _trial_entry(
+    folders: list[Path],
+    trial: str,
+    run_id: str,
+    repo: Path,
+    kind: str,
+) -> dict:
+    kpi = kpi_folder(folders)
+    scores = _scores(kpi) if kpi else None
+    horizon = _first_named(folders, "horizon.csv")
+    index = _first_named(folders, "index.html")
     return {
         "trial": trial,
         "kind": kind,
         "run_id": run_id,
         "summary": _rel_repo(repo, scores) if scores else None,
-        "scatters": [
-            _rel_repo(repo, path) for path in sorted(folder.glob("*_scatter.html"))
-        ],
+        "horizon": _rel_repo(repo, horizon) if horizon else None,
+        "index": _rel_repo(repo, index) if index else None,
+        "scatters": _glob_unique(repo, folders, "*_scatter.html"),
     }
+
+
+def _run_trial_folders(folder: Path, out: Path, run_id: str) -> list[Path]:
+    folders = [folder]
+    if "-" not in run_id:
+        return folders
+    search_id, trial = run_id.rsplit("-", 1)
+    if not trial.isdigit():
+        return folders
+    search_folder = out / "searches" / search_id
+    if folder.parent.name == "runs":
+        sibling_search = folder.parent.parent / "searches" / search_id
+        if sibling_search.is_dir():
+            search_folder = sibling_search
+    trial_folder = search_folder / "trials" / f"trial-{trial}"
+    if trial_folder.is_dir() and trial_folder not in folders:
+        folders.append(trial_folder)
+    return folders
+
+
+def _active_trial(folder: Path, trials: list[dict]) -> str | None:
+    ids = {str(item.get("trial") or "") for item in trials}
+    marker = folder / ".active-trial"
+    if marker.is_file():
+        text = marker.read_text(encoding="utf-8", errors="replace").strip()
+        if text in ids:
+            return text
+    return str(trials[0]["trial"]) if trials else None
 
 
 def _run_item(manifest: Path, out: Path, repo: Path) -> dict | None:
@@ -102,10 +191,11 @@ def _run_item(manifest: Path, out: Path, repo: Path) -> dict | None:
     if not doc:
         return None
     folder = manifest.parent
-    scores = _scores(folder)
     place = _place(folder, doc)
     run_id = str(doc.get("id") or folder.name)
-    scatters = [_rel_repo(repo, path) for path in sorted(folder.glob("*_scatter.html"))]
+    folders = _run_trial_folders(folder, out, run_id)
+    entry = _trial_entry(folders, "1", run_id, repo, "einzel")
+    scores = _scores(folder)
     return {
         "id": _rel_out(out, folder),
         "kind": "run",
@@ -116,15 +206,14 @@ def _run_item(manifest: Path, out: Path, repo: Path) -> dict | None:
         "place": place,
         "source": place,
         "run_id": run_id,
-        "summary": _rel_repo(repo, scores) if scores else None,
-        "index": _rel_repo(repo, folder / "index.html") if (folder / "index.html").is_file() else None,
+        "summary": _rel_repo(repo, scores) if scores else entry["summary"],
+        "horizon": entry["horizon"],
+        "index": entry["index"],
         "search": None,
         "search_html": None,
-        "scatters": scatters,
-        "predictions": [
-            _rel_repo(repo, path) for path in sorted(folder.glob("*_predictions.csv"))
-        ],
-        "trials": [_trial_entry(folder, "1", run_id, repo, "einzel")],
+        "scatters": entry["scatters"],
+        "predictions": _glob_unique(repo, folders, "*_predictions.csv"),
+        "trials": [entry],
         "replay": _replay(doc),
         "archived": "archive" in folder.parts,
         "active_trial": "1",
@@ -159,25 +248,18 @@ def _search_item(manifest: Path, out: Path, repo: Path) -> dict | None:
                             items.append({"trial": cells[at], "run_id": f"{folder.name}-{cells[at]}"})
     first_run = None
     for item in items:
-        run_id = str(item.get("run_id") or "")
-        run_folder = out / "runs" / run_id
-        if not run_folder.is_dir():
-            alt = folder / "trials" / f"trial-{item.get('trial')}"
-            run_folder = alt if alt.is_dir() else run_folder
-        if first_run is None and (run_folder / "run.json").is_file():
-            first_run = _read(run_folder / "run.json")
-        trials.append(
-            _trial_entry(
-                run_folder,
-                str(item.get("trial") or ""),
-                run_id,
-                repo,
-                "search",
-            )
-        )
+        trial = str(item.get("trial") or "")
+        run_id = str(item.get("run_id") or f"{folder.name}-{trial}")
+        folders = trial_folders(out, folder, run_id, trial)
+        kpi = kpi_folder(folders)
+        if first_run is None and (kpi / "run.json").is_file():
+            first_run = _read(kpi / "run.json")
+        trials.append(_trial_entry(folders, trial, run_id, repo, "search"))
     search_csv = folder / "trials.csv"
     if not search_csv.is_file():
         search_csv = folder / "search.csv"
+    active = _active_trial(folder, trials)
+    active_entry = next((item for item in trials if str(item["trial"]) == str(active)), None)
     replay = _replay(first_run or doc, {"mode": doc.get("method") or "", "metric": _metric(doc.get("metric"))})
     return {
         "id": _rel_out(out, folder),
@@ -189,17 +271,18 @@ def _search_item(manifest: Path, out: Path, repo: Path) -> dict | None:
         "place": place,
         "source": place,
         "run_id": str(doc.get("id") or folder.name),
-        "summary": trials[0]["summary"] if trials else None,
-        "index": None,
+        "summary": active_entry["summary"] if active_entry else None,
+        "horizon": active_entry["horizon"] if active_entry else None,
+        "index": active_entry["index"] if active_entry else None,
         "search": _rel_repo(repo, search_csv) if search_csv.is_file() else None,
         "search_html": _rel_repo(repo, folder / "search.html")
         if (folder / "search.html").is_file()
         else None,
-        "scatters": [],
+        "scatters": list(active_entry["scatters"]) if active_entry else [],
         "trials": trials,
         "replay": replay,
         "archived": "archive" in folder.parts,
-        "active_trial": trials[0]["trial"] if trials else None,
+        "active_trial": active,
         "search_occupied": True,
         "eval_occupied": False,
         "next_einzel": "e1",

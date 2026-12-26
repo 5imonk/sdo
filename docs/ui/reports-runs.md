@@ -6,11 +6,11 @@ Answer how good this one run was: scores of the task, the course over the stream
 
 ## Modes and states
 
-View. Archive is read-only until restore. Loading, empty, and error are the catalog states. A search report first shows the trial table; choosing a trial opens the run story.
+View. Archive is read-only until restore. Loading, empty, and error are the catalog states. A search report first shows the trial table; choosing a trial opens the run story of the active trial. The trial list stays on this page and folds.
 
 ## Data contract
 
-Loads the run catalog and one `run.json` with its score table and horizon. A search loads the trial table ranked by the ranking metric.
+Loads the run catalog and one `run.json` with its score table and horizon. A search loads the trial table ranked by the ranking metric. The active trial comes from `.active-trial`. Horizon and scatter of a materialized trial may sit in the catalog run or in `trials/trial-<n>`.
 
 ## Actions
 
@@ -22,4 +22,4 @@ One KPI and one file choice apply to the table and the horizon. A single file an
 
 ## Building blocks
 
-Report filters, KPI table, horizon chart, parameter line, log dock. Chart labels stay outside the plot.
+Report filters, KPI table, horizon chart, foldable trial list, parameter line, log dock. Chart labels stay outside the plot.

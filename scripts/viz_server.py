@@ -23,7 +23,7 @@ from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
 from recover_ci_scenario import ensure_scenario, remote_folder
-from catalog import list_catalog, list_experiment_catalog
+from catalog import kpi_folder, list_catalog, list_experiment_catalog, trial_folders
 
 ROOT = Path(__file__).resolve().parents[1]
 _DATA = (ROOT / ".." / "data").resolve()
@@ -511,10 +511,15 @@ def trial_dir(report_id: str, trial: str) -> Path:
     if trial in {"1", "e1"} and (folder / "run.json").is_file() and not (folder / "trials").is_dir():
         return folder
     tid = parse_trial_id(trial)
-    run_folder = out_dir() / "runs" / f"{folder.name}-{tid}"
-    if run_folder.is_dir():
-        return run_folder
-    return folder / "trials" / f"trial-{tid}"
+    run_id = f"{folder.name}-{tid}"
+    folders = trial_folders(out_dir(), folder, run_id, tid)
+    materialized = folder / "trials" / f"trial-{tid}"
+    if materialized.is_dir():
+        return materialized
+    kpi = kpi_folder(folders)
+    if kpi.is_dir():
+        return kpi
+    return materialized
 
 
 def next_einzel_id_at(folder: Path) -> str:
