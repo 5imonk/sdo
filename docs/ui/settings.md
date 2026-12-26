@@ -14,7 +14,7 @@ Loads and stores data path, report path, Pareo checkout, eval binary, favorites,
 
 ## Actions
 
-Browse a folder. Save. Star a favorite. Narrow which parameters an algorithm offers for search or as an arm, with default range, list, or levels. Paste or clear a token. Open the remote setup notes.
+Browse a folder. Save. Star a favorite. Narrow which parameters an algorithm offers for search or as an arm, with a default range or list when Search is on. Paste or clear a token. Open the remote setup notes.
 
 ## Validation
 
@@ -22,4 +22,4 @@ Paths must exist. Each task keeps at least one favorite and at most its cap. The
 
 ## Building blocks
 
-Path rows, favorite stars, catalog tables, token field. See [remote-setup.md](../remote-setup.md).
+Path rows, favorite stars, catalog rows grouped by algorithm and topic, token field. Search is a chip. Arm is a separate chip on discrete switches. The core offer is highlighted. Labels use the same help as Evaluation. See [remote-setup.md](../remote-setup.md).

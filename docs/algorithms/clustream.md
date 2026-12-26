@@ -19,6 +19,10 @@ The stream clock matches SDOstream.
 
 Core search offer: `micro-cluster-r-factor`, `halflife`, `sigma`, `clu-mu`.
 
+## Editor
+
+ParamEditor holds the fixed values. A searched dimension is grey there and lives on the add list.
+
 ## κ and `n-macro-clusters`
 
 κ is the number of ground-truth clusters after dropping noise. An empty `n-macro-clusters` follows κ. That is convenient for a scored evaluation and wrong for an unsupervised search, because the search would read the labels.

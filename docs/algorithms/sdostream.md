@@ -36,11 +36,15 @@ Cluster cutoffs `chi`, `zeta`, `e`, and `chi-buffer` are absent. Every other par
 
 A redundant parameter stays visible in the editor, greyed out, with the reason.
 
-The scatter has no observers. The outlier view shows points, score, label, and threshold.
+The scatter has no observers. Visualization plays the same film: score color, a mark for ground-truth `−1`, play, pause, and axes.
 
 ## Core offer
 
 A fresh search offers `k`, `x`, `rho`, `t`, `target-sampling-rate`, and `outlier-ref-ratio` already on the add list. Settings may narrow what can be added.
+
+## Editor
+
+The dashboard reads this class from the schema. ParamEditor holds the fixed values and switches, in the topics Observers, Stream, Complementarity, and Outlier score. A searched dimension is grey there and lives on the add list.
 
 ## Dependencies
 

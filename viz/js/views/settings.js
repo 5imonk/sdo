@@ -1,5 +1,6 @@
 import { el } from "../charts.js";
 import { pickDirectory } from "../dialog.js";
+import { bindHelp, paramLabel } from "../help.js";
 import {
   CLUSTER_FAVORITE_CAP,
   KPI_CATALOG,
@@ -8,23 +9,29 @@ import {
   normalizeFavorites,
 } from "../kpis.js";
 import { SETTINGS_MODES, viewTitle } from "../modes.js";
+import { ARM_FIELDS, editorSections } from "../params.js";
 
 export function unmount() {}
 
 const STAR =
   '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2.6l2.7 5.5 6.1.9-4.4 4.3 1 6.1L12 16.5 6.6 19.4l1-6.1L3.2 9l6.1-.9z"/></svg>';
 
-function pathRow(label, input) {
+const ARM_FLAGS = new Set(ARM_FIELDS.map((field) => String(field.key).replaceAll("_", "-")));
+
+function pathRow(label, helpKey, input) {
   const browse = el("button", { type: "button", text: "Browse" });
   browse.addEventListener("click", async () => {
     const picked = await pickDirectory(input.value.trim());
     if (picked) input.value = picked;
   });
-  return el("div", { className: "path-row" }, [
-    el("label", { text: label }),
-    input,
-    browse,
-  ]);
+  return el("div", { className: "path-row" }, [paramLabel(label, helpKey), input, browse]);
+}
+
+function fieldTopic(algorithm, name) {
+  for (const section of editorSections(algorithm)) {
+    if (section.fields.some((field) => (field.flag || field.label) === name)) return section.title;
+  }
+  return algorithm;
 }
 
 export async function mount(root) {
@@ -106,24 +113,30 @@ export async function mount(root) {
     clearFavoriteCache();
     pathNote.textContent = "Saved.";
   });
+  const logDockLabel = el("label", { className: "radio" }, [logDockBox, "Log dock"]);
+  bindHelp(logDockLabel, "settings-log-dock");
+  const archiveLabel = el("label", { className: "radio" }, [archiveBox, "Show archive by default"]);
+  bindHelp(archiveLabel, "settings-archive");
+  const dispatchLabel = el("label", { className: "radio" }, [dispatchBox, "Dispatch workflows"]);
+  bindHelp(dispatchLabel, "settings-dispatch");
   root.appendChild(
     el("div", { className: "panel stack" }, [
-      pathRow("Data", dataInput),
-      pathRow("Reports", outInput),
-      pathRow("Pareo", pareoInput),
-      pathRow("Eval binary", binaryInput),
-      el("div", { className: "control" }, [el("label", { text: "Default ranking, clustering" }), metricCluster]),
-      el("div", { className: "control" }, [el("label", { text: "Default ranking, outlier" }), metricOutlier]),
-      el("div", { className: "control" }, [el("label", { text: "Remote repos" }), remoteRepos]),
-      el("div", { className: "control" }, [el("label", { text: "Default branch" }), defaultBranch]),
-      el("div", { className: "control" }, [el("label", { text: "Chart default" }), chartDefault]),
-      el("div", { className: "control" }, [el("label", { text: "Default seed" }), seedDefault]),
-      el("div", { className: "control" }, [el("label", { text: "Default repeats" }), repeatsDefault]),
-      el("div", { className: "control" }, [el("label", { text: "Default place" }), placeDefault]),
-      el("label", { className: "radio" }, [logDockBox, "Log dock"]),
-      el("label", { className: "radio" }, [archiveBox, "Show archive by default"]),
-      el("div", { className: "path-row" }, [el("label", { text: "Token" }), tokenInput, clearToken]),
-      el("label", { className: "radio" }, [dispatchBox, "Dispatch workflows"]),
+      pathRow("Data", "settings-data", dataInput),
+      pathRow("Reports", "settings-reports", outInput),
+      pathRow("Pareo", "settings-pareo", pareoInput),
+      pathRow("Eval binary", "settings-binary", binaryInput),
+      el("div", { className: "control" }, [paramLabel("Default ranking, clustering", "settings-metric-cluster"), metricCluster]),
+      el("div", { className: "control" }, [paramLabel("Default ranking, outlier", "settings-metric-outlier"), metricOutlier]),
+      el("div", { className: "control" }, [paramLabel("Remote repos", "settings-remote-repos"), remoteRepos]),
+      el("div", { className: "control" }, [paramLabel("Default branch", "settings-branch"), defaultBranch]),
+      el("div", { className: "control" }, [paramLabel("Chart default", "settings-chart"), chartDefault]),
+      el("div", { className: "control" }, [paramLabel("Default seed", "settings-seed"), seedDefault]),
+      el("div", { className: "control" }, [paramLabel("Default repeats", "settings-repeats"), repeatsDefault]),
+      el("div", { className: "control" }, [paramLabel("Default place", "settings-place"), placeDefault]),
+      logDockLabel,
+      archiveLabel,
+      el("div", { className: "path-row" }, [paramLabel("Token", "settings-token"), tokenInput, clearToken]),
+      dispatchLabel,
       el("div", { className: "meta" }, [
         el("a", { href: "/docs/remote-setup.md", text: "Remote setup" }),
       ]),
@@ -249,46 +262,87 @@ export async function mount(root) {
   const schemaRes = await fetch("/api/schema");
   const schema = schemaRes.ok ? await schemaRes.json() : { algorithms: [] };
   const catalogNote = el("div", { className: "meta" });
-  const catalogHost = el("div", { className: "stack" });
+  const catalogHost = el("div", { className: "stack catalog-host" });
   const storedCatalog = current.catalog && typeof current.catalog === "object" ? current.catalog : {};
+
+  function writeCatalog(key, patch) {
+    storedCatalog[key] = { ...(storedCatalog[key] || {}), ...patch };
+  }
+
   for (const algo of schema.algorithms || []) {
-    const block = el("div", { className: "stack" }, [el("h4", { text: algo.name })]);
+    const block = el("details", { className: "panel stack catalog-algo", open: "" }, [
+      el("summary", { text: algo.name }),
+    ]);
+    const groups = new Map();
     for (const field of algo.fields || []) {
-      const search = el("input", { type: "checkbox" });
-      const arm = el("input", { type: "checkbox" });
-      const range = el("input", { type: "text", value: storedCatalog[`${algo.name}:${field.name}`]?.range || "" , placeholder: "range or list" });
-      const levels = el("input", { type: "text", value: storedCatalog[`${algo.name}:${field.name}`]?.levels || "", placeholder: "levels" });
-      const key = `${algo.name}:${field.name}`;
-      search.checked = storedCatalog[key]?.search ?? field.searchable;
-      arm.checked =
-        storedCatalog[key]?.arm ??
-        [
-          "weighted-sampling",
-          "weighted-observe",
-          "sample-repair",
-          "ratio-agg",
-          "observe-ratio-agg",
-          "absolute-outlier-agg",
-          "relative-outlier-agg",
-          "label-outliers",
-          "weight-labels-by-fit",
-        ].includes(field.name);
-      search.disabled = !field.searchable;
-      block.appendChild(
-        el("label", { className: "radio" }, [search, `${field.name} search`, arm, "arm", range, levels])
-      );
-      range.addEventListener("input", () => {
-        storedCatalog[key] = { ...(storedCatalog[key] || {}), search: search.checked, arm: arm.checked, range: range.value.trim(), levels: levels.value.trim() };
-      });
-      search.addEventListener("change", () => {
-        storedCatalog[key] = { ...(storedCatalog[key] || {}), search: search.checked, arm: arm.checked, range: range.value.trim(), levels: levels.value.trim() };
-      });
-      arm.addEventListener("change", () => {
-        storedCatalog[key] = { ...(storedCatalog[key] || {}), search: search.checked, arm: arm.checked, range: range.value.trim(), levels: levels.value.trim() };
-      });
-      levels.addEventListener("input", () => {
-        storedCatalog[key] = { ...(storedCatalog[key] || {}), search: search.checked, arm: arm.checked, range: range.value.trim(), levels: levels.value.trim() };
-      });
+      const topic = fieldTopic(algo.name, field.name);
+      if (!groups.has(topic)) groups.set(topic, []);
+      groups.get(topic).push(field);
+    }
+    const core = new Set(algo.core_offer || []);
+    for (const [topic, fields] of groups) {
+      const group = el("div", { className: "stack catalog-topic" }, [el("h4", { text: topic })]);
+      for (const field of fields) {
+        const key = `${algo.name}:${field.name}`;
+        const stored = storedCatalog[key] || {};
+        const searchOn = stored.search ?? field.searchable;
+        const armOn =
+          stored.arm ??
+          ARM_FLAGS.has(field.name);
+        const range = el("input", {
+          type: "text",
+          value: stored.range || "",
+          placeholder: "lo:hi or list",
+        });
+        const searchChip = el("button", { type: "button", className: "chip", text: "Search" });
+        const armChip = el("button", { type: "button", className: "chip", text: "Arm" });
+        searchChip.hidden = !field.searchable;
+        armChip.hidden = !ARM_FLAGS.has(field.name);
+        searchChip.classList.toggle("on", !!searchOn && field.searchable);
+        armChip.classList.toggle("on", !!armOn && ARM_FLAGS.has(field.name));
+        bindHelp(searchChip, "settings-search");
+        bindHelp(armChip, "settings-arm");
+        const rangeWrap = el("div", { className: "control catalog-range" }, [
+          paramLabel("range", "settings-range"),
+          range,
+        ]);
+        const paintOffer = () => {
+          rangeWrap.hidden = !field.searchable || !searchChip.classList.contains("on");
+        };
+        paintOffer();
+        searchChip.addEventListener("click", () => {
+          searchChip.classList.toggle("on");
+          writeCatalog(key, {
+            search: searchChip.classList.contains("on"),
+            arm: armChip.classList.contains("on"),
+            range: range.value.trim(),
+          });
+          paintOffer();
+        });
+        armChip.addEventListener("click", () => {
+          armChip.classList.toggle("on");
+          writeCatalog(key, {
+            search: searchChip.classList.contains("on"),
+            arm: armChip.classList.contains("on"),
+            range: range.value.trim(),
+          });
+        });
+        range.addEventListener("input", () => {
+          writeCatalog(key, {
+            search: searchChip.classList.contains("on"),
+            arm: armChip.classList.contains("on"),
+            range: range.value.trim(),
+          });
+        });
+        const name = paramLabel(field.name, field.name);
+        const row = el("div", { className: `catalog-row${core.has(field.name) || field.core ? " catalog-core" : ""}` }, [
+          name,
+          el("div", { className: "catalog-offers" }, [searchChip, armChip]),
+          rangeWrap,
+        ]);
+        group.appendChild(row);
+      }
+      block.appendChild(group);
     }
     catalogHost.appendChild(block);
   }

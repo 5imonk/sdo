@@ -3,7 +3,7 @@ import { askDelete, askOverwrite, askPresetName, showGithubCommands } from "../d
 import { iconButton } from "../icons.js";
 import { mountLogDock, unmountLogDock } from "../logdock.js";
 import { EVAL_MODES, viewTitle } from "../modes.js";
-import { DEFAULTS, HELP, SEARCH_FIELDS, specsFrom } from "../params.js";
+import { DEFAULTS, HELP, SEARCH_FIELDS, editorFields, specsFrom } from "../params.js";
 import { mountDatasetPicker } from "../dataset-picker.js";
 import { mountAddList } from "../add-list.js";
 import { openParamEditor, parameterLine } from "../param-editor.js";
@@ -217,6 +217,8 @@ export async function mount(root) {
     specs: opened.specs && typeof opened.specs === "object" ? { ...defaultSpecs(), ...opened.specs } : defaultSpecs(),
     study: { ...defaultStudy(), ...(opened.study && typeof opened.study === "object" ? opened.study : {}) },
     form: {
+      ...DEFAULTS,
+      ...(opened.form && typeof opened.form === "object" ? opened.form : {}),
       weighted_sampling: opened.form?.weighted_sampling !== false,
       weighted_observe: opened.form?.weighted_observe === true,
       label_outliers: opened.form?.label_outliers !== false,
@@ -370,32 +372,25 @@ export async function mount(root) {
     },
   });
   root.appendChild(addHost);
-  const paramLineNode = el("div", { className: "meta param-line", text: parameterLine({ ...state.form, specs: state.specs }, SEARCH_FIELDS) });
+  const pareoAlgo = state.form?.algorithm || "sdostream-c";
+  const paramLineNode = el("div", {
+    className: "meta param-line",
+    text: parameterLine({ ...state.form, specs: state.specs }, editorFields(pareoAlgo)),
+  });
   const editParams = el("button", { type: "button", text: "Edit parameters" });
   editParams.addEventListener("click", () => {
     openParamEditor({
-      title: "Parameters",
-      mode: "fixed",
-      fields: SEARCH_FIELDS,
-      params: { ...state.form, specs: state.specs },
+      title: `${pareoAlgo} parameters`,
+      mode: "search",
+      algorithm: pareoAlgo,
+      params: Object.assign(state.form, { specs: state.specs, algorithm: pareoAlgo }),
       onApply() {
+        paramLineNode.textContent = parameterLine({ ...state.form, specs: state.specs }, editorFields(pareoAlgo));
         persist();
       },
     });
   });
   root.appendChild(el("div", { className: "panel stack" }, [el("h3", { text: "Parameters" }), paramLineNode, editParams]));
-  const observeBox = el("input", { type: "checkbox" });
-  observeBox.checked = state.form.weighted_observe === true;
-  observeBox.addEventListener("change", () => {
-    state.form.weighted_observe = observeBox.checked;
-    persist();
-  });
-  root.appendChild(
-    el("div", { className: "panel" }, [
-      el("h3", { text: "Trial switches" }),
-      el("label", { className: "radio" }, [observeBox, "weighted-observe"]),
-    ])
-  );
 
   const studyInputs = {};
   function studyField(key, label, helpKey) {

@@ -1,62 +1,133 @@
 import { el } from "./charts.js";
-import { fieldActive } from "./params.js";
+import { paramLabel } from "./help.js";
+import { editorSections, fieldActive } from "./params.js";
 
 export function parameterLine(params, fields) {
   const bits = [];
   for (const field of fields) {
     const spec = params.specs?.[field.key];
-    const value = spec?.value ?? params[field.key];
+    let value = spec?.value ?? params[field.key];
+    if (field.kind === "bool") value = params[field.key] === true || params[field.key] === "true" ? "on" : "off";
     if (value == null || value === "") continue;
     bits.push(`${field.label}=${value}`);
   }
   return bits.join(" · ") || "Parameters";
 }
 
-export function openParamEditor({ title, mode, fields, params, onApply }) {
+function currentValue(params, field) {
+  if (field.kind === "bool") {
+    return params[field.key] === true || params[field.key] === "true" ? "on" : "off";
+  }
+  if (field.kind === "choice") return String(params[field.key] ?? field.options?.[0]?.[0] ?? "");
+  const spec = params.specs?.[field.key];
+  return String(spec?.value ?? params[field.key] ?? "");
+}
+
+function isSearched(params, field, searching) {
+  return searching && !!params.specs?.[field.key]?.include;
+}
+
+function radioRow(name, options, current, disabled, onChange) {
+  const wrap = el("div", { className: "radio-row", role: "radiogroup" });
+  for (const [value, label] of options) {
+    const input = el("input", { type: "radio", name, value });
+    input.checked = value === current;
+    input.disabled = disabled;
+    input.addEventListener("change", () => {
+      if (input.checked) onChange(value);
+    });
+    wrap.appendChild(el("label", { className: "radio" }, [input, label]));
+  }
+  return wrap;
+}
+
+export function openParamEditor({ title, mode, algorithm, sections, params, onApply }) {
   const overlay = el("div", { className: "param-editor-overlay" });
   const dialog = el("div", { className: "param-editor", role: "dialog", "aria-modal": "true" });
   dialog.appendChild(el("h3", { text: title || "Parameters" }));
   const body = el("div", { className: "param-editor-body" });
   const widgets = [];
   const readOnly = mode === "read-only";
-  const bulk = mode === "bulk";
-  const bulkValue = el("input", { type: "text", placeholder: "Bulk value" });
-  if (bulk) body.appendChild(el("div", { className: "param-editor-row" }, [el("label", { text: "Bulk" }), bulkValue]));
-  for (const field of fields) {
-    const spec = params.specs?.[field.key] || { value: params[field.key] ?? "" };
-    const input = el("input", { type: "text", value: spec.value ?? "" });
-    input.disabled = readOnly;
-    const pick = el("input", { type: "checkbox" });
-    pick.hidden = !bulk;
-    const reason = el("div", { className: "meta param-reason" });
-    const row = el("div", { className: "param-editor-row", "data-field": field.key }, [
-      bulk ? pick : el("label", { text: field.label }),
-      bulk ? el("label", { text: field.label }) : input,
-      bulk ? input : reason,
-      bulk ? reason : "",
-    ].filter(Boolean));
-    const active = fieldActive(params, field.key);
-    if (!active) {
-      row.classList.add("is-redundant");
-      input.disabled = true;
-      reason.textContent = field.depends_on
-        ? `Stored, but redundant: ${field.depends_on}.`
-        : "Stored, but redundant for the current switches.";
+  const searching = mode === "search";
+  const draft = {
+    ...params,
+    specs: params.specs,
+  };
+  const groups = sections || editorSections(algorithm || params.algorithm || "sdostream-c");
+
+  function paintState() {
+    for (const widget of widgets) {
+      const searched = isSearched(params, widget.field, searching);
+      const active = fieldActive({ ...draft, algorithm: algorithm || params.algorithm }, widget.field.key);
+      const blocked = readOnly || searched || !active;
+      widget.row.classList.toggle("is-redundant", !active || searched);
+      widget.reason.textContent = searched
+        ? "Search dimension. Change it on the add list."
+        : !active
+          ? widget.field.depends_on
+            ? `Stored, but redundant: ${widget.field.depends_on}.`
+            : "Stored, but redundant for the current switches."
+          : "";
+      if (widget.input) widget.input.disabled = blocked;
+      if (widget.radios) {
+        for (const input of widget.radios.querySelectorAll("input")) input.disabled = blocked;
+      }
     }
-    if (mode === "search" && spec.include) {
-      const lo = el("input", { type: "text", value: spec.lo || "", placeholder: "from" });
-      const hi = el("input", { type: "text", value: spec.hi || "", placeholder: "to" });
-      const list = el("input", { type: "text", value: spec.list || "", placeholder: "list" });
-      lo.disabled = readOnly;
-      hi.disabled = readOnly;
-      list.disabled = readOnly;
-      row.append(lo, hi, list);
-      widgets.push({ field, input, lo, hi, list, pick });
-    } else {
-      widgets.push({ field, input, pick });
-    }
-    body.appendChild(row);
   }
+
+  for (const section of groups) {
+    const block = el("div", { className: "param-editor-section" }, [el("h4", { text: section.title })]);
+    const pack = el("div", { className: "controls pack" });
+    for (const field of section.fields) {
+      const reason = el("div", { className: "meta param-reason" });
+      const row = el("div", { className: "control param-editor-field", "data-field": field.key });
+      row.appendChild(paramLabel(field.label, field.flag || field.label));
+      if (field.kind === "bool") {
+        const radios = radioRow(
+          `edit-${algorithm || "algo"}-${field.key}`,
+          [
+            ["on", "on"],
+            ["off", "off"],
+          ],
+          currentValue(draft, field),
+          readOnly,
+          (value) => {
+            draft[field.key] = value === "on";
+            paintState();
+          }
+        );
+        row.append(radios, reason);
+        widgets.push({ field, radios, reason, row });
+      } else if (field.kind === "choice") {
+        const radios = radioRow(
+          `edit-${algorithm || "algo"}-${field.key}`,
+          field.options,
+          currentValue(draft, field),
+          readOnly,
+          (value) => {
+            draft[field.key] = value;
+            paintState();
+          }
+        );
+        row.append(radios, reason);
+        widgets.push({ field, radios, reason, row });
+      } else {
+        const input = el("input", { type: "text", value: currentValue(draft, field) });
+        input.disabled = readOnly;
+        input.addEventListener("input", () => {
+          draft[field.key] = input.value.trim();
+          if (field.key === "zeta") paintState();
+        });
+        row.append(input, reason);
+        widgets.push({ field, input, reason, row });
+      }
+      pack.appendChild(row);
+    }
+    block.appendChild(pack);
+    body.appendChild(block);
+  }
+  paintState();
+
   const apply = el("button", { type: "button", className: "primary", text: readOnly ? "Close" : "Apply" });
   const cancel = el("button", { type: "button", text: "Cancel" });
   dialog.append(body, el("div", { className: "row-actions" }, readOnly ? [apply] : [cancel, apply]));
@@ -72,20 +143,20 @@ export function openParamEditor({ title, mode, fields, params, onApply }) {
   });
   apply.addEventListener("click", () => {
     if (!readOnly) {
-      if (bulk) {
-        for (const widget of widgets) {
-          if (widget.pick?.checked) widget.input.value = bulkValue.value.trim();
-        }
-      }
       for (const widget of widgets) {
-        const spec = params.specs?.[widget.field.key];
-        if (spec) {
-          spec.value = widget.input.value.trim();
-          if (widget.lo) spec.lo = widget.lo.value.trim();
-          if (widget.hi) spec.hi = widget.hi.value.trim();
-          if (widget.list) spec.list = widget.list.value.trim();
+        const searched = isSearched(params, widget.field, searching);
+        if (searched) continue;
+        if (widget.field.kind === "bool") {
+          const on = widget.radios.querySelector("input:checked")?.value === "on";
+          params[widget.field.key] = on;
+        } else if (widget.field.kind === "choice") {
+          params[widget.field.key] = widget.radios.querySelector("input:checked")?.value || currentValue(params, widget.field);
+        } else {
+          const value = widget.input.value.trim();
+          const spec = params.specs?.[widget.field.key];
+          if (spec) spec.value = value;
+          params[widget.field.key] = value;
         }
-        params[widget.field.key] = widget.input.value.trim();
       }
       onApply?.(params);
     }

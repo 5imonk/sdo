@@ -432,6 +432,25 @@ export const HELP = {
   "pareo-n-repeats": "Number of eval seed subprocesses per Pareo trial. Default 5. Each subprocess runs --n-repeats 1; Pareo aggregates the per-seed rows per objective. Not the eval-internal repeat count anymore.",
   "pareo-compute-ts": "Off by default so ts stays empty. Turn on only when an objective needs ts.",
   "pareo-preset": "Lists saved Pareo parameterizations and loads the chosen one, including the file, objectives, search space, and study fields. A preset from another Evaluation mode does not appear here. Save writes the current page; if no preset is loaded, a dialog asks for the name. New clears the loaded name. Not the scenario file name.",
+  "settings-data": "Folder of ARFF datasets. Default is ../data beside this checkout.",
+  "settings-reports": "Folder of run, search, and experiment reports. Default is out/.",
+  "settings-pareo": "Pareo checkout. Play writes scenarios under ci/scenarios of that tree.",
+  "settings-binary": "Eval binary used by the dashboard. Empty uses cargo run --release.",
+  "settings-metric-cluster": "Default ranking metric when a clustering search starts. Default ari.",
+  "settings-metric-outlier": "Default ranking metric when an outlier search starts. Default outlier-roc-auc.",
+  "settings-remote-repos": "GitHub repositories offered for a remote start. Default 5imonk/sdo.",
+  "settings-branch": "Default branch of a remote scenario. Default eval/standalone.",
+  "settings-chart": "Opening chart on Reports. Default horizon.",
+  "settings-seed": "Default model seed of a new form. Default 0.",
+  "settings-repeats": "Default n-repeats of a new form. Default 1.",
+  "settings-place": "Default Evaluation place: local or remote. Default local.",
+  "settings-log-dock": "Keeps the log dock visible. On by default.",
+  "settings-archive": "Shows archived reports without opening the eye. Off by default.",
+  "settings-token": "GitHub token for dispatch. Stored locally. The field never redisplays the secret.",
+  "settings-dispatch": "Starts a GitHub workflow when a token is set. Off keeps copy-paste commands.",
+  "settings-search": "Offers this parameter as a search dimension. Settings can only narrow the schema.",
+  "settings-arm": "Offers this switch as an experiment factor. Only discrete switches can be arms.",
+  "settings-range": "Default range lo:hi or a comma list when this parameter is added to a search.",
 };
 
 export function specsFrom(values) {
@@ -690,14 +709,12 @@ export function flagArgs(params) {
         specIsRanged(field, spec, searchOn, params) &&
         params.search !== "grid" &&
         spec.mode !== "list" &&
-        spec.log &&
-        !field.integer
+        spec.log
       ) {
         logNames.push(field.flag);
       }
     }
   }
-  if (logNames.length) args.push("--log-scale", logNames.join(","));
   const fieldOwner = {};
   for (const field of DBSTREAM_FIELDS) fieldOwner[field.key] = "dbstream";
   for (const field of DENSTREAM_FIELDS) fieldOwner[field.key] = "denstream";
@@ -710,7 +727,11 @@ export function flagArgs(params) {
     const ranged = specIsRanged(field, spec, searchOn, params);
     if (field.omit && !ranged && !String(spec.value || "").trim()) continue;
     args.push(`--${field.flag}`, specToken(field, spec, searchOn, params));
+    if (ranged && params.search !== "grid" && spec.mode !== "list" && spec.log) {
+      logNames.push(field.flag);
+    }
   }
+  if (logNames.length) args.push("--log-scale", logNames.join(","));
   args.push(
     "--seed",
     params.seed,
@@ -793,4 +814,97 @@ export function quoteArg(arg) {
 
 export function formatCommand(argv) {
   return argv.map(quoteArg).join(" ");
+}
+
+const AGG_OPTIONS = [
+  ["geometric-mean", "geometric-mean"],
+  ["mean", "mean"],
+  ["median", "median"],
+  ["min", "min"],
+  ["max", "max"],
+];
+
+function textField(field) {
+  return { ...field, kind: "text" };
+}
+
+function boolField(key, flag, depends_on = null) {
+  return { key, label: flag, flag, kind: "bool", depends_on, integer: false, core: false };
+}
+
+function choiceField(key, flag, options, depends_on = null) {
+  return { key, label: flag, flag, kind: "choice", options, depends_on, integer: false, core: false };
+}
+
+/** Fixed algorithm parameters for ParamEditor, grouped by topic. */
+export function editorSections(algorithm) {
+  if (algorithm === "dbstream") {
+    return [{ title: "DBSTREAM", fields: DBSTREAM_FIELDS.map(textField) }];
+  }
+  if (algorithm === "denstream") {
+    return [{ title: "DenStream", fields: DENSTREAM_FIELDS.map(textField) }];
+  }
+  if (algorithm === "clustream") {
+    return [{ title: "CluStream", fields: CLUSTREAM_FIELDS.map(textField) }];
+  }
+  const cluster = algorithm !== "sdostream";
+  const sections = [
+    {
+      title: "Observers",
+      fields: [SDO_FIELDS[0], SDO_FIELDS[1], SDO_FIELDS[2]].map(textField),
+    },
+    { title: "Stream", fields: STREAM_FIELDS.map(textField) },
+    {
+      title: "Complementarity",
+      fields: [
+        boolField("weighted_sampling", "weighted-sampling"),
+        textField(SDO_FIELDS[3]),
+        textField(SDO_FIELDS[4]),
+        choiceField("ratio_agg", "ratio-agg", AGG_OPTIONS, "weighted-sampling"),
+        choiceField(
+          "sample_repair",
+          "sample-repair",
+          [
+            ["full", "full"],
+            ["candidate", "candidate"],
+            ["frozen", "frozen"],
+          ],
+          "weighted-sampling"
+        ),
+        boolField("weighted_observe", "weighted-observe"),
+        textField(SDO_FIELDS[5]),
+        textField(SDO_FIELDS[6]),
+        choiceField("observe_ratio_agg", "observe-ratio-agg", AGG_OPTIONS, "weighted-observe"),
+      ],
+    },
+    {
+      title: "Outlier score",
+      fields: [
+        choiceField("outlier_score", "outlier-score", [
+          ["both", "both"],
+          ["absolute", "absolute"],
+          ["relative", "relative"],
+        ]),
+        textField(OUTLIER_FIELDS[0]),
+        { key: "outlier_ref_prob", label: "outlier-ref-prob", flag: "outlier-ref-prob", kind: "text", integer: false, core: false, depends_on: "outlier-ref-ratio" },
+        choiceField("absolute_outlier_agg", "absolute-outlier-agg", AGG_OPTIONS, "absolute or both"),
+        choiceField(
+          "relative_outlier_agg",
+          "relative-outlier-agg",
+          AGG_OPTIONS,
+          "relative score, or absolute with label-outliers"
+        ),
+        boolField("label_outliers", "label-outliers"),
+        boolField("weight_labels_by_fit", "weight-labels-by-fit", "not absolute"),
+      ],
+    },
+  ];
+  if (cluster) {
+    sections.push({ title: "Clustering", fields: CLUSTER_FIELDS.map(textField) });
+  }
+  return sections;
+}
+
+export function editorFields(algorithm) {
+  return editorSections(algorithm).flatMap((section) => section.fields);
 }

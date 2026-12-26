@@ -286,7 +286,8 @@ impl RankMetric {
 pub enum UsizeSpec {
     Fixed(usize),
     List(Vec<usize>),
-    Range { lo: usize, hi: usize },
+    /// `log`: uniform in `ln`, then rounded to an integer. Both ends must be `>= 1`.
+    Range { lo: usize, hi: usize, log: bool },
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -314,7 +315,7 @@ impl fmt::Display for UsizeSpec {
                     .collect::<Vec<_>>()
                     .join(",")
             ),
-            Self::Range { lo, hi } => write!(f, "{lo}:{hi}"),
+            Self::Range { lo, hi, .. } => write!(f, "{lo}:{hi}"),
         }
     }
 }
@@ -344,7 +345,7 @@ impl UsizeSpec {
         match self {
             Self::Fixed(v) => Ok(std::slice::from_ref(v)),
             Self::List(vs) => Ok(vs),
-            Self::Range { lo, hi } => {
+            Self::Range { lo, hi, .. } => {
                 bail!(
                     "range {lo}:{hi} is only valid with --search random or --search tpe (use a comma list for grid)"
                 )
@@ -373,14 +374,18 @@ impl UsizeSpec {
                     Some(Self::List(capped))
                 }
             }
-            Self::Range { lo, hi } => {
+            Self::Range { lo, hi, log } => {
                 let hi = (*hi).min(k);
                 if *lo > hi {
                     None
                 } else if *lo == hi {
                     Some(Self::Fixed(*lo))
                 } else {
-                    Some(Self::Range { lo: *lo, hi })
+                    Some(Self::Range {
+                        lo: *lo,
+                        hi,
+                        log: *log,
+                    })
                 }
             }
         }
@@ -390,7 +395,30 @@ impl UsizeSpec {
         match self {
             Self::Fixed(v) => *v,
             Self::List(vs) => vs[rng.gen_range(0..vs.len())],
-            Self::Range { lo, hi } => rng.gen_range(*lo..=*hi),
+            Self::Range { lo, hi, log: false } => rng.gen_range(*lo..=*hi),
+            Self::Range { lo, hi, log: true } => {
+                let draw = rng.gen_range((*lo as f64).ln()..=(*hi as f64).ln()).exp();
+                draw.round().clamp(*lo as f64, *hi as f64) as usize
+            }
+        }
+    }
+
+    pub fn is_log_range(&self) -> bool {
+        matches!(self, Self::Range { log: true, .. })
+    }
+
+    /// Mark a `lo:hi` range as log-uniform. Fixed values and lists are rejected.
+    /// Integer log needs `lo >= 1`.
+    pub fn apply_log_scale(&mut self, name: &str) -> Result<()> {
+        match self {
+            Self::Range { lo, hi, log } => {
+                if *lo < 1 || *hi < 1 {
+                    bail!("{name}: log-scale range requires lo >= 1 and hi >= 1 (got {lo}:{hi})");
+                }
+                *log = true;
+                Ok(())
+            }
+            _ => bail!("{name}: --log-scale applies only to a lo:hi range"),
         }
     }
 }
@@ -507,7 +535,7 @@ fn parse_usize_spec(s: &str) -> Result<UsizeSpec, String> {
         if lo == hi {
             return Ok(UsizeSpec::Fixed(lo));
         }
-        return Ok(UsizeSpec::Range { lo, hi });
+        return Ok(UsizeSpec::Range { lo, hi, log: false });
     }
     if s.contains(',') {
         let mut vs = Vec::new();
@@ -805,8 +833,8 @@ impl SearchSpace {
             || !self.e.is_fixed()
     }
 
-    /// Names are CLI flags without the leading dashes: `t`, `chi`, `zeta`, `rho`,
-    /// `target-sampling-rate`, `neutral-ratio`, `max-weight`,
+    /// Names are CLI flags without the leading dashes: `k`, `x`, `e`, `t`, `chi`,
+    /// `zeta`, `rho`, `target-sampling-rate`, `neutral-ratio`, `max-weight`,
     /// `observe-neutral-ratio`, `observe-max-weight`, `outlier-ref-ratio`.
     pub fn apply_log_scale(&mut self, names: &[String]) -> Result<()> {
         for raw in names {
@@ -814,28 +842,39 @@ impl SearchSpace {
             if name.is_empty() {
                 bail!("empty --log-scale name");
             }
-            let spec = match name {
-                "t" => &mut self.t,
-                "chi" => &mut self.chi,
-                "zeta" => &mut self.zeta,
-                "rho" => &mut self.rho,
-                "target-sampling-rate" => &mut self.target_sampling_rate,
-                "neutral-ratio" => &mut self.neutral_ratio,
-                "max-weight" => &mut self.max_weight,
-                "observe-neutral-ratio" => &mut self.observe_neutral_ratio,
-                "observe-max-weight" => &mut self.observe_max_weight,
-                "outlier-ref-ratio" => &mut self.outlier_ref_ratio,
+            match name {
+                "k" => self.k.apply_log_scale(name)?,
+                "x" => self.x.apply_log_scale(name)?,
+                "e" => self.e.apply_log_scale(name)?,
+                "t" => self.t.apply_log_scale(name)?,
+                "chi" => self.chi.apply_log_scale(name)?,
+                "zeta" => self.zeta.apply_log_scale(name)?,
+                "rho" => self.rho.apply_log_scale(name)?,
+                "target-sampling-rate" => self.target_sampling_rate.apply_log_scale(name)?,
+                "neutral-ratio" => self.neutral_ratio.apply_log_scale(name)?,
+                "max-weight" => self.max_weight.apply_log_scale(name)?,
+                "observe-neutral-ratio" => self.observe_neutral_ratio.apply_log_scale(name)?,
+                "observe-max-weight" => self.observe_max_weight.apply_log_scale(name)?,
+                "outlier-ref-ratio" => self.outlier_ref_ratio.apply_log_scale(name)?,
                 other => bail!(
-                    "unknown --log-scale parameter {other} (expected t, chi, zeta, rho, target-sampling-rate, neutral-ratio, max-weight, observe-neutral-ratio, observe-max-weight, outlier-ref-ratio)"
+                    "unknown --log-scale parameter {other} (expected k, x, e, t, chi, zeta, rho, target-sampling-rate, neutral-ratio, max-weight, observe-neutral-ratio, observe-max-weight, outlier-ref-ratio)"
                 ),
-            };
-            spec.apply_log_scale(name)?;
+            }
         }
         Ok(())
     }
 
     pub fn log_scale_names(&self) -> Vec<&'static str> {
         let mut names = Vec::new();
+        if self.k.is_log_range() {
+            names.push("k");
+        }
+        if self.x.is_log_range() {
+            names.push("x");
+        }
+        if self.e.is_log_range() {
+            names.push("e");
+        }
         if self.t.is_log_range() {
             names.push("t");
         }
@@ -1307,7 +1346,11 @@ mod tests {
         );
         assert_eq!(
             UsizeSpec::from_str("50:200").unwrap(),
-            UsizeSpec::Range { lo: 50, hi: 200 }
+            UsizeSpec::Range {
+                lo: 50,
+                hi: 200,
+                log: false,
+            }
         );
         assert!(UsizeSpec::from_str("50:200,300").is_err());
         assert_eq!(
@@ -1353,7 +1396,11 @@ mod tests {
     #[test]
     fn range_rejected_in_grid() {
         let space = SearchSpace {
-            k: UsizeSpec::Range { lo: 50, hi: 200 },
+            k: UsizeSpec::Range {
+                lo: 50,
+                hi: 200,
+                log: false,
+            },
             x: UsizeSpec::Fixed(5),
             t: FloatSpec::Fixed(10.0),
             chi: FloatSpec::Fixed(0.15),
@@ -1504,8 +1551,16 @@ mod tests {
     #[test]
     fn random_search_seed_reproducible() {
         let space = SearchSpace {
-            k: UsizeSpec::Range { lo: 50, hi: 200 },
-            x: UsizeSpec::Range { lo: 3, hi: 10 },
+            k: UsizeSpec::Range {
+                lo: 50,
+                hi: 200,
+                log: false,
+            },
+            x: UsizeSpec::Range {
+                lo: 3,
+                hi: 10,
+                log: false,
+            },
             t: FloatSpec::Range {
                 lo: 50.0,
                 hi: 500.0,
@@ -1692,5 +1747,37 @@ mod tests {
             log: false,
         };
         assert!(non_positive.apply_log_scale("t").is_err());
+    }
+
+    #[test]
+    fn integer_log_scale_marks_k() {
+        let mut space = SearchSpace {
+            k: UsizeSpec::Range {
+                lo: 50,
+                hi: 200,
+                log: false,
+            },
+            x: UsizeSpec::Fixed(5),
+            t: FloatSpec::Fixed(10.0),
+            chi: FloatSpec::Fixed(0.15),
+            zeta: FloatSpec::Fixed(0.5),
+            rho: FloatSpec::Fixed(0.1),
+            target_sampling_rate: FloatSpec::Fixed(0.2),
+            neutral_ratio: FloatSpec::Fixed(1.0),
+            max_weight: FloatSpec::Fixed(2.0),
+            observe_neutral_ratio: FloatSpec::Fixed(1.0),
+            observe_max_weight: FloatSpec::Fixed(2.0),
+            outlier_ref_ratio: FloatSpec::Fixed(5.0),
+            chi_buffer: FloatSpec::Fixed(1.0),
+            e: UsizeSpec::Fixed(3),
+        };
+        space.apply_log_scale(&["k".into()]).unwrap();
+        assert!(space.k.is_log_range());
+        assert_eq!(space.log_scale_names(), vec!["k"]);
+        let mut rng = ChaCha8Rng::seed_from_u64(3);
+        for _ in 0..40 {
+            let k = space.k.sample(&mut rng);
+            assert!((50..=200).contains(&k), "{k}");
+        }
     }
 }

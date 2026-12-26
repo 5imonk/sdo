@@ -14,7 +14,7 @@ Loads the same catalog and schema. Start emits a random search. The ranking metr
 
 ## Actions
 
-Fixed values stay in ParamEditor. The add list holds the searched dimensions. A new page starts with the core offer already added. Start, stop, preset, and remote match trial.
+Fixed values stay in ParamEditor. The add list holds the searched dimensions, including integer log ranges. A searched dimension is grey in the editor. A new page starts with the core offer already added. Start, stop, preset, and remote match trial.
 
 ## Validation
 

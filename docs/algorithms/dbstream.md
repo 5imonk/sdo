@@ -18,6 +18,10 @@ Dashboard defaults are the values the form sends. If the CLI flag is omitted, a 
 
 All five are searchable. None depends on another switch of this algorithm.
 
+## Editor
+
+ParamEditor holds the fixed values. A searched dimension is grey there and lives on the add list. An experiment with SDOstream-clust and DBSTREAM shows one editor and one add list per algorithm.
+
 ## Labels
 
 Reports use the same label roles as SDOstream, including unassigned `-2`.

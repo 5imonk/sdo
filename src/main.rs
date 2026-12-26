@@ -370,9 +370,9 @@ struct Args {
     #[arg(long)]
     stop_plateau_rel: Option<f64>,
 
-    /// Float ranges drawn uniformly in log space. Names: `t`, `chi`, `zeta`, `rho`,
-    /// `target-sampling-rate`, `neutral-ratio`, `max-weight`, `outlier-ref-ratio`.
-    /// Each must be a `lo:hi` range with `lo > 0`.
+    /// Ranges drawn uniformly in log space. Names include integers `k`, `x`, `e`
+    /// and baseline ranges. Each must be a `lo:hi` range. Floats need `lo > 0`;
+    /// integers need `lo >= 1`.
     #[arg(long, value_delimiter = ',')]
     log_scale: Vec<String>,
 
@@ -702,8 +702,11 @@ fn search_space(args: &Args) -> Result<SearchSpace> {
         space.ensure_relative_chi_buffer()?;
     }
     if !args.log_scale.is_empty() {
-        if args.search.is_none() {
-            bail!("--log-scale requires --search random or --search tpe");
+        if !matches!(
+            args.search,
+            Some(SearchMode::Random | SearchMode::Tpe | SearchMode::De)
+        ) {
+            bail!("--log-scale requires --search random, tpe, or de");
         }
         space.apply_log_scale(&args.log_scale)?;
     }
@@ -3159,7 +3162,16 @@ fn run_baseline_search_into(
         bail!("--trial-out cannot be combined with --search");
     }
     let algorithm = baselines::search::Algorithm::parse(&args.algorithm)?;
-    let space = baselines::search::build_space(algorithm, &cli_baseline(args))?;
+    let mut space = baselines::search::build_space(algorithm, &cli_baseline(args))?;
+    if !args.log_scale.is_empty() {
+        if !matches!(
+            args.search,
+            Some(SearchMode::Random | SearchMode::Tpe | SearchMode::De)
+        ) {
+            bail!("--log-scale requires --search random, tpe, or de");
+        }
+        space.apply_log_scale(&args.log_scale)?;
+    }
     let resume = open_search(args, report_root)?;
     let mode = args.search.expect("search mode");
     if replay.is_none() {
@@ -3496,7 +3508,7 @@ fn run_baseline_search_into(
             tpe_init: args.tpe_init.as_str().to_string(),
             tpe_random: args.tpe_random,
             de_population: args.de_population.to_string(),
-            log_scale: String::new(),
+            log_scale: space.log_scale_names().join(","),
             window: args.window,
             horizon: args.horizon,
             cmm_horizon: args.cmm_horizon,

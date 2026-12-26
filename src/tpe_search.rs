@@ -53,13 +53,18 @@ fn usize_slot(name: &str, spec: &UsizeSpec) -> Result<UsizeSlot> {
                 choices: vs.clone(),
             })
         }
-        UsizeSpec::Range { lo, hi } => {
+        UsizeSpec::Range { lo, hi, log } => {
             if lo > hi {
                 bail!("{name}: empty range {lo}:{hi}");
             }
-            Ok(UsizeSlot::Int(
-                IntParam::new(*lo as i64, *hi as i64).name(name.to_string()),
-            ))
+            let mut param = IntParam::new(*lo as i64, *hi as i64).name(name.to_string());
+            if *log {
+                if *lo < 1 {
+                    bail!("{name}: log-scale range requires lo >= 1");
+                }
+                param = param.log_scale();
+            }
+            Ok(UsizeSlot::Int(param))
         }
     }
 }
@@ -510,10 +515,18 @@ mod tests {
         assert_eq!(list.capped_for_k(10), Some(UsizeSpec::List(vec![3, 5])));
         assert_eq!(list.capped_for_k(2), None);
 
-        let range = UsizeSpec::Range { lo: 3, hi: 10 };
+        let range = UsizeSpec::Range {
+            lo: 3,
+            hi: 10,
+            log: false,
+        };
         assert_eq!(
             range.capped_for_k(5),
-            Some(UsizeSpec::Range { lo: 3, hi: 5 })
+            Some(UsizeSpec::Range {
+                lo: 3,
+                hi: 5,
+                log: false,
+            })
         );
         assert_eq!(range.capped_for_k(3), Some(UsizeSpec::Fixed(3)));
         assert_eq!(range.capped_for_k(2), None);
@@ -522,8 +535,16 @@ mod tests {
     #[test]
     fn tpe_search_maximizes_simple_objective() {
         let space = SearchSpace {
-            k: UsizeSpec::Range { lo: 10, hi: 40 },
-            x: UsizeSpec::Range { lo: 2, hi: 8 },
+            k: UsizeSpec::Range {
+                lo: 10,
+                hi: 40,
+                log: false,
+            },
+            x: UsizeSpec::Range {
+                lo: 2,
+                hi: 8,
+                log: false,
+            },
             t: FloatSpec::Fixed(100.0),
             chi: FloatSpec::Fixed(0.15),
             zeta: FloatSpec::Range {
@@ -555,8 +576,16 @@ mod tests {
 
     fn zeta_space() -> SearchSpace {
         SearchSpace {
-            k: UsizeSpec::Range { lo: 10, hi: 40 },
-            x: UsizeSpec::Range { lo: 2, hi: 8 },
+            k: UsizeSpec::Range {
+                lo: 10,
+                hi: 40,
+                log: false,
+            },
+            x: UsizeSpec::Range {
+                lo: 2,
+                hi: 8,
+                log: false,
+            },
             t: FloatSpec::Fixed(100.0),
             chi: FloatSpec::Fixed(0.15),
             zeta: FloatSpec::Range {
@@ -657,7 +686,11 @@ mod tests {
     fn x_param_id_stays_stable_and_oversize_x_is_rejected() {
         let space = SearchSpace {
             k: UsizeSpec::Fixed(4),
-            x: UsizeSpec::Range { lo: 1, hi: 20 },
+            x: UsizeSpec::Range {
+                lo: 1,
+                hi: 20,
+                log: false,
+            },
             t: FloatSpec::Fixed(100.0),
             chi: FloatSpec::Fixed(0.15),
             zeta: FloatSpec::Fixed(0.5),

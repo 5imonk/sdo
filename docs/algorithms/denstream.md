@@ -19,6 +19,10 @@ The stream clock matches SDOstream.
 
 A candidate with `beta · mu ≤ 1` is invalid.
 
+## Editor
+
+ParamEditor holds the fixed values. A searched dimension is grey there and lives on the add list.
+
 ## Labels and protocol
 
 Same label roles and the same named protocol as [DBSTREAM](dbstream.md).

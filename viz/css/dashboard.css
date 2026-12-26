@@ -1824,25 +1824,61 @@ label.hp-check {
   background: var(--panel);
   border: 1px solid var(--border);
   padding: 1rem;
-  width: min(42rem, 92vw);
-  max-height: 80vh;
+  width: min(56rem, 94vw);
+  max-height: 86vh;
   overflow: auto;
 }
 
-.param-editor-row {
+.param-editor-body {
   display: grid;
-  grid-template-columns: 10rem 1fr;
-  gap: 0.4rem 0.8rem;
-  margin-bottom: 0.45rem;
+  gap: 1rem;
+  margin: 0.8rem 0;
 }
 
-.param-editor-row.is-redundant {
+.param-editor-section h4 {
+  margin: 0 0 0.5rem;
+}
+
+.param-editor-field.is-redundant {
   opacity: 0.55;
+}
+
+.param-reason {
+  font-size: 0.75rem;
 }
 
 .add-list-rows {
   display: grid;
   gap: 0.4rem;
+}
+
+.spec-controls {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.4rem;
+  align-items: center;
+}
+
+.catalog-row {
+  display: grid;
+  grid-template-columns: minmax(10rem, 14rem) auto 1fr;
+  gap: 0.5rem 0.8rem;
+  align-items: end;
+}
+
+.catalog-row.catalog-core .name,
+.catalog-row.catalog-core label {
+  font-weight: 650;
+}
+
+.catalog-offers {
+  display: flex;
+  gap: 0.35rem;
+  align-items: center;
+}
+
+.catalog-range[hidden] {
+  display: none;
 }
 
 .log-dock .log-actions {

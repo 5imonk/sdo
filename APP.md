@@ -32,12 +32,12 @@ Scores, point sets, and score parameters: [docs/kpis/clustering.md](docs/kpis/cl
 | `summary.csv`, `summary.md`, `index.html` | Single evaluation; `summary.csv` stays the one-shot file |
 | `--out-dir/summary.csv` | Single evaluation with `--flat-summary` (copy of the aggregated one-file `summary.csv`) |
 | `{stem}_hist.svg`, `_clusters.svg`, `_scores.svg` | Single evaluation |
-| `{stem}_predictions.csv` | Clustering with `--write-predictions`. An outlier run writes the score stream for Visualization |
+| `{stem}_predictions.csv` | Clustering with `--write-predictions`. An outlier run writes the score stream for the reports |
 | `{stem}_scatter.html` | a single file, unless `--no-viz` / search |
 | `search.json`, `trials.csv`, `search.csv`, `search_detail.csv`, `search.md`, `search.html`, `winners.csv` | search under `out/searches/<search-id>/`. A trial points at a run id |
 | `experiment.json`, `validation.csv`, `test.csv`, `budget.csv` | experiment under `out/experiments/<experiment-id>/` |
 
-Scatter (SDO observer pipeline only): two canvases (ground truth vs prediction), play/pause, window, observers (active/idle, `hard_label`, `cluster_of`, cutoff ellipse, complementarity). The label table beside the plots keeps the plot height and scrolls. The player stores every feature and lets X/Y pick the two axes; `--viz-x` / `--viz-y` are the opening axes. Parallel runs keep one observer snapshot per chunk. The HTML holds one JSON block per field so a large run still parses in the browser.
+Scatter (SDO pipeline): two canvases (ground truth vs prediction), play/pause, window. Clustering shows observers (active/idle, `hard_label`, `cluster_of`, cutoff ellipse, complementarity) and a label table that keeps the plot height and scrolls. Outlier colors the score and marks ground-truth `−1`, without observers. The player stores every feature and lets X/Y pick the two axes; `--viz-x` / `--viz-y` are the opening axes. Parallel runs keep one observer snapshot per chunk. The HTML holds one JSON block per field so a large run still parses in the browser. A trial without a scatter file stays empty on Visualization.
 
 ## Dashboard
 
@@ -54,7 +54,7 @@ Static dashboard, English, no npm. Server: `python3 scripts/viz_server.py` → `
 | `#experiments` | KPI table, runtime, and the distribution of trials until the winner. The Experiment select shows the scenario name of a remote run when that name is known, otherwise `exp-<n>`; the CI run id sits under the field. Folder and dataset filter the tables and charts. Repeats of one run stay in the file. Datasets from one start stay one experiment. Archive, restore, or delete an experiment |
 | `#searchspace` | Why the search space had a winner: histogram, parameter-score scatter, two-axis scatter. Search and Vergleich use the same filters as Runs. |
 | `#pareo-report` | Reports chip for a pulled study: hypervolume, front, archive, stop, regions. A trial opens its run id. |
-| `#viz` | Clustering with observers. An outlier run shows score, label, and threshold, without an empty clustering canvas. |
+| `#viz` | Scatter film of a finished trial. Clustering shows observers and the cutoff. Outlier colors the score and marks ground-truth `−1`, without observers. A trial without a scatter file stays empty. |
 | `#settings` | Paths, Pareo checkout, run defaults, KPI favorites, search and arm catalog, GitHub token, and the dispatch switch. The token is returned only as set or unset. |
 
 The navigation has four links: Evaluation, Reports, Visualization, Settings. The hashes above stay as modes of those four surfaces.

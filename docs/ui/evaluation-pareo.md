@@ -14,7 +14,7 @@ Loads single files, the task catalog, and study defaults. Play writes a v2 scena
 
 ## Actions
 
-Pick one file in DatasetPicker. Set two objectives and their sense. Add search dimensions. Set study fields. Play. Copy commands, or dispatch when Settings allow it and a token is set.
+Pick one file in DatasetPicker. Set two objectives and their sense. Add search dimensions. Open ParamEditor for the fixed switches and values. Set study fields. Play. Copy commands, or dispatch when Settings allow it and a token is set.
 
 ## Validation
 

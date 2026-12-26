@@ -1770,9 +1770,9 @@ def parse_spec(key: str, flag: str, raw: object, *, integer: bool, core: bool, s
         log = raw.get("log", False)
         if not isinstance(log, bool):
             raise ValueError(f"{key}: log must be true or false")
-        if log and integer:
-            raise ValueError(f"{key} kann nicht log-skaliert werden")
-        if log and (float(lo) <= 0 or float(hi) <= 0):
+        if log and integer and (float(lo) < 1 or float(hi) < 1):
+            raise ValueError(f"{key}: log braucht Grenzen >= 1")
+        if log and not integer and (float(lo) <= 0 or float(hi) <= 0):
             raise ValueError(f"{key}: log braucht Grenzen > 0")
         check_float(key, lo)
         check_float(key, hi)
@@ -1965,8 +1965,7 @@ def validate_params(body: dict) -> dict:
     if search != "off" and not any(item["range"] for item in parsed):
         raise ValueError("at least one parameter needs a range")
     params["specs"] = parsed
-    sdo_flags = {flag for _key, flag, _integer, _core in SPEC_FIELDS}
-    params["log_scale"] = [item["flag"] for item in parsed if item["log"] and item["flag"] in sdo_flags]
+    params["log_scale"] = [item["flag"] for item in parsed if item["log"]]
     for name, bounds in INT_FIELDS.items():
         if name in ("n_trials", "search_seed", "n_repeats", "n_experiments", "tpe_startup", "de_population"):
             continue

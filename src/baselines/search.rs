@@ -172,6 +172,41 @@ impl BaselineSpace {
             n_macro_fixed: self.n_macro_fixed,
         }
     }
+
+    /// Names are CLI flags, with or without underscores.
+    pub fn apply_log_scale(&mut self, names: &[String]) -> Result<()> {
+        for raw in names {
+            let name = raw.trim().replace('_', "-");
+            if name.is_empty() {
+                bail!("empty --log-scale name");
+            }
+            let dim_name = name.replace('-', "_");
+            let dim = self
+                .dims
+                .iter_mut()
+                .find(|dim| dim.name() == dim_name)
+                .with_context(|| format!("unknown --log-scale parameter {name}"))?;
+            match dim {
+                Dim::Float { spec, .. } => spec.apply_log_scale(&name)?,
+                Dim::Usize { spec, .. } => spec.apply_log_scale(&name)?,
+                Dim::Quantile { .. } => {
+                    bail!("{name}: --log-scale applies only to a lo:hi range")
+                }
+            }
+        }
+        Ok(())
+    }
+
+    pub fn log_scale_names(&self) -> Vec<String> {
+        self.dims
+            .iter()
+            .filter_map(|dim| match dim {
+                Dim::Float { name, spec } if spec.is_log_range() => Some(name.replace('_', "-")),
+                Dim::Usize { name, spec } if spec.is_log_range() => Some(name.replace('_', "-")),
+                _ => None,
+            })
+            .collect()
+    }
 }
 
 impl BaselineParams {
@@ -694,7 +729,11 @@ fn sample_dim(dim: &Dim, rng: &mut ChaCha8Rng) -> f64 {
         Dim::Usize { spec, .. } => match spec {
             UsizeSpec::Fixed(v) => *v as f64,
             UsizeSpec::List(vs) => vs[rng.gen_range(0..vs.len())] as f64,
-            UsizeSpec::Range { lo, hi } => rng.gen_range(*lo..=*hi) as f64,
+            UsizeSpec::Range { lo, hi, log: false } => rng.gen_range(*lo..=*hi) as f64,
+            UsizeSpec::Range { lo, hi, log: true } => {
+                let draw = rng.gen_range((*lo as f64).ln()..=(*hi as f64).ln()).exp();
+                draw.round().clamp(*lo as f64, *hi as f64)
+            }
         },
         Dim::Quantile { .. } => rng.gen_range(0.0..=1.0),
     };
@@ -819,13 +858,18 @@ fn usize_slot(name: &str, spec: &UsizeSpec) -> Result<Slot> {
                 choices,
             })
         }
-        UsizeSpec::Range { lo, hi } => {
+        UsizeSpec::Range { lo, hi, log } => {
             if lo > hi {
                 bail!("{name}: empty range {lo}:{hi}");
             }
-            Ok(Slot::Int(
-                IntParam::new(*lo as i64, *hi as i64).name(name.to_string()),
-            ))
+            let mut param = IntParam::new(*lo as i64, *hi as i64).name(name.to_string());
+            if *log {
+                if *lo < 1 {
+                    bail!("{name}: log-scale range requires lo >= 1");
+                }
+                param = param.log_scale();
+            }
+            Ok(Slot::Int(param))
         }
     }
 }

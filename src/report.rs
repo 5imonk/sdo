@@ -708,7 +708,7 @@ pub struct SearchMeta {
     pub tpe_init: String,
     pub tpe_random: f64,
     pub de_population: String,
-    /// Comma-separated `--log-scale` names, empty when every float range is linear.
+    /// Comma-separated `--log-scale` names, empty when every range is linear.
     pub log_scale: String,
     pub window: usize,
     pub horizon: usize,

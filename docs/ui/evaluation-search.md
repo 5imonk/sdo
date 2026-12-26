@@ -14,7 +14,7 @@ Loads optimizer parameters plus the algorithm schema. Start emits one search. St
 
 ## Actions
 
-Add list, ParamEditor, start, stop, preset, remote. Append trials belongs to a finished search on the report, not to this start form.
+Add list for ranges, lists, and log. ParamEditor for the remaining fixed values; a searched dimension is grey there. Start, stop, preset, remote. Append trials belongs to a finished search on the report, not to this start form.
 
 ## Validation
 

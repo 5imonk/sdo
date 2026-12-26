@@ -14,7 +14,7 @@ Loads algorithms, schema, and the arm catalog from Settings. Start writes an exp
 
 ## Actions
 
-Choose datasets, validation fraction, and ranking metric. Add algorithm arms. Add factors: a parameter plus its levels or value list. Open ParamEditor for the fixed values of an arm. Start, stop, preset, remote.
+Choose datasets, validation fraction, and ranking metric. Each selected algorithm has its own ParamEditor and add list. Add factors on the factor list. Open ParamEditor for the fixed values of that algorithm. Start, stop, preset, remote.
 
 ## Validation
 

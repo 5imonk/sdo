@@ -1,11 +1,13 @@
 import { el } from "./charts.js";
+import { bindHelp } from "./help.js";
+import { iconButton } from "./icons.js";
 import { fieldActive } from "./params.js";
 
 export function mountAddList(host, { fields, params, core, grid, catalog, algorithm, onChange }) {
   const wrap = el("div", { className: "add-list" });
   const rows = el("div", { className: "add-list-rows" });
   const add = el("select");
-  const addBtn = el("button", { type: "button", text: "Add" });
+  const addBtn = iconButton("plus", { title: "Add" });
   wrap.append(rows, el("div", { className: "row-actions" }, [add, addBtn]));
   host.appendChild(wrap);
 
@@ -37,11 +39,11 @@ export function mountAddList(host, { fields, params, core, grid, catalog, algori
       const list = el("input", { type: "text", value: spec.list || "", placeholder: "100, 140" });
       const log = el("button", { type: "button", className: "chip", text: "log" });
       const listChip = el("button", { type: "button", className: "chip", text: "list" });
-      const remove = el("button", { type: "button", text: "Remove" });
+      const remove = iconButton("trash", { title: "Remove", danger: true });
       lo.hidden = listed;
       hi.hidden = listed;
       list.hidden = !listed;
-      log.hidden = listed || field.integer;
+      log.hidden = listed || grid;
       log.classList.toggle("on", !!spec.log);
       listChip.classList.toggle("on", listed);
       listChip.hidden = grid;
@@ -72,9 +74,11 @@ export function mountAddList(host, { fields, params, core, grid, catalog, algori
         paint();
         onChange?.();
       });
+      const name = el("div", { className: "name", text: field.label, tabindex: "0" });
+      bindHelp(name, field.flag);
       rows.appendChild(
         el("div", { className: "spec-row", "data-field": field.key }, [
-          el("div", { className: "name", text: field.label }),
+          name,
           el("div", { className: "spec-controls" }, [lo, hi, list, log, listChip, remove]),
         ])
       );
@@ -128,7 +132,7 @@ export function mountFactorList(host, { fields, params, onChange }) {
   const wrap = el("div", { className: "add-list" });
   const rows = el("div", { className: "add-list-rows" });
   const add = el("select");
-  const addBtn = el("button", { type: "button", text: "Add" });
+  const addBtn = iconButton("plus", { title: "Add" });
   wrap.append(rows, el("div", { className: "row-actions" }, [add, addBtn]));
   host.appendChild(wrap);
   if (!params.arm_flags || typeof params.arm_flags !== "object") params.arm_flags = {};
@@ -163,18 +167,16 @@ export function mountFactorList(host, { fields, params, onChange }) {
         });
         picks.appendChild(el("label", { className: "radio" }, [box, label]));
       }
-      const remove = el("button", { type: "button", text: "Remove" });
+      const remove = iconButton("trash", { title: "Remove", danger: true });
       remove.addEventListener("click", () => {
         params.arm_flags[field.key] = { on: false, values: [] };
         paint();
         onChange?.();
       });
+      const name = el("div", { className: "name", text: field.short || field.key, tabindex: "0" });
+      bindHelp(name, String(field.key).replaceAll("_", "-"));
       rows.appendChild(
-        el("div", { className: "spec-row", "data-field": field.key }, [
-          el("div", { className: "name", text: field.short || field.key }),
-          picks,
-          remove,
-        ])
+        el("div", { className: "spec-row", "data-field": field.key }, [name, picks, remove])
       );
     }
     paintAdd();

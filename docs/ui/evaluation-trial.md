@@ -14,7 +14,7 @@ Loads the dataset catalog, the algorithm schema, presets, and form state. Start 
 
 ## Actions
 
-Choose task, algorithm, datasets, and parameters. Open ParamEditor. Save or load a preset. Start local, or write a remote scenario. Stop cancels the local run. A finished run opens Reports, runs.
+Choose task, algorithm, datasets, and protocol. Open ParamEditor for the fixed algorithm values and switches. Save or load a preset. Start local, or write a remote scenario. Stop cancels the local run. A finished run opens Reports, runs.
 
 ## Validation
 

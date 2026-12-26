@@ -46,4 +46,4 @@ A fresh search offers `k`, `x`, `rho`, `t`, `target-sampling-rate`, `chi`, and `
 
 ## Editor
 
-The dashboard reads this class from the schema. Trial values open in ParamEditor. A search starts with the core offer on the add list.
+The dashboard reads this class from the schema. ParamEditor holds the fixed values and switches, in the topics Observers, Stream, Complementarity, Outlier score, and Clustering. A searched dimension is grey there and lives on the add list. A search starts with the core offer on the add list.

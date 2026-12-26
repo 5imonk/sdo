@@ -20,11 +20,11 @@ The navigation stays four areas: Evaluation, Reports, Visualization, Settings. P
 
 ## Shared building blocks
 
-**ParamEditor.** One modal for every algorithm and study. Modes: fixed, search, read-only, bulk. A redundant field stays visible and grey, with the reason. The start form shows a short line and opens this modal.
+**ParamEditor.** One modal per algorithm. Modes: fixed, search, read-only, bulk. The modal edits fixed values and switches, grouped by topic. A searched dimension stays visible and grey, with the reason to change it on the add list. A redundant field stays visible and grey, with the reason. The start form shows a short line and opens this modal. Protocol stays on the start form.
 
 **DatasetPicker.** Collapsed, it shows only the current choice. Expanded, the groups `real`, `synthetic`, `example`, and `external` fold, then families, and for Pareo the files. A filter narrows the rows. The list scrolls in a fixed height. Groups that contain the current choice may start open. Evaluation may select a folder. Pareo selects one file.
 
-**Add list.** Search, Pareo, and experiment show only the chosen dimensions. Add puts a parameter on the list. Range, list, log, or arm levels sit on that row. Remove makes it fixed again. A new search or study starts with the core offer already added. The star stays for KPI favorites only.
+**Add list.** Search, Pareo, and experiment show only the chosen dimensions. Add and Remove are `+` and a trash icon. Range, list, log, or arm levels sit on that row. Log applies to integer and float ranges, not to lists and not to Grid. Remove makes it fixed again. A new search or study starts with the core offer already added. The star stays for KPI favorites only.
 
 **KPI table.** Columns follow the task catalog. Favorites shorten the first view.
 

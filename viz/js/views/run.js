@@ -14,12 +14,11 @@ import {
   DBSTREAM_FIELDS,
   DEFAULTS,
   DENSTREAM_FIELDS,
-  OUTLIER_FIELDS,
-  SDO_FIELDS,
-  STREAM_FIELDS,
+  SEARCH_FIELDS,
   TRIAL_FIELDS,
   ARM_FIELDS,
-  SEARCH_FIELDS,
+  editorFields,
+  editorSections,
   selectedAlgorithms,
   REPEAT_AGGS,
   REPEAT_AGG_DEFAULTS,
@@ -75,6 +74,9 @@ export async function mount(root, pageMode = "trial") {
   let scatterTouched = false;
   let savedScatter = null;
   let refreshEditor = () => {};
+  const preview = el("pre", { className: "terminal" });
+  const EXPERIMENT_SHARD_CAP = 60;
+  let lastExperimentShardDefault = 1;
   const state = {
     params: cloneParams(DEFAULTS),
     selected: new Set(),
@@ -537,122 +539,6 @@ export async function mount(root, pageMode = "trial") {
   ]);
   searchBar.append(heading("Search", searchMode.wrap), trialsWrap, tpePanel, dePanel, stopPanel, searchMore);
 
-  const specWidgets = {};
-
-  function makeSpecRow(field) {
-    const spec = state.params.specs[field.key];
-    const include = el("input", { type: "checkbox", className: "star-input" });
-    include.checked = spec.include;
-    const star = el("button", {
-      type: "button",
-      className: "star",
-      title: "Include in the search",
-      "aria-label": "Include in the search",
-    });
-    star.innerHTML =
-      '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2.6l2.7 5.5 6.1.9-4.4 4.3 1 6.1L12 16.5 6.6 19.4l1-6.1L3.2 9l6.1-.9z"/></svg>';
-    const value = el("input", {
-      type: "text",
-      value: spec.value,
-      placeholder: field.omit ? (field.key === "n_macro_clusters" ? "κ" : "per file") : "",
-    });
-    const lo = el("input", { type: "text", value: spec.lo, placeholder: "from" });
-    const hi = el("input", { type: "text", value: spec.hi, placeholder: "to" });
-    const list = el("input", {
-      type: "text",
-      className: "spec-list-input",
-      value: spec.list || "",
-      placeholder: "100, 140, 200",
-    });
-    let listed = spec.mode === "list";
-    let logged = !!spec.log && !field.integer && !listed;
-    const logChip = el("button", { type: "button", className: "chip", text: "log" });
-    const listChip = el("button", { type: "button", className: "chip", text: "list" });
-    const name = el("div", { className: "name", text: field.label, tabindex: "0" });
-    bindHelp(name, field.flag);
-    const row = el("div", { className: "spec-row", "data-field": field.key }, [
-      el("div", { className: "spec-head" }, [star, name]),
-      el("div", { className: "spec-controls" }, [value, lo, hi, list, logChip, listChip]),
-    ]);
-
-    function read() {
-      const spec = state.params.specs[field.key];
-      spec.include = include.checked;
-      if (listed) spec.mode = "list";
-      else spec.mode = include.checked ? "range" : "fixed";
-      spec.value = value.value.trim();
-      spec.lo = lo.value.trim();
-      spec.hi = hi.value.trim();
-      spec.list = list.value.trim();
-      spec.log = logged && !field.integer && !listed;
-    }
-
-    function sync() {
-      read();
-      const searching = state.params.search !== "off";
-      const ranged = searching && include.checked && fieldActive(state.params, field.key);
-      const showList = ranged && listed;
-      star.hidden = !searching;
-      star.classList.toggle("on", include.checked);
-      star.setAttribute("aria-pressed", include.checked ? "true" : "false");
-      value.hidden = ranged;
-      lo.hidden = !ranged || showList;
-      hi.hidden = !ranged || showList;
-      list.hidden = !showList;
-      logChip.hidden = !ranged || field.integer;
-      listChip.hidden = !ranged;
-      logChip.classList.toggle("on", logged && !listed);
-      listChip.classList.toggle("on", listed);
-    }
-
-    function onEdit(fromInclude) {
-      if (fromInclude && include.checked && searchMode.value !== "off") {
-        if (!lo.value.trim()) lo.value = value.value.trim();
-        if (!hi.value.trim()) hi.value = value.value.trim();
-      }
-      sync();
-      refreshPreview();
-      persist(true);
-    }
-    for (const node of [value, lo, hi, list]) {
-      node.addEventListener("input", () => onEdit(false));
-      node.addEventListener("change", () => onEdit(false));
-    }
-    logChip.addEventListener("click", () => {
-      logged = !logged;
-      if (logged) listed = false;
-      onEdit(false);
-    });
-    listChip.addEventListener("click", () => {
-      listed = !listed;
-      if (listed) logged = false;
-      onEdit(false);
-    });
-    star.addEventListener("click", () => {
-      include.checked = !include.checked;
-      onEdit(true);
-    });
-    specWidgets[field.key] = {
-      sync,
-      value,
-      lo,
-      hi,
-      list,
-      include,
-      setFlags(next) {
-        listed = next.mode === "list";
-        logged = !!next.log && !field.integer && !listed;
-      },
-    };
-    return row;
-  }
-
-  const byKey = (fields, keys) => keys.map((key) => makeSpecRow(fields.find((field) => field.key === key)));
-  const sdoPanel = el("details", { className: "panel", open: "" }, [
-    el("summary", { text: "SDO" }),
-    el("div", { className: "spec-list" }, byKey(SDO_FIELDS, ["k", "x", "rho"])),
-  ]);
-
   const trialPanel = el("details", { className: "panel stack", open: "" });
   const inputs = {};
   const trialControls = {};
@@ -690,44 +576,7 @@ export async function mount(root, pageMode = "trial") {
       persist(true);
     }
   );
-  const samplingMode = chipChoice(
-    [
-      ["weighted", "on"],
-      ["off", "off"],
-    ],
-    state.params.weighted_sampling === false ? "off" : "weighted",
-    (value) => {
-      state.params.weighted_sampling = value === "weighted";
-      refreshPreview();
-      persist(true);
-    }
-  );
-  const repairMode = radioValue(
-    "repair",
-    [
-      ["full", "full"],
-      ["candidate", "candidate"],
-      ["frozen", "frozen"],
-    ],
-    state.params.sample_repair || "full",
-    (value) => {
-      state.params.sample_repair = value;
-      refreshPreview();
-      persist(true);
-    }
-  );
-  const observeMode = chipChoice(
-    [
-      ["on", "on"],
-      ["off", "off"],
-    ],
-    state.params.weighted_observe ? "on" : "off",
-    (value) => {
-      state.params.weighted_observe = value === "on";
-      refreshPreview();
-      persist(true);
-    }
-  );
+
   const chunk = el("input", { type: "text", id: "f-chunk", value: state.params.chunk_size });
   chunk.addEventListener("input", () => {
     state.params.chunk_size = chunk.value.trim();
@@ -748,114 +597,7 @@ export async function mount(root, pageMode = "trial") {
       persist(true);
     }
   );
-  const ratioAgg = radioValue(
-    "ratio-agg",
-    [
-      ["geometric-mean", "geometric-mean"],
-      ["mean", "mean"],
-      ["median", "median"],
-      ["min", "min"],
-      ["max", "max"],
-    ],
-    state.params.ratio_agg || "geometric-mean",
-    (value) => {
-      state.params.ratio_agg = value;
-      refreshPreview();
-      persist(true);
-    }
-  );
-  const observeRatioAgg = radioValue(
-    "observe-ratio-agg",
-    [
-      ["geometric-mean", "geometric-mean"],
-      ["mean", "mean"],
-      ["median", "median"],
-      ["min", "min"],
-      ["max", "max"],
-    ],
-    state.params.observe_ratio_agg || "geometric-mean",
-    (value) => {
-      state.params.observe_ratio_agg = value;
-      refreshPreview();
-      persist(true);
-    }
-  );
-  const aggOptions = [
-    ["geometric-mean", "geometric-mean"],
-    ["mean", "mean"],
-    ["median", "median"],
-    ["min", "min"],
-    ["max", "max"],
-  ];
-  const scoreNow = state.params.outlier_score || "both";
-  const absoluteAgg = radioValue(
-    "absolute-outlier-agg",
-    aggOptions,
-    state.params.absolute_outlier_agg || "median",
-    (value) => {
-      state.params.absolute_outlier_agg = value;
-      refreshPreview();
-      persist(true);
-    }
-  );
-  const relativeAgg = radioValue(
-    "relative-outlier-agg",
-    aggOptions,
-    state.params.relative_outlier_agg || "geometric-mean",
-    (value) => {
-      state.params.relative_outlier_agg = value;
-      refreshPreview();
-      persist(true);
-    }
-  );
-  const labelOutliers = chipChoice(
-    [
-      ["on", "on"],
-      ["off", "off"],
-    ],
-    state.params.label_outliers ? "on" : "off",
-    (value) => {
-      state.params.label_outliers = value === "on";
-      syncAlgorithms();
-      refreshPreview();
-      persist(true);
-    }
-  );
-  const fitWeight = radioValue(
-    "fit-weight",
-    [
-      ["on", "on"],
-      ["off", "off"],
-    ],
-    state.params.weight_labels_by_fit ? "on" : "off",
-    (value) => {
-      state.params.weight_labels_by_fit = value === "on";
-      refreshPreview();
-      persist(true);
-    }
-  );
-  const sampleCurve = el("div", { className: "spec-list", id: "sample-curve" }, byKey(SDO_FIELDS, ["neutral_ratio", "max_weight"]));
-  const ratioWrap = el("div", { className: "control", "data-field": "ratio-agg" }, [paramLabel("ratio-agg", "ratio-agg"), ratioAgg.wrap]);
-  const repairWrap = el("div", { className: "control" }, [paramLabel("sample-repair", "sample-repair"), repairMode.wrap]);
-  const observeCurve = el("div", { className: "spec-list", id: "observe-curve" }, byKey(SDO_FIELDS, ["observe_neutral_ratio", "observe_max_weight"]));
-  const observeRatioWrap = el("div", { className: "control", "data-field": "observe-ratio-agg" }, [
-    paramLabel("observe-ratio-agg", "observe-ratio-agg"),
-    observeRatioAgg.wrap,
-  ]);
-  const compPanel = el("details", { className: "panel stack", open: "" }, [
-    el("summary", { text: "Complementarity" }),
-    el("details", { className: "subpanel", open: "" }, [
-      heading("Sampling", samplingMode.wrap),
-      sampleCurve,
-      ratioWrap,
-      repairWrap,
-    ]),
-    el("details", { className: "subpanel", open: "" }, [
-      heading("Observing", observeMode.wrap),
-      observeCurve,
-      observeRatioWrap,
-    ]),
-  ]);
+
   const chunkWrap = el("div", { className: "control", "data-field": "chunk_size" }, [paramLabel("chunk-size", "chunk-size", { for: "f-chunk" }), chunk]);
   const streamSub = el("details", { className: "subpanel" }, [
     el("summary", { text: "Batch details" }),
@@ -863,68 +605,9 @@ export async function mount(root, pageMode = "trial") {
   ]);
   const streamPanel = el("details", { className: "panel stack", open: "" }, [
     heading("Stream", bindHelp(batchMode.wrap, "batch-mode")),
-    el("div", { className: "spec-list" }, STREAM_FIELDS.map(makeSpecRow)),
     streamSub,
   ]);
-  const refProb = el("input", { type: "text", id: "f-ref-prob", value: state.params.outlier_ref_prob });
-  refProb.addEventListener("input", () => {
-    state.params.outlier_ref_prob = refProb.value.trim();
-    refreshPreview();
-    persist(true);
-  });
-  const relativeChip = chipChoice(
-    [
-      ["on", "on"],
-      ["off", "off"],
-    ],
-    scoreNow === "absolute" ? "off" : "on",
-    () => applyScoreChips()
-  );
-  const absoluteChip = chipChoice(
-    [
-      ["on", "on"],
-      ["off", "off"],
-    ],
-    scoreNow === "relative" ? "off" : "on",
-    () => applyScoreChips()
-  );
-  function applyScoreChips() {
-    let rel = relativeChip.value === "on";
-    let abs = absoluteChip.value === "on";
-    if (!rel && !abs) {
-      absoluteChip.value = "on";
-      abs = true;
-    }
-    state.params.outlier_score = rel && abs ? "both" : rel ? "relative" : "absolute";
-    refreshPreview();
-    persist(true);
-  }
-  const relFields = el("div", {}, [
-    el("div", { className: "spec-list" }, OUTLIER_FIELDS.map(makeSpecRow)),
-    el("div", { className: "control", "data-field": "outlier-ref-prob" }, [paramLabel("outlier-ref-prob", "outlier-ref-prob", { for: "f-ref-prob" }), refProb]),
-    el("div", { className: "control", "data-field": "relative_outlier_agg" }, [paramLabel("relative-outlier-agg", "relative-outlier-agg"), relativeAgg.wrap]),
-  ]);
-  const absFields = el("div", { className: "control", "data-field": "absolute_outlier_agg" }, [
-    paramLabel("absolute-outlier-agg", "absolute-outlier-agg"),
-    absoluteAgg.wrap,
-  ]);
-  const relBlock = el("details", { className: "subpanel", open: "" }, [heading("Relative", relativeChip.wrap), relFields]);
-  const absBlock = el("details", { className: "subpanel", open: "" }, [heading("Absolute", absoluteChip.wrap), absFields]);
-  const outlierPanel = el("details", { className: "panel stack", open: "" }, [
-    heading("Outlier score", labelOutliers.wrap),
-    relBlock,
-    absBlock,
-  ]);
-  const fitWrap = el("div", { className: "control" }, [paramLabel("weight-labels-by-fit", "weight-labels-by-fit"), fitWeight.wrap]);
-  const clusterPanel = el("details", { className: "panel stack", open: "" }, [
-    el("summary", { text: "Clustering" }),
-    el("div", { className: "spec-list" }, byKey(CLUSTER_FIELDS, ["chi", "zeta"])),
-    el("details", { className: "subpanel" }, [
-      el("summary", { text: "More" }),
-      el("div", { className: "spec-list" }, byKey(CLUSTER_FIELDS, ["e", "chi_buffer"])),
-      fitWrap,
-    ]),
-  ]);
+
   const nExperiments = el("input", { type: "text", id: "f-n-experiments", value: state.params.n_experiments || "1" });
   const valFraction = el("input", { type: "text", id: "f-val-fraction", value: state.params.val_fraction || "0.5" });
   const valOffset = el("input", { type: "text", id: "f-val-offset", value: state.params.score_offset });
@@ -1148,33 +831,7 @@ export async function mount(root, pageMode = "trial") {
     outlierKpiGroup,
     tsBlock,
   ]);
-  const dbPanel = el("details", { className: "panel", open: "" }, [
-    el("summary", { text: "DBSTREAM" }),
-    el("div", { className: "spec-list" }, DBSTREAM_FIELDS.map(makeSpecRow)),
-  ]);
-  const denPanel = el("details", { className: "panel", open: "" }, [
-    el("summary", { text: "DenStream" }),
-    el("div", { className: "spec-list" }, DENSTREAM_FIELDS.map(makeSpecRow)),
-  ]);
-  const cluPanel = el("details", { className: "panel", open: "" }, [
-    el("summary", { text: "CluStream" }),
-    el("div", { className: "spec-list" }, CLUSTREAM_FIELDS.map(makeSpecRow)),
-  ]);
-  root.append(
-    algoPanel,
-    trialPanel,
-    experimentPanel,
-    searchBar,
-    sdoPanel,
-    streamPanel,
-    compPanel,
-    outlierPanel,
-    clusterPanel,
-    dbPanel,
-    denPanel,
-    cluPanel,
-    kpiPanel
-  );
+  root.append(algoPanel, trialPanel, experimentPanel, searchBar, streamPanel, kpiPanel);
 
   const schema = await loadSchema().catch(() => null);
   const settingsRes = await fetch("/api/settings").catch(() => null);
@@ -1192,8 +849,7 @@ export async function mount(root, pageMode = "trial") {
       (field) => algorithmName !== "sdostream" || !CLUSTER_FIELDS.some((item) => item.key === field.key)
     );
   }
-  function editorFieldsNow() {
-    const algorithmName = currentAlgorithm();
+  function searchFieldsNow(algorithmName) {
     return fieldsFor(algorithmName)
       .filter((field) => {
         const flag = field.flag || field.label || field.key.replaceAll("_", "-");
@@ -1209,68 +865,82 @@ export async function mount(root, pageMode = "trial") {
         return { ...field, depends_on: schemaField?.depends_on || field.depends_on };
       });
   }
-  const paramLineNode = el("div", { className: "meta param-line" });
-  const editParams = el("button", { type: "button", text: "Edit parameters" });
-  function paintParamLine() {
-    paramLineNode.textContent = parameterLine(state.params, editorFieldsNow());
+  function editorAlgorithms() {
+    if (pageMode === "experiment") return selectedAlgorithms(state.params);
+    return [currentAlgorithm()];
   }
-  editParams.addEventListener("click", () => {
-    openParamEditor({
-      title: "Parameters",
-      mode: state.params.search === "off" ? "fixed" : "search",
-      fields: editorFieldsNow(),
-      params: state.params,
-      onApply() {
-        paintParamLine();
-        refreshPreview();
-        persist(true);
-      },
-    });
-  });
-  root.appendChild(
-    el("div", { className: "panel stack" }, [
-      el("h3", { text: "Parameters" }),
-      paramLineNode,
-      editParams,
-    ])
-  );
-  paintParamLine();
+  function sectionsFor(algorithmName) {
+    return editorSections(algorithmName);
+  }
+  const paramHost = el("div", { className: "stack param-host" });
+  function paintParamPanels() {
+    paramHost.replaceChildren();
+    for (const algo of editorAlgorithms()) {
+      const line = el("div", { className: "meta param-line", text: parameterLine(state.params, editorFields(algo)) });
+      const edit = el("button", { type: "button", text: "Edit parameters" });
+      edit.addEventListener("click", () => {
+        openParamEditor({
+          title: `${algo} parameters`,
+          mode: state.params.search === "off" ? "fixed" : "search",
+          algorithm: algo,
+          sections: sectionsFor(algo),
+          params: state.params,
+          onApply() {
+            paintParamPanels();
+            paintAddList();
+            syncAlgorithms();
+            refreshPreview();
+            persist(true);
+          },
+        });
+      });
+      paramHost.appendChild(
+        el("div", { className: "panel stack" }, [
+          el("h3", { text: pageMode === "experiment" ? `${algo} parameters` : "Parameters" }),
+          line,
+          edit,
+        ])
+      );
+    }
+  }
+  root.appendChild(paramHost);
+  paintParamPanels();
 
-  const addHost = el("div", { className: "panel stack" }, [el("h3", { text: "Search dimensions" })]);
-  let addList = null;
-  let addAlgo = "";
-  let addGrid = false;
+  const addHost = el("div", { className: "stack add-host" });
+  const addLists = {};
   function paintAddList() {
     addHost.hidden = pageMode === "trial";
     if (pageMode === "trial") {
+      addHost.replaceChildren();
       return;
     }
-    const algo = currentAlgorithm();
     const grid = state.params.search === "grid";
-    if (!addList || addAlgo !== algo || addGrid !== grid) {
-      addHost.querySelector(".add-list")?.remove();
-      addList = mountAddList(addHost, {
-        fields: editorFieldsNow(),
-        params: state.params,
+    const algos = editorAlgorithms();
+    addHost.replaceChildren();
+    for (const algo of algos) {
+      const panel = el("div", { className: "panel stack" }, [
+        el("h3", { text: algos.length > 1 ? `${algo} search dimensions` : "Search dimensions" }),
+      ]);
+      addLists[algo] = mountAddList(panel, {
+        fields: searchFieldsNow(algo),
+        params: { ...state.params, algorithm: algo },
         core: coreOffer(schema, algo),
         catalog: paramCatalog,
         algorithm: algo,
         grid,
         onChange() {
+          paintParamPanels();
           refreshPreview();
           persist(true);
         },
       });
-      addAlgo = algo;
-      addGrid = grid;
-    } else {
-      addList.paint();
+      addHost.appendChild(panel);
     }
   }
   root.appendChild(addHost);
   paintAddList();
   refreshEditor = () => {
-    paintParamLine();
+    paintParamPanels();
     paintAddList();
     refreshPreview();
   };
@@ -1294,11 +964,6 @@ export async function mount(root, pageMode = "trial") {
     });
     root.appendChild(factorHost);
   }
-  for (const panel of [sdoPanel, streamPanel, compPanel, outlierPanel, clusterPanel, dbPanel, denPanel, cluPanel]) {
-    panel.hidden = true;
-  }
-  for (const star of root.querySelectorAll(".spec-row .star")) star.hidden = true;
-
   function syncAlgorithms() {
     if (!algorithmUiReady) return;
     const experiment = state.params.experiment === true;
@@ -1306,11 +971,7 @@ export async function mount(root, pageMode = "trial") {
     algorithmChecks.hidden = !experiment || state.params.task === "outlier";
     const active = new Set(selectedAlgorithms(state.params));
     const stream = active.has("sdostream-c") || active.has("sdostream");
-    sdoPanel.hidden = !stream;
-    streamPanel.hidden = !stream;
-    compPanel.hidden = !stream;
-    outlierPanel.hidden = !stream;
-    clusterPanel.hidden = !active.has("sdostream-c");
+    streamPanel.hidden = !stream && !active.has("dbstream") && !active.has("denstream") && !active.has("clustream");
     const clusterTask = state.params.task !== "outlier";
     windowGroup.hidden = !clusterTask;
     cmmGroup.hidden = !clusterTask;
@@ -1327,9 +988,6 @@ export async function mount(root, pageMode = "trial") {
       if (valMetric) valMetric.setOptionDisabled(token, off);
     }
     if (algorithmMode) algorithmMode.wrap.hidden = experiment || state.params.task === "outlier";
-    dbPanel.hidden = !active.has("dbstream");
-    denPanel.hidden = !active.has("denstream");
-    cluPanel.hidden = !active.has("clustream");
     const deterministic =
       active.size > 0 && [...active].every((token) => token === "dbstream" || token === "denstream");
     const repeats = inputs.n_repeats;
@@ -1353,99 +1011,14 @@ export async function mount(root, pageMode = "trial") {
       const input = label.querySelector("input");
       if (input) label.hidden = input.value === "sdostream" ? state.params.task !== "outlier" : false;
     }
-    sdoPanel.hidden = true;
-    dbPanel.hidden = true;
-    denPanel.hidden = true;
-    cluPanel.hidden = true;
-    streamPanel.hidden = !stream;
-    compPanel.hidden = !stream;
-    outlierPanel.hidden = !stream;
-    clusterPanel.hidden = !active.has("sdostream-c");
-    for (const panel of [streamPanel, compPanel, outlierPanel, clusterPanel]) {
-      for (const list of panel.querySelectorAll(".spec-list")) list.hidden = true;
-    }
+    streamPanel.hidden = false;
+    refreshEditor();
   }
   algorithmUiReady = true;
   syncAlgorithms();
 
-  const forkWidgets = [];
-  const forkSvg =
-    '<svg viewBox="0 0 24 24" aria-hidden="true"><line x1="6" x2="6" y1="3" y2="15"/><circle cx="18" cy="6" r="3"/><circle cx="6" cy="18" r="3"/><path d="M18 9a9 9 0 0 1-9 9"/></svg>';
-  function attachFork(key) {
-    const field = ARM_FIELDS.find((item) => item.key === key);
-    const wrap = {
-      weighted_sampling: samplingMode.wrap,
-      weighted_observe: observeMode.wrap,
-      sample_repair: repairMode.wrap,
-      ratio_agg: ratioAgg.wrap,
-      observe_ratio_agg: observeRatioAgg.wrap,
-      absolute_outlier_agg: absoluteAgg.wrap,
-      relative_outlier_agg: relativeAgg.wrap,
-      label_outliers: labelOutliers.wrap,
-      weight_labels_by_fit: fitWeight.wrap,
-    }[key];
-    if (!field || !wrap || !wrap.parentElement) return;
-    const fork = el("button", {
-      type: "button",
-      className: "fork",
-      title: "Arme aus diesem Schalter",
-      "aria-label": "Arme aus diesem Schalter",
-    });
-    fork.innerHTML = forkSvg;
-    const parent = wrap.parentElement;
-    const name = [...parent.children].find(
-      (node) => node.tagName === "LABEL" || node.classList.contains("summary-label")
-    );
-    const line = el("span", { className: "fork-line" });
-    if (name) {
-      name.replaceWith(line);
-      line.append(fork, name);
-    } else {
-      parent.insertBefore(line, wrap);
-      line.append(fork);
-    }
-    let picks = el("div", { className: "radio-row fork-picks" });
-    for (const [value, label] of field.levels) {
-      const box = el("input", { type: "checkbox", value });
-      box.addEventListener("change", () => {
-        const flag = state.params.arm_flags[key] || { on: true, values: [] };
-        const values = new Set(flag.values || []);
-        if (box.checked) values.add(value);
-        else values.delete(value);
-        state.params.arm_flags[key] = { on: true, values: [...values] };
-        refreshPreview();
-        persist(true);
-      });
-      picks.appendChild(el("label", { className: "radio" }, [box, label]));
-    }
-    parent.insertBefore(picks, wrap);
-    fork.addEventListener("click", () => {
-      const flag = state.params.arm_flags[key] || { on: false, values: [] };
-      const on = !flag.on;
-      const values = on ? (flag.values && flag.values.length ? flag.values : field.levels.map((level) => level[0])) : flag.values || [];
-      state.params.arm_flags[key] = { on, values };
-      syncForks();
-      refreshPreview();
-      persist(true);
-    });
-    forkWidgets.push({ key, fork, picks, wrap, field });
-  }
-  for (const field of ARM_FIELDS) attachFork(field.key);
 
-  function syncForks() {
-    const show = false && state.params.experiment === true;
-    for (const widget of forkWidgets) {
-      const flag = state.params.arm_flags[widget.key] || {};
-      widget.fork.hidden = !show;
-      widget.fork.classList.toggle("on", !!flag.on);
-      widget.fork.setAttribute("aria-pressed", flag.on ? "true" : "false");
-      const picking = show && !!flag.on;
-      widget.wrap.hidden = picking;
-      widget.picks.hidden = !picking;
-      const picked = new Set(flag.values || []);
-      for (const box of widget.picks.querySelectorAll("input")) box.checked = picked.has(box.value);
-    }
-  }
+  function syncForks() {}
 
   function setGroupDisabled(node, disabled) {
     if (!node) return;
@@ -1453,26 +1026,9 @@ export async function mount(root, pageMode = "trial") {
   }
 
   function syncDeps() {
-    const score = state.params.outlier_score || "both";
-    const samplingOn = state.params.weighted_sampling !== false;
-    const observeOn = state.params.weighted_observe === true;
-    const clusterTask = state.params.task !== "outlier";
-    const relativeOn = score === "relative" || score === "both";
-    const absoluteOn = score === "absolute" || score === "both";
-    labelOutliers.wrap.hidden = !clusterTask;
-    relativeChip.setDisabled(!clusterTask ? false : true);
-    if (clusterTask && relativeChip.value !== "on") relativeChip.value = "on";
-    setGroupDisabled(sampleCurve, !samplingOn);
-    setGroupDisabled(ratioWrap, !samplingOn);
-    setGroupDisabled(repairWrap, !samplingOn);
-    setGroupDisabled(observeCurve, !observeOn);
-    setGroupDisabled(observeRatioWrap, !observeOn);
     chunkWrap.hidden = state.params.batch_mode !== "parallel";
     setGroupDisabled(chunkWrap, state.params.batch_mode !== "parallel");
     streamSub.hidden = chunkWrap.hidden;
-    setGroupDisabled(relFields, !relativeOn);
-    setGroupDisabled(absFields, !absoluteOn);
-    fitWrap.hidden = !absoluteOn && score === "relative";
   }
 
   function loadDatasetSlot(id) {
@@ -1570,7 +1126,7 @@ export async function mount(root, pageMode = "trial") {
     }
     syncForks();
     paintAddList();
-    paintParamLine();
+    paintParamPanels();
     state.params.n_trials = nTrials.value.trim();
     state.params.search_seed = searchSeed.value.trim();
     state.params.metric = metric.value;
@@ -1629,7 +1185,6 @@ export async function mount(root, pageMode = "trial") {
     });
   }
 
-  const preview = el("pre", { className: "terminal" });
   root.appendChild(el("div", { className: "panel" }, [el("h3", { text: "Command" }), preview]));
   const logDock = mountLogDock(root);
 
@@ -1661,9 +1216,6 @@ export async function mount(root, pageMode = "trial") {
   function selectedTargets() {
     return catalog.targets.filter((t) => state.selected.has(t.id));
   }
-
-  const EXPERIMENT_SHARD_CAP = 60;
-  let lastExperimentShardDefault = 1;
 
   function sequentialSearch() {
     return state.params.search === "tpe" || state.params.search === "de";
@@ -2082,37 +1634,13 @@ export async function mount(root, pageMode = "trial") {
     nTrials.value = next.n_trials;
     searchSeed.value = next.search_seed;
     metric.value = next.metric;
-    for (const field of [...CORE, ...ADVANCED, ...BASELINE_FIELDS]) {
-      const spec = next.specs[field.key];
-      const widget = specWidgets[field.key];
-      widget.value.value = spec.value;
-      widget.lo.value = spec.lo;
-      widget.hi.value = spec.hi;
-      widget.include.checked = spec.include;
-      widget.list.value = spec.list || "";
-      widget.setFlags(spec);
-    }
     for (const [key] of TRIAL_FIELDS) inputs[key].value = next[key];
     for (const key of ["ts_window", "ts_neighbors", "ts_sigma"]) {
       tsInputs[key].value = next[key] ?? "";
     }
     inputs.chunk_size.value = next.chunk_size;
     batchMode.value = next.batch_mode;
-    samplingMode.value = samplingChoice(next);
-    observeMode.value = next.weighted_observe ? "on" : "off";
     warmup.value = next.reverse_warmup ? "on" : "off";
-    repairMode.value = next.sample_repair || "full";
-    ratioAgg.value = next.ratio_agg || "geometric-mean";
-    observeRatioAgg.value = next.observe_ratio_agg || "geometric-mean";
-    const restoredScore = next.outlier_score || "both";
-    relativeChip.value = restoredScore === "absolute" ? "off" : "on";
-    absoluteChip.value = restoredScore === "relative" ? "off" : "on";
-    state.params.outlier_score = restoredScore;
-    absoluteAgg.value = next.absolute_outlier_agg || "median";
-    relativeAgg.value = next.relative_outlier_agg || "geometric-mean";
-    refProb.value = next.outlier_ref_prob || "0.5";
-    labelOutliers.value = next.label_outliers ? "on" : "off";
-    fitWeight.value = next.weight_labels_by_fit ? "on" : "off";
     if (!ALGORITHMS.some(([token]) => token === next.algorithm)) next.algorithm = "sdostream-c";
     if (!Array.isArray(next.algorithms) || !next.algorithms.length) next.algorithms = ["sdostream-c"];
     if (next.task === "outlier" && ["ari", "nmi", "purity", "ts"].includes(next.metric)) {
@@ -2424,10 +1952,6 @@ export async function mount(root, pageMode = "trial") {
   pollTimer = window.setInterval(() => {
     refreshStatus().catch(() => { });
   }, 1000);
-}
-
-function samplingChoice(params) {
-  return params.weighted_sampling === false ? "off" : "weighted";
 }
 
 function metricSelect(options, current, onChange) {
@@ -2906,7 +2430,7 @@ function sanitizeParams(raw) {
       if (typeof spec.list === "string") dest.list = spec.list;
       if (spec.mode === "fixed" || spec.mode === "range" || spec.mode === "list") dest.mode = spec.mode;
       if (typeof spec.include === "boolean") dest.include = field.core || spec.include;
-      if (typeof spec.log === "boolean") dest.log = spec.log && !field.integer;
+      if (typeof spec.log === "boolean") dest.log = spec.log;
     }
   }
   return base;
