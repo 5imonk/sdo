@@ -13,7 +13,9 @@ const COLORS = [
   "#d47a5b",
 ];
 
-export function lineChart(ctx, { labels, datasets, yTitle, xTitle }) {
+export function lineChart(ctx, { labels, datasets, yTitle, xTitle, ySuggestedMax = 1 }) {
+  const scale = { xTitle, suggestedMin: 0 };
+  if (ySuggestedMax !== null) scale.suggestedMax = ySuggestedMax;
   return new Chart(ctx, {
     type: "line",
     data: {
@@ -23,12 +25,12 @@ export function lineChart(ctx, { labels, datasets, yTitle, xTitle }) {
         data: ds.data,
         borderColor: ds.color || colorAt(i),
         backgroundColor: ds.color || colorAt(i),
-        pointRadius: 2,
+        pointRadius: 3,
         tension: 0.15,
         spanGaps: false,
       })),
     },
-    options: chartOptions(yTitle, { xTitle, suggestedMin: 0, suggestedMax: 1 }),
+    options: chartOptions(yTitle, scale),
   });
 }
 

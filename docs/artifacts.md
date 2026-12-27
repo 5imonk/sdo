@@ -40,7 +40,7 @@ Outlier experiments use this same layout.
 
 ## Pareo
 
-Pareo keeps its study tree: `global/`, `round-<k>/`, shards, `archive.csv`, `pareto_front_latest.csv`. Shard and state artifacts carry CSV and JSON only: `trials.csv`, `shard_meta.json`, `global/*`, and `round-<k>/` files `plan.json`, `trials.csv`, `regions.csv`, `next_regions.json`, `merge_meta.json`, `pareto_front_delta.csv`. Seed reports under `trial-<t>/seed-<s>/`, including `run.json`, stay on the runner and are absent after `scripts/pull_ci.sh`. A GitHub pull is that study tree without eval `run.json`. A local Pareo run still writes the seed folders with `run.json` and the score table, so a local trial can open the evaluation run.
+Pareo keeps its study tree: `global/`, `round-<k>/`, shards, `archive.csv`, `pareto_front_latest.csv`. Shard and state artifacts carry CSV and JSON only: `trials.csv`, `shard_meta.json`, `global/*`, and `round-<k>/` files `plan.json`, `trials.csv`, `regions.csv`, `next_regions.json`, `merge_meta.json`, `pareto_front_delta.csv`. Seed reports under `trial-<t>/seed-<s>/`, including `run.json`, stay on the runner and are absent after `scripts/pull_pareo.sh`. The pull lands in `out/pareo/<run-id>/` for Reports, Pareo. A GitHub pull is that study tree without eval `run.json`. A local Pareo run still writes the seed folders with `run.json` and the score table, so a local trial can open the evaluation run.
 
 ## One-shot
 

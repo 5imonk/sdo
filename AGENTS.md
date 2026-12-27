@@ -42,7 +42,7 @@ sdo-eval/
 ├── ci/          # scenario drafts for GitHub Actions
 ├── docs/        # target contract: algorithms, KPIs, protocol, UI pictures
 ├── tests/
-└── out/         # gitignored reports; runs, searches, experiments
+└── out/         # gitignored reports; runs, searches, experiments, pareo
 ```
 
 Wall-clock Criterion runs and the phase profile live on `benches/standalone` (`../sdo-benches`). The Python experiments on `experiment/*` are separate from `--experiment` in this CLI.
@@ -50,7 +50,7 @@ Wall-clock Criterion runs and the phase profile live on `benches/standalone` (`.
 ## Workspace
 
 - One binary: `sdostream-clust-eval` (`src/main.rs`), plus a lib of the same crate (`src/lib.rs`) so tests can link it.
-- Data lives outside the tree (default `--data-dir ../data`). Reports live under `out/` (gitignored): `runs/`, `searches/`, and `experiments/`.
+- Data lives outside the tree (default `--data-dir ../data`). Reports live under `out/` (gitignored): `runs/`, `searches/`, `experiments/`, and `pareo/`.
 - The dashboard (`viz/`), CLI help, README, and these instruction files are **English**. The thesis in `../sdo` stays German.
 - Do not commit secrets. Do not force-push `main`. Commit only when explicitly asked.
 

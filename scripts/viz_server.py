@@ -1544,34 +1544,150 @@ def list_experiments() -> list[dict]:
     return found
 
 
+_PAREO_META_COLUMNS = {
+    "run_id",
+    "round_index",
+    "region_id",
+    "lineage_id",
+    "shard_index",
+    "param_hash",
+    "status",
+    "elapsed_s",
+    "pareo_elapsed_s",
+    "scenario_name",
+    "space_version",
+    "dataset_fingerprint",
+    "pareo_version",
+    "scenario_seed",
+    "eval_seeds",
+    "shard_seed",
+    "error_reason",
+    "params_json",
+    "continuous_json",
+    "trial",
+}
+
+
+def _repo_rel(path: Path) -> str | None:
+    if not path.is_file():
+        return None
+    try:
+        return path.relative_to(ROOT).as_posix()
+    except ValueError:
+        return None
+
+
+def _csv_headers(path: Path) -> list[str]:
+    if not path.is_file():
+        return []
+    try:
+        line = path.read_text(encoding="utf-8").splitlines()[0]
+    except (OSError, IndexError):
+        return []
+    return split_csv_line(line)
+
+
+def _pareo_front_objectives(front: Path, archive: Path) -> list[str]:
+    headers = _csv_headers(front) or _csv_headers(archive)
+    if "status" in headers:
+        start = headers.index("status") + 1
+        return headers[start : start + 2]
+    names = [name for name in headers if name not in _PAREO_META_COLUMNS]
+    return names[:2]
+
+
+def _round_dirs(study: Path) -> list[tuple[int, Path]]:
+    found = []
+    for folder in study.glob("round-*"):
+        if not folder.is_dir():
+            continue
+        suffix = folder.name.removeprefix("round-")
+        if suffix.isdigit() and (folder / "merge_meta.json").is_file():
+            found.append((int(suffix), folder))
+    found.sort()
+    return found
+
+
+def describe_pareo_study(study: Path) -> dict | None:
+    rounds = _round_dirs(study)
+    if not rounds:
+        return None
+    last_index, last_dir = rounds[-1]
+    front = study / "global" / "pareto_front_latest.csv"
+    archive = study / "global" / "archive.csv"
+    regions = last_dir / "regions.csv"
+    trials = last_dir / "trials.csv"
+    hv_history = []
+    stop = ""
+    n_ok = None
+    for index, folder in rounds:
+        try:
+            meta = json.loads((folder / "merge_meta.json").read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            continue
+        if not isinstance(meta, dict):
+            continue
+        hv_history.append({"round": index, "hv": meta.get("hv")})
+        if index == last_index:
+            reasons = meta.get("stop_reasons") or []
+            if isinstance(reasons, list):
+                reason_text = ", ".join(str(item) for item in reasons if item)
+            else:
+                reason_text = str(reasons)
+            flag = "recommended" if meta.get("stop_recommended") else "continue"
+            stop = flag if not reason_text else f"{flag}: {reason_text}"
+            n_ok = meta.get("n_ok")
+    pull_meta = {}
+    pull_path = study / "pull_meta.json"
+    if pull_path.is_file():
+        try:
+            loaded = json.loads(pull_path.read_text(encoding="utf-8"))
+            if isinstance(loaded, dict):
+                pull_meta = loaded
+        except (OSError, json.JSONDecodeError):
+            pull_meta = {}
+    archive_meta = {}
+    archive_meta_path = study / "global" / "archive_meta.json"
+    if archive_meta_path.is_file():
+        try:
+            loaded = json.loads(archive_meta_path.read_text(encoding="utf-8"))
+            if isinstance(loaded, dict):
+                archive_meta = loaded
+        except (OSError, json.JSONDecodeError):
+            archive_meta = {}
+    scenario = str(pull_meta.get("scenario") or archive_meta.get("scenario_slug") or study.name)
+    label = f"{scenario} · {study.name}"
+    try:
+        study_id = study.relative_to(ROOT).as_posix()
+    except ValueError:
+        return None
+    objectives = _pareo_front_objectives(front, archive)
+    return {
+        "id": study_id,
+        "label": label,
+        "scenario": scenario,
+        "round_index": last_index,
+        "objectives": objectives,
+        "hv_history": hv_history,
+        "front": _repo_rel(front),
+        "archive": _repo_rel(archive),
+        "regions": _repo_rel(regions),
+        "trials": _repo_rel(trials),
+        "stop": stop,
+        "n_ok": n_ok,
+        "has_runs": any(study.rglob("run.json")),
+    }
+
+
 def list_pareo_studies() -> list[dict]:
     found = []
-    roots = []
-    pareo = pareo_root()
-    if pareo.is_dir():
-        roots.append(pareo)
-    if out_dir().is_dir():
-        roots.append(out_dir())
-    for root in roots:
-        for meta in root.rglob("merge_meta.json"):
-            folder = meta.parent
-            def rel(name: str) -> str | None:
-                path = folder / name
-                return path.relative_to(ROOT).as_posix() if path.is_file() else None
-            try:
-                folder.relative_to(ROOT)
-            except ValueError:
-                continue
-            found.append(
-                {
-                    "id": folder.relative_to(ROOT).as_posix(),
-                    "hv": rel("hv.csv") or rel("hypervolume.csv"),
-                    "front": rel("pareto_front_latest.csv"),
-                    "archive": rel("archive.csv"),
-                    "regions": rel("regions.csv"),
-                    "stop": "",
-                }
-            )
+    root = out_dir() / "pareo"
+    if not root.is_dir():
+        return found
+    for folder in sorted(path for path in root.iterdir() if path.is_dir()):
+        study = describe_pareo_study(folder)
+        if study:
+            found.append(study)
     return found
 
 
@@ -2898,7 +3014,14 @@ def pareo_commands(name: str, branch: str) -> dict:
             f"{follow} -f auto_chain=false",
         ]
     )
-    pull = "scripts/pull_ci.sh <run-id> <round-index>"
+    pull = "\n".join(
+        [
+            "# from the sdo-eval checkout",
+            "scripts/pull_pareo.sh <run-id>",
+            "# from the pareo checkout",
+            "../sdo-eval/scripts/pull_pareo.sh <run-id>",
+        ]
+    )
     notes = [
         "A start of round 0 runs in GitHub Actions until stop_recommended is true.",
         "Each round remains its own workflow run; the shard matrix stays parallel.",
@@ -2906,7 +3029,7 @@ def pareo_commands(name: str, branch: str) -> dict:
         "round_index is last_round_index + 1.",
         "After an abort, first check the waiting follow-up run. Stop a chain by cancelling the running run and the pending run.",
         "A single round: add -f auto_chain=false.",
-        "Results: scripts/pull_ci.sh <run-id> <round-index> is the lean study state (CSV/JSON), without seed reports.",
+        "Results: scripts/pull_pareo.sh <run-id> in sdo-eval writes out/pareo/<run-id>/ for Reports, Pareo. The pull is the lean study state (CSV/JSON), without seed reports.",
         "A wrong round_index aborts the plan job.",
         "Play writes a v2 scenario: Pareo owns the seed subprocesses and aggregates per objective.",
         "Switching from a legacy source=eval archive needs a new scenario_slug or a new out/.",
