@@ -10,15 +10,15 @@ View. Empty means no pulled study. Error covers a missing artifact. Offline keep
 
 ## Data contract
 
-Loads `merge_meta.json`, hypervolume history, `pareto_front_latest.csv`, `archive.csv`, `trials.csv`, and `regions.csv`. A trial opens its run id.
+Loads `merge_meta.json`, hypervolume history, `pareto_front_latest.csv`, `archive.csv`, `trials.csv`, and `regions.csv`. A GitHub pull carries that study state without eval `run.json`. A trial opens its run id only when that folder still holds `run.json`, as on a local Pareo run. Without `run.json` the trial does not open an evaluation report. A later run report needs an optional raw artifact or a local re-eval.
 
 ## Actions
 
-Choose the study. Read hypervolume over rounds, the 2D front, the archive, stop reasons, timeout and fail share, and regions per round. Open a trial in Reports, runs. Turn a front point into a preset or fixed trial values.
+Choose the study. Read hypervolume over rounds, the 2D front, the archive, stop reasons, timeout and fail share, and regions per round. Open a trial in Reports, runs only when that run's `run.json` is present. Turn a front point into a preset or fixed trial values.
 
 ## Validation
 
-The two axes are the study objectives. A point without a run id cannot open a run. The page does not recompute the front.
+The two axes are the study objectives. A point without a run id, or without `run.json`, does not open a run. The page does not recompute the front.
 
 ## Building blocks
 

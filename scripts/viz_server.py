@@ -2904,7 +2904,7 @@ def pareo_commands(name: str, branch: str) -> dict:
         "round_index is last_round_index + 1.",
         "After an abort, first check the waiting follow-up run. Stop a chain by cancelling the running run and the pending run.",
         "A single round: add -f auto_chain=false.",
-        "Results: scripts/pull_ci.sh <run-id> <round-index>.",
+        "Results: scripts/pull_ci.sh <run-id> <round-index> is the lean study state (CSV/JSON), without seed reports.",
         "A wrong round_index aborts the plan job.",
         "Play writes a v2 scenario: Pareo owns the seed subprocesses and aggregates per objective.",
         "Switching from a legacy source=eval archive needs a new scenario_slug or a new out/.",

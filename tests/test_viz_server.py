@@ -208,6 +208,8 @@ class PareoScenarioTests(unittest.TestCase):
         self.assertIn("cancelling the running run and the pending run", notes)
         self.assertIn("-f auto_chain=false", notes)
         self.assertIn("scripts/pull_ci.sh <run-id> <round-index>", notes)
+        self.assertIn("lean study state", notes)
+        self.assertIn("without seed reports", notes)
         self.assertIn("v2 scenario", notes)
         self.assertIn("new scenario_slug or a new out/", notes)
         self.assertNotIn("Follow-up round", [block["title"] for block in result["blocks"]])

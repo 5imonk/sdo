@@ -40,7 +40,7 @@ Outlier experiments use this same layout.
 
 ## Pareo
 
-Pareo keeps its study tree: `global/`, `round-<k>/`, shards, `archive.csv`, `pareto_front_latest.csv`. The trial folder also contains the same `run.json` and score table, so the report can open the evaluation run. A remote pull enters the same catalog with place `remote` and the CI run id in the manifest. It is not a second folder world.
+Pareo keeps its study tree: `global/`, `round-<k>/`, shards, `archive.csv`, `pareto_front_latest.csv`. Shard and state artifacts carry CSV and JSON only: `trials.csv`, `shard_meta.json`, `global/*`, and `round-<k>/` files `plan.json`, `trials.csv`, `regions.csv`, `next_regions.json`, `merge_meta.json`, `pareto_front_delta.csv`. Seed reports under `trial-<t>/seed-<s>/`, including `run.json`, stay on the runner and are absent after `scripts/pull_ci.sh`. A GitHub pull is that study tree without eval `run.json`. A local Pareo run still writes the seed folders with `run.json` and the score table, so a local trial can open the evaluation run.
 
 ## One-shot
 
@@ -48,4 +48,4 @@ The driver still receives one score row. The nested run stays under its run id. 
 
 ## Catalog
 
-The dashboard lists search manifests and designated single-run manifests under `out/runs/`, `out/searches/`, `out/experiments/`, and `out/remote/`. A materialized search trial stays inside its search and is opened from the trial list. A remote pull enters the catalog once, with place `remote`. The copy under `out/searches/<ci-run-id>/` or `out/runs/<ci-run-id>/` stays a file tree, not a second catalog row. Pareo trial folders that contain `run.json` appear as runs.
+The dashboard lists search manifests and designated single-run manifests under `out/runs/`, `out/searches/`, `out/experiments/`, and `out/remote/`. A materialized search trial stays inside its search and is opened from the trial list. A remote pull enters the catalog once, with place `remote`. The copy under `out/searches/<ci-run-id>/` or `out/runs/<ci-run-id>/` stays a file tree, not a second catalog row. Pareo trial folders that contain `run.json` appear as runs. That listing applies to local Pareo runs. A GitHub pull of a Pareo study has the study tree without those seed folders.
