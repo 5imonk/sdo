@@ -1,7 +1,7 @@
 import { el } from "../charts.js";
 import { KPI_CATALOG, loadFavorites, searchMetrics } from "../kpis.js";
 import { EVAL_MODES, viewTitle } from "../modes.js";
-import { askDelete, askOverwrite, askPresetName, askSeedChoice, askSlotAction, askVizChoice, showGithubCommands, showJobLimit } from "../dialog.js";
+import { askDelete, askOverwrite, askPresetName, askSeedChoice, askSlotAction, askVizChoice, askWorkflowDispatch, showGithubCommands, showJobLimit } from "../dialog.js";
 import { iconButton } from "../icons.js";
 import { mountLogDock, unmountLogDock } from "../logdock.js";
 import {
@@ -1346,7 +1346,19 @@ export async function mount(root, pageMode = "trial") {
     try {
       const settingsRes = await fetch("/api/settings");
       const settings = settingsRes.ok ? await settingsRes.json() : {};
-      if (settings.dispatch && settings.token_set) payload.mode = "dispatch";
+      if (settings.dispatch && settings.token_set) {
+        const confirmed = await askWorkflowDispatch({
+          workflow: "eval.yml",
+          scenario: `${name}.json`,
+          detail: "This starts the remote evaluation workflow on GitHub Actions.",
+        });
+        if (!confirmed) {
+          logDock.setStatus("Dispatch cancelled.", "info");
+          return;
+        }
+        payload.mode = "dispatch";
+        payload.confirm_dispatch = true;
+      }
       res = await fetch("/api/scenario", {
         method: "POST",
         headers: { "content-type": "application/json" },
@@ -1815,12 +1827,19 @@ export async function mount(root, pageMode = "trial") {
       logDock.setStatus(err instanceof Error ? err.message : "Failed to delete preset.", "warn");
     });
   });
+  let remoteStartBusy = false;
   startBtn.addEventListener("click", async () => {
     if (store.ui.place === "github") {
+      if (remoteStartBusy || startBtn.disabled) return;
+      remoteStartBusy = true;
+      startBtn.disabled = true;
       try {
         await submitScenario();
       } catch (err) {
         logDock.setStatus(String(err), "warn");
+      } finally {
+        remoteStartBusy = false;
+        startBtn.disabled = false;
       }
       return;
     }

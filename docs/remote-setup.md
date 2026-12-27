@@ -1,6 +1,6 @@
 # Remote setup
 
-The dashboard can dispatch a workflow only when Settings allow it and a token is stored. Without a token, the Commands dialog stays the start. Copy-paste needs no token.
+The dashboard can dispatch a workflow only when Settings allow it and a token is stored. Play then asks for confirmation before it calls `gh`. A second click while that start is running is ignored. Without a token, the Commands dialog stays the start. Copy-paste needs no token. Commands never dispatch.
 
 ## Create a token
 

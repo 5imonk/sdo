@@ -22,6 +22,7 @@ jobs:
           node --check viz/js/param-editor.js
           node --check viz/js/add-list.js
           node --check viz/js/logdock.js
+          node --check viz/js/dialog.js
           node --check viz/js/views/run.js
           node --check viz/js/views/pareo.js
           node --check viz/js/views/results.js

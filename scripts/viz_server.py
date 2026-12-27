@@ -254,6 +254,8 @@ def settings_payload() -> dict:
 _SCHEMA: dict | None = None
 _TOKEN = ""
 _DISPATCH = False
+_DISPATCH_GUARD = threading.Lock()
+_DISPATCH_ACTIVE: set[str] = set()
 _CATALOG: dict = {}
 _PAREO: Path | None = None
 _EVAL_BINARY = ""
@@ -2924,6 +2926,23 @@ def pareo_commands(name: str, branch: str) -> dict:
     }
 
 
+def require_dispatch_confirm(body: dict) -> None:
+    if body.get("confirm_dispatch") is not True:
+        raise ValueError("dispatch needs an explicit confirmation")
+
+
+def claim_dispatch(key: str) -> None:
+    with _DISPATCH_GUARD:
+        if key in _DISPATCH_ACTIVE:
+            raise ValueError("a dispatch for this scenario is already running")
+        _DISPATCH_ACTIVE.add(key)
+
+
+def release_dispatch(key: str) -> None:
+    with _DISPATCH_GUARD:
+        _DISPATCH_ACTIVE.discard(key)
+
+
 def write_pareo_scenario(body: dict) -> dict:
     root = require_pareo_root()
     name = str(body.get("scenario") or "").strip()
@@ -3193,34 +3212,39 @@ def write_pareo_scenario(body: dict) -> dict:
         warning = "The scenario is not committed and pushed in the Pareo checkout yet. The remote run sees it only after that."
     dispatched = False
     if str(body.get("mode") or "") == "dispatch":
+        require_dispatch_confirm(body)
         if dirty:
             raise ValueError(warning)
         if not _DISPATCH or not _TOKEN:
             raise ValueError("dispatch needs a stored token and the dispatch switch")
-        env = os.environ.copy()
-        env["GH_TOKEN"] = _TOKEN
-        proc = subprocess.run(
-            [
-                "gh",
-                "workflow",
-                "run",
-                "pareo-round.yml",
-                "--ref",
-                branch,
-                "-f",
-                f"scenario={name}.json",
-                "-f",
-                "round_index=0",
-            ],
-            cwd=root,
-            check=False,
-            capture_output=True,
-            text=True,
-            env=env,
-        )
-        if proc.returncode != 0:
-            raise ValueError((proc.stderr or proc.stdout or "gh workflow run failed").strip())
-        dispatched = True
+        claim_dispatch(f"pareo-round.yml:{name}")
+        try:
+            env = os.environ.copy()
+            env["GH_TOKEN"] = _TOKEN
+            proc = subprocess.run(
+                [
+                    "gh",
+                    "workflow",
+                    "run",
+                    "pareo-round.yml",
+                    "--ref",
+                    branch,
+                    "-f",
+                    f"scenario={name}.json",
+                    "-f",
+                    "round_index=0",
+                ],
+                cwd=root,
+                check=False,
+                capture_output=True,
+                text=True,
+                env=env,
+            )
+            if proc.returncode != 0:
+                raise ValueError((proc.stderr or proc.stdout or "gh workflow run failed").strip())
+            dispatched = True
+        finally:
+            release_dispatch(f"pareo-round.yml:{name}")
     return {
         "path": rel,
         "scenario": doc,
@@ -3354,25 +3378,30 @@ def write_scenario(body: dict, params: dict) -> dict:
     dispatched = False
     dispatch_error = ""
     if mode == "dispatch":
+        require_dispatch_confirm(body)
         if dirty:
             raise ValueError(warning)
         if not _DISPATCH or not _TOKEN:
             raise ValueError("dispatch needs a stored token and the dispatch switch")
         require_scenario_pushed(rel, branch)
-        env = os.environ.copy()
-        env["GH_TOKEN"] = _TOKEN
-        proc = subprocess.run(
-            ["gh", "workflow", "run", "eval.yml", "--ref", branch, "-f", f"scenario={name}.json"],
-            cwd=ROOT,
-            check=False,
-            capture_output=True,
-            text=True,
-            env=env,
-        )
-        if proc.returncode != 0:
-            dispatch_error = (proc.stderr or proc.stdout or "gh workflow run fehlgeschlagen").strip()
-            raise ValueError(dispatch_error)
-        dispatched = True
+        claim_dispatch(f"eval.yml:{name}")
+        try:
+            env = os.environ.copy()
+            env["GH_TOKEN"] = _TOKEN
+            proc = subprocess.run(
+                ["gh", "workflow", "run", "eval.yml", "--ref", branch, "-f", f"scenario={name}.json"],
+                cwd=ROOT,
+                check=False,
+                capture_output=True,
+                text=True,
+                env=env,
+            )
+            if proc.returncode != 0:
+                dispatch_error = (proc.stderr or proc.stdout or "gh workflow run fehlgeschlagen").strip()
+                raise ValueError(dispatch_error)
+            dispatched = True
+        finally:
+            release_dispatch(f"eval.yml:{name}")
     return {
         "path": rel,
         "scenario": doc,

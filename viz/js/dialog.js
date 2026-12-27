@@ -1,5 +1,50 @@
 import { el } from "./charts.js";
 
+let dispatchDialogOpen = false;
+
+/** Confirm a GitHub workflow dispatch. Resolves to true only after Start workflow. */
+export function askWorkflowDispatch({ workflow, scenario, detail }) {
+  if (dispatchDialogOpen) return Promise.resolve(false);
+  dispatchDialogOpen = true;
+  return new Promise((resolve) => {
+    const backdrop = el("div", { className: "modal-backdrop" });
+    let settled = false;
+    const finish = (value) => {
+      if (settled) return;
+      settled = true;
+      dispatchDialogOpen = false;
+      document.removeEventListener("keydown", onKey);
+      backdrop.remove();
+      resolve(value);
+    };
+    const onKey = (event) => {
+      if (event.key === "Escape") finish(false);
+    };
+    const startBtn = el("button", { type: "button", className: "primary", text: "Start workflow" });
+    const cancelBtn = el("button", { type: "button", text: "Cancel" });
+    startBtn.addEventListener("click", () => {
+      startBtn.disabled = true;
+      cancelBtn.disabled = true;
+      finish(true);
+    });
+    cancelBtn.addEventListener("click", () => finish(false));
+    backdrop.addEventListener("click", (event) => {
+      if (event.target === backdrop) finish(false);
+    });
+    document.addEventListener("keydown", onKey);
+    const name = scenario ? String(scenario) : "this scenario";
+    const lines = [
+      el("h3", { text: "Start workflow?" }),
+      el("p", { text: `Dispatch ${workflow || "the workflow"} for ${name}.` }),
+    ];
+    if (detail) lines.push(el("p", { text: String(detail) }));
+    lines.push(el("div", { className: "row-actions" }, [startBtn, cancelBtn]));
+    backdrop.appendChild(el("div", { className: "modal" }, lines));
+    document.body.appendChild(backdrop);
+    cancelBtn.focus();
+  });
+}
+
 /** Ask whether the run should draw fresh seeds. Resolves to "yes", "no", or null. */
 export function askSeedChoice() {
   return new Promise((resolve) => {

@@ -1,5 +1,5 @@
 import { el } from "../charts.js";
-import { askDelete, askOverwrite, askPresetName, showGithubCommands } from "../dialog.js";
+import { askDelete, askOverwrite, askPresetName, askWorkflowDispatch, showGithubCommands } from "../dialog.js";
 import { iconButton } from "../icons.js";
 import { mountLogDock, unmountLogDock } from "../logdock.js";
 import { EVAL_MODES, viewTitle } from "../modes.js";
@@ -234,6 +234,7 @@ export async function mount(root) {
   let gitBranch = "HEAD";
   let lastCommands = null;
   let logDock = null;
+  let startBusy = false;
 
   const startBtn = el("button", {
     type: "button",
@@ -733,14 +734,36 @@ export async function mount(root) {
     };
   }
 
-  async function writeScenario() {
-    const body = payload();
+  async function readDispatchSettings() {
     try {
       const settingsRes = await fetch("/api/settings");
-      const settings = settingsRes.ok ? await settingsRes.json() : {};
-      if (settings.dispatch && settings.token_set) body.mode = "dispatch";
+      return settingsRes.ok ? await settingsRes.json() : {};
     } catch {
-      /* copy-paste remains the start */
+      return {};
+    }
+  }
+
+  function setStartBusy(busy) {
+    startBusy = busy;
+    startBtn.disabled = busy;
+    cliBtn.disabled = busy;
+  }
+
+  async function withStartLock(work) {
+    if (startBusy) return;
+    setStartBusy(true);
+    try {
+      await work();
+    } finally {
+      setStartBusy(false);
+    }
+  }
+
+  async function writeScenario({ dispatch = false } = {}) {
+    const body = payload();
+    if (dispatch) {
+      body.mode = "dispatch";
+      body.confirm_dispatch = true;
     }
     if (!PRESET_NAME.test(body.scenario)) {
       logDock.setStatus("Scenario name is missing or has invalid characters.", "warn");
@@ -787,7 +810,9 @@ export async function mount(root) {
     }
     await showGithubCommands({
       name: doc.scenario_name || scenarioName.value.trim(),
-      hint: "Work in the Pareo checkout. Commit and push yourself. The dashboard does not call gh.",
+      hint: doc.dispatched
+        ? "The dashboard dispatched pareo-round.yml after confirmation. The commands remain available for a manual resume."
+        : "Work in the Pareo checkout. Commit and push yourself. Play asks before a dispatch when Settings allow it.",
       notes: doc.notes,
       blocks: doc.blocks,
       commands: doc.commands,
@@ -902,17 +927,40 @@ export async function mount(root) {
     state.scenario = scenarioName.value.trim();
     persist();
   });
-  startBtn.addEventListener("click", async () => {
-    const result = await writeScenario();
-    if (result) await showCommands(result);
+  startBtn.addEventListener("click", () => {
+    withStartLock(async () => {
+      const settings = await readDispatchSettings();
+      let dispatch = false;
+      if (settings.dispatch && settings.token_set) {
+        const name = scenarioName.value.trim() || "scenario";
+        const confirmed = await askWorkflowDispatch({
+          workflow: "pareo-round.yml",
+          scenario: `${name}.json`,
+          detail: "This starts a new Pareo study at round 0. A running chain for the same scenario should not be started twice.",
+        });
+        if (!confirmed) {
+          logDock.setStatus("Dispatch cancelled.", "info");
+          return;
+        }
+        dispatch = true;
+      }
+      const result = await writeScenario({ dispatch });
+      if (result) await showCommands(result);
+    }).catch((err) => {
+      logDock.setStatus(err instanceof Error ? err.message : String(err), "warn");
+    });
   });
-  cliBtn.addEventListener("click", async () => {
-    if (lastCommands && lastCommands.scenario_name === scenarioName.value.trim()) {
-      await showCommands(lastCommands);
-      return;
-    }
-    const result = await writeScenario();
-    if (result) await showCommands(result);
+  cliBtn.addEventListener("click", () => {
+    withStartLock(async () => {
+      if (lastCommands && lastCommands.scenario_name === scenarioName.value.trim()) {
+        await showCommands(lastCommands);
+        return;
+      }
+      const result = await writeScenario({ dispatch: false });
+      if (result) await showCommands(result);
+    }).catch((err) => {
+      logDock.setStatus(err instanceof Error ? err.message : String(err), "warn");
+    });
   });
   presetPick.addEventListener("change", () => {
     if (presetPick.value) loadPreset(presetPick.value).catch(() => {});

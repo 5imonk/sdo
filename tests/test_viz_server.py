@@ -215,6 +215,26 @@ class PareoScenarioTests(unittest.TestCase):
         self.assertNotIn("Follow-up round", [block["title"] for block in result["blocks"]])
         self.assertNotIn("read stop_recommended", notes)
 
+    def test_dispatch_requires_confirmation(self):
+        body = scenario_body()
+        body["mode"] = "dispatch"
+        with self.assertRaisesRegex(ValueError, "explicit confirmation"):
+            viz_server.write_pareo_scenario(body)
+
+    def test_dispatch_refuses_a_second_in_flight_start(self):
+        body = scenario_body()
+        body["mode"] = "dispatch"
+        body["confirm_dispatch"] = True
+        viz_server.claim_dispatch("pareo-round.yml:dashboard_test")
+        try:
+            with mock.patch.object(viz_server, "_DISPATCH", True), mock.patch.object(
+                viz_server, "_TOKEN", "token"
+            ):
+                with self.assertRaisesRegex(ValueError, "already running"):
+                    viz_server.write_pareo_scenario(body)
+        finally:
+            viz_server.release_dispatch("pareo-round.yml:dashboard_test")
+
     def test_seed_base_and_repeats_drive_v2_seed_group(self):
         doc = self.write(seed="7", n_repeats="4")["scenario"]
         self.assertEqual(doc["eval"]["seed_base"], 7)
@@ -436,20 +456,39 @@ class EvalScenarioTests(unittest.TestCase):
                 self.assertEqual(result["path"], f"ci/scenarios/{name}.json")
                 self.assertIn("--ref eval/standalone", result["command"])
 
+    def test_dispatch_requires_confirmation(self):
+        with mock.patch.object(viz_server, "_DISPATCH", True), mock.patch.object(
+            viz_server, "_TOKEN", "token"
+        ):
+            with self.assertRaisesRegex(ValueError, "explicit confirmation"):
+                self.write("trial", "smoke_trial", eval_params(), mode="dispatch")
+
     def test_dispatch_refuses_a_dirty_tree(self):
         with mock.patch.object(viz_server, "_git_status", return_value="?? ci/scenarios/smoke_trial.json"):
             with mock.patch.object(viz_server, "_DISPATCH", True), mock.patch.object(
                 viz_server, "_TOKEN", "token"
             ):
                 with self.assertRaisesRegex(ValueError, "nicht committet"):
-                    self.write("trial", "smoke_trial", eval_params(), mode="dispatch")
+                    self.write(
+                        "trial",
+                        "smoke_trial",
+                        eval_params(),
+                        mode="dispatch",
+                        confirm_dispatch=True,
+                    )
 
     def test_dispatch_refuses_a_scenario_missing_on_the_remote_branch(self):
         with mock.patch.object(viz_server, "_DISPATCH", True), mock.patch.object(
             viz_server, "_TOKEN", "token"
         ), mock.patch.object(viz_server, "remote_scenario_sha", return_value=None):
             with self.assertRaisesRegex(ValueError, "missing on eval/standalone"):
-                self.write("random", "smoke_concept_drift", eval_params(search="random"), mode="dispatch")
+                self.write(
+                    "random",
+                    "smoke_concept_drift",
+                    eval_params(search="random"),
+                    mode="dispatch",
+                    confirm_dispatch=True,
+                )
 
     def test_dispatch_refuses_an_unpushed_local_commit(self):
         with mock.patch.object(viz_server, "_DISPATCH", True), mock.patch.object(
@@ -458,7 +497,30 @@ class EvalScenarioTests(unittest.TestCase):
             viz_server, "local_blob_sha", return_value="local-sha"
         ):
             with self.assertRaisesRegex(ValueError, "differs from the local file"):
-                self.write("optimizer", "smoke_optimizer", eval_params(search="tpe"), mode="dispatch")
+                self.write(
+                    "optimizer",
+                    "smoke_optimizer",
+                    eval_params(search="tpe"),
+                    mode="dispatch",
+                    confirm_dispatch=True,
+                )
+
+    def test_dispatch_refuses_a_second_in_flight_start(self):
+        viz_server.claim_dispatch("eval.yml:smoke_trial")
+        try:
+            with mock.patch.object(viz_server, "_DISPATCH", True), mock.patch.object(
+                viz_server, "_TOKEN", "token"
+            ), mock.patch.object(viz_server, "require_scenario_pushed"):
+                with self.assertRaisesRegex(ValueError, "already running"):
+                    self.write(
+                        "trial",
+                        "smoke_trial",
+                        eval_params(),
+                        mode="dispatch",
+                        confirm_dispatch=True,
+                    )
+        finally:
+            viz_server.release_dispatch("eval.yml:smoke_trial")
 
 
 class PareoValidateSpaceTests(unittest.TestCase):

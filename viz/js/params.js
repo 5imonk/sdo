@@ -447,7 +447,7 @@ export const HELP = {
   "settings-log-dock": "Keeps the log dock visible. On by default.",
   "settings-archive": "Shows archived reports without opening the eye. Off by default.",
   "settings-token": "GitHub token for dispatch. Stored locally. The field never redisplays the secret.",
-  "settings-dispatch": "Starts a GitHub workflow when a token is set. Off keeps copy-paste commands.",
+  "settings-dispatch": "Starts a GitHub workflow when a token is set, after a confirmation dialog. Off keeps copy-paste commands.",
   "settings-search": "Offers this parameter as a search dimension. Settings can only narrow the schema.",
   "settings-arm": "Offers this switch as an experiment factor. Only discrete switches can be arms.",
   "settings-range": "Default range lo:hi or a comma list when this parameter is added to a search.",
