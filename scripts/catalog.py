@@ -2,8 +2,26 @@
 
 from __future__ import annotations
 
+import csv
 import json
 from pathlib import Path
+
+HP_KEYS = (
+    "k",
+    "x",
+    "t",
+    "chi",
+    "zeta",
+    "rho",
+    "target_sampling_rate",
+    "neutral_ratio",
+    "max_weight",
+    "observe_neutral_ratio",
+    "observe_max_weight",
+    "outlier_ref_ratio",
+    "chi_buffer",
+    "e",
+)
 
 
 def _read(path: Path) -> dict | None:
@@ -136,6 +154,59 @@ def _glob_unique(repo: Path, folders: list[Path], pattern: str) -> list[str]:
     return found
 
 
+def _hp_text(value) -> str:
+    if value is None or isinstance(value, bool):
+        return ""
+    return str(value).strip()
+
+
+def _hps_from_mapping(row: dict) -> dict:
+    found = {}
+    for key in HP_KEYS:
+        text = _hp_text(row.get(key))
+        if text:
+            found[key] = text
+    return found
+
+
+def _hps_from_scores(path: Path) -> dict:
+    try:
+        with path.open(encoding="utf-8", newline="") as handle:
+            rows = list(csv.DictReader(handle))
+    except OSError:
+        return {}
+    if not rows:
+        return {}
+    return _hps_from_mapping(rows[0])
+
+
+def _hps_from_run(folder: Path) -> dict:
+    doc = _read(folder / "run.json")
+    if not doc:
+        return {}
+    params = doc.get("parameters") if isinstance(doc.get("parameters"), dict) else {}
+    return _hps_from_mapping(params)
+
+
+def _trial_hps(folders: list[Path]) -> dict:
+    found: dict = {}
+    for folder in folders:
+        if folder.is_dir():
+            for key, value in _hps_from_run(folder).items():
+                found.setdefault(key, value)
+    kpi = kpi_folder(folders)
+    scores = _scores(kpi) if kpi else None
+    if scores:
+        found.update(_hps_from_scores(scores))
+        return found
+    for folder in folders:
+        path = _scores(folder) if folder.is_dir() else None
+        if path:
+            found.update(_hps_from_scores(path))
+            break
+    return found
+
+
 def _trial_entry(
     folders: list[Path],
     trial: str,
@@ -147,7 +218,7 @@ def _trial_entry(
     scores = _scores(kpi) if kpi else None
     horizon = _first_named(folders, "horizon.csv")
     index = _first_named(folders, "index.html")
-    return {
+    entry = {
         "trial": trial,
         "kind": kind,
         "run_id": run_id,
@@ -156,10 +227,16 @@ def _trial_entry(
         "index": _rel_repo(repo, index) if index else None,
         "scatters": _glob_unique(repo, folders, "*_scatter.html"),
     }
+    entry.update(_trial_hps(folders))
+    return entry
 
 
 def _run_trial_folders(folder: Path, out: Path, run_id: str) -> list[Path]:
     folders = [folder]
+    for name in ("trial-1", "trial-e1"):
+        trial_folder = folder / "trials" / name
+        if trial_folder.is_dir() and trial_folder not in folders:
+            folders.append(trial_folder)
     if "-" not in run_id:
         return folders
     search_id, trial = run_id.rsplit("-", 1)

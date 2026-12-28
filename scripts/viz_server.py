@@ -941,6 +941,76 @@ def read_search_trial(report_id: str, trial: str | int) -> dict[str, str]:
     raise ValueError(f"Trial {want} nicht in search.csv")
 
 
+def _out_dir_folder(raw: object) -> Path | None:
+    if not isinstance(raw, str) or not raw.strip():
+        return None
+    text = raw.strip().replace("\\", "/")
+    if text.startswith("out/"):
+        text = text[4:]
+    try:
+        folder = report_path(text)
+    except ValueError:
+        return None
+    return folder if folder.is_dir() else None
+
+
+def _stored_hps(folder: Path) -> dict[str, str]:
+    found: dict[str, str] = {}
+    try:
+        doc = json.loads((folder / "run.json").read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        doc = None
+    params = doc.get("parameters") if isinstance(doc, dict) and isinstance(doc.get("parameters"), dict) else {}
+    for key in SPEC_VALUE_KEYS:
+        text = str(params.get(key, "")).strip()
+        if text:
+            found[key] = text
+    for name in ("scores.csv", "summary.csv"):
+        path = folder / name
+        if not path.is_file():
+            continue
+        with path.open(encoding="utf-8", newline="") as handle:
+            rows = list(csv.DictReader(handle))
+        if rows:
+            for key in SPEC_VALUE_KEYS:
+                text = str(rows[0].get(key, "")).strip()
+                if text:
+                    found[key] = text
+        break
+    return found
+
+
+def apply_replay_run(body: dict) -> dict:
+    """Fill empty visualization specs from the designated run's stored HPs."""
+    if body.get("replay_trial") is not None:
+        return body
+    if body.get("viz_only") is not True:
+        return body
+    folder = _out_dir_folder(body.get("out_dir"))
+    if folder is None:
+        return body
+    stored = _stored_hps(folder)
+    if not stored:
+        return body
+    specs = dict(body.get("specs") if isinstance(body.get("specs"), dict) else {})
+    for key in SPEC_VALUE_KEYS:
+        raw = specs.get(key) if isinstance(specs.get(key), dict) else None
+        value = str((raw or {}).get("value") or "").strip()
+        if value or key not in stored:
+            continue
+        filled = dict(raw or {})
+        filled["include"] = True
+        filled["mode"] = "fixed"
+        filled["value"] = stored[key]
+        filled.setdefault("lo", "")
+        filled.setdefault("hi", "")
+        filled.setdefault("log", False)
+        specs[key] = filled
+    out = dict(body)
+    out["specs"] = specs
+    return out
+
+
 def apply_replay_trial(body: dict) -> dict:
     """Override specs/meta from search.csv so promote cannot send the wrong HPs."""
     raw = body.get("replay_trial")
@@ -4198,7 +4268,7 @@ class Handler(SimpleHTTPRequestHandler):
                 self.end_json(400, {"error": "JSON object expected"})
                 return
             try:
-                body = apply_replay_trial(body)
+                body = apply_replay_run(apply_replay_trial(body))
                 params = validate_params(body)
                 result = write_scenario(body, params)
             except ValueError as exc:
@@ -4247,7 +4317,7 @@ class Handler(SimpleHTTPRequestHandler):
             self.end_json(400, {"error": "JSON object expected"})
             return
         try:
-            body = apply_replay_trial(body)
+            body = apply_replay_run(apply_replay_trial(body))
             params = validate_params(body)
             targets = body.get("targets")
             if not isinstance(targets, list) or not all(isinstance(item, str) for item in targets):

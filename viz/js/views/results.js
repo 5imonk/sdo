@@ -1347,6 +1347,27 @@ function targetIdFor(report, targets) {
   return null;
 }
 
+function presentHp(value) {
+  return value != null && value !== "";
+}
+
+function replayHp(report, row, key, fallback) {
+  const sources = [row, report.replay, report.run && report.run.parameters];
+  const names =
+    key === "observe_neutral_ratio"
+      ? ["observe_neutral_ratio", "neutral_ratio"]
+      : key === "observe_max_weight"
+        ? ["observe_max_weight", "max_weight"]
+        : [key];
+  for (const source of sources) {
+    if (!source) continue;
+    for (const name of names) {
+      if (presentHp(source[name])) return String(source[name]);
+    }
+  }
+  return fallback || "";
+}
+
 function replayBody(report, row, targetId, opts) {
   const meta = report.replay || {};
   const sampling = meta.weighted_sampling !== false;
@@ -1361,15 +1382,7 @@ function replayBody(report, row, targetId, opts) {
     specs[key] = {
       include: true,
       mode: "fixed",
-      value: String(
-        row[key] ??
-          (key === "observe_neutral_ratio"
-            ? row.neutral_ratio
-            : key === "observe_max_weight"
-              ? row.max_weight
-              : fallback[key]) ??
-          ""
-      ),
+      value: replayHp(report, row, key, fallback[key]),
       lo: "",
       hi: "",
       log: false,

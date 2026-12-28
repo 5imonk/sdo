@@ -174,5 +174,49 @@ class CatalogSearchTests(unittest.TestCase):
         self.assertNotIn("searches/5200/searches/smoke", ids)
 
 
+class CatalogRunTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.tmp = tempfile.TemporaryDirectory()
+        self.out = Path(self.tmp.name) / "out"
+        self.repo = Path(self.tmp.name)
+        self.run = self.out / "remote" / "9" / "runs" / "rialto"
+        write_json(
+            self.run / "run.json",
+            {
+                "id": "rialto",
+                "kind": "run",
+                "algorithm": "sdostream-c",
+                "dataset": "external/rialto.arff",
+                "parameters": {"k": "547", "x": "3"},
+            },
+        )
+        write(
+            self.run / "scores.csv",
+            "file,k,x,outlier_ref_ratio,chi_buffer,e\nexternal/rialto.arff,547,3,7.48,1,3\n",
+        )
+
+    def tearDown(self) -> None:
+        self.tmp.cleanup()
+
+    def run_item(self) -> dict:
+        items = [item for item in list_catalog(self.out, self.repo) if item["kind"] == "run"]
+        self.assertEqual(len(items), 1)
+        return items[0]
+
+    def test_designated_run_trial_keeps_score_hyperparameters(self) -> None:
+        trial = self.run_item()["trials"][0]
+        self.assertEqual(trial["trial"], "1")
+        self.assertEqual(trial["k"], "547")
+        self.assertEqual(trial["outlier_ref_ratio"], "7.48")
+        self.assertEqual(self.run_item()["replay"]["k"], "547")
+
+    def test_designated_run_reads_scatter_from_trial_folder(self) -> None:
+        trial = self.run / "trials" / "trial-1"
+        write(trial / "rialto_scatter.html", "<html></html>\n")
+        item = self.run_item()
+        self.assertTrue(any(path.endswith("rialto_scatter.html") for path in item["trials"][0]["scatters"]))
+        self.assertTrue(any(path.endswith("rialto_scatter.html") for path in item["scatters"]))
+
+
 if __name__ == "__main__":
     unittest.main()

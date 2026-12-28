@@ -18,7 +18,7 @@ Filter the report the same way as Runs. Choose the trial. Play, pause, and move 
 
 ## Validation
 
-A trial without a scatter file stays empty, including an outlier run written without visualization. Search writes no scatter. The page does not offer a KPI choice per canvas.
+A trial without a scatter file stays empty, including an outlier run written without visualization. Reports can still open Visualization: that replay uses the stored hyperparameters of the trial. Search writes no scatter. The page does not offer a KPI choice per canvas.
 
 ## Building blocks
 

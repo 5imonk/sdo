@@ -10,11 +10,11 @@ View. Archive is read-only until restore. Loading, empty, and error are the cata
 
 ## Data contract
 
-Loads the run catalog and one `run.json` with its score table and horizon. A search loads one row per parameterization, ranked by the ranking metric. Seed repeats stay in `search_detail.csv` and feed the box plot. The active trial comes from `.active-trial`. Horizon and scatter of a materialized trial may sit in the catalog run or in `trials/trial-<n>`. SDOstream-clust writes clustering scores and, when `label_outliers` is on, the outlier scores of the same run.
+Loads the run catalog and one `run.json` with its score table and horizon. A designated run keeps the stored hyperparameters of that score table on its trial row. A search loads one row per parameterization, ranked by the ranking metric. Seed repeats stay in `search_detail.csv` and feed the box plot. The active trial comes from `.active-trial`. Horizon and scatter of a materialized trial may sit in the catalog run or in `trials/trial-<n>`. A designated run without a scatter keeps a later visualization under `trials/trial-1`. SDOstream-clust writes clustering scores and, when `label_outliers` is on, the outlier scores of the same run.
 
 ## Actions
 
-Filter by dataset, algorithm, task, place, report, and file. Choose one KPI for the horizon line. Open Visualization. Archive, restore, or delete. Append trials only on a search. The star on a trial row sets the active trial. The chart of the best trials belongs to Search space, not to this page.
+Filter by dataset, algorithm, task, place, report, and file. Choose one KPI for the horizon line. Open Visualization. A trial without a scatter replays the stored hyperparameters of that trial. Archive, restore, or delete. Append trials only on a search. The star on a trial row sets the active trial. The chart of the best trials belongs to Search space, not to this page.
 
 ## Validation
 

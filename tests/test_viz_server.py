@@ -543,5 +543,55 @@ class PareoValidateSpaceTests(unittest.TestCase):
         self.assertIn("validate-space ok", proc.stdout)
 
 
+class ReplayRunTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.tmp = tempfile.TemporaryDirectory()
+        self.out = Path(self.tmp.name) / "out"
+        self.run = self.out / "remote" / "9" / "runs" / "rialto"
+        self.run.mkdir(parents=True)
+        (self.run / "run.json").write_text(
+            json.dumps(
+                {
+                    "id": "rialto",
+                    "kind": "run",
+                    "parameters": {"k": "547", "x": "3", "e": "3", "chi_buffer": "1"},
+                }
+            )
+            + "\n",
+            encoding="utf-8",
+        )
+        (self.run / "scores.csv").write_text(
+            "file,k,x,t,chi,zeta,rho,target_sampling_rate,neutral_ratio,max_weight,"
+            "observe_neutral_ratio,observe_max_weight,outlier_ref_ratio,chi_buffer,e\n"
+            "external/rialto.arff,547,3,100,0.01,0.5,0.1,0.08,0.25,2,1,2,7.48,1,3\n",
+            encoding="utf-8",
+        )
+        self.patch = mock.patch.object(viz_server, "_OUT", self.out)
+        self.patch.start()
+
+    def tearDown(self) -> None:
+        self.patch.stop()
+        self.tmp.cleanup()
+
+    def test_viz_replay_fills_missing_k_from_the_stored_run(self) -> None:
+        body = {
+            "viz_only": True,
+            "out_dir": "remote/9/runs/rialto",
+            "specs": {key: {"include": True, "mode": "fixed", "value": ""} for key in viz_server.SPEC_VALUE_KEYS},
+        }
+        filled = viz_server.apply_replay_run(body)
+        self.assertEqual(filled["specs"]["k"]["value"], "547")
+        self.assertEqual(filled["specs"]["outlier_ref_ratio"]["value"], "7.48")
+
+    def test_search_replay_stays_on_search_csv(self) -> None:
+        body = {
+            "viz_only": True,
+            "replay_trial": {"report_id": "remote/9/runs/rialto", "trial": "1"},
+            "out_dir": "remote/9/runs/rialto",
+            "specs": {"k": {"value": ""}},
+        }
+        self.assertIs(viz_server.apply_replay_run(body), body)
+
+
 if __name__ == "__main__":
     unittest.main()
