@@ -10,16 +10,16 @@ View. Empty means no study under `out/pareo/`. Error covers a missing artifact. 
 
 ## Data contract
 
-A pull with `scripts/pull_pareo.sh <run-id>` writes `out/pareo/<run-id>/` with `global/` and `round-<k>/`. The report reads `merge_meta.json` for hypervolume and stop, `global/pareto_front_latest.csv`, `global/archive.csv`, and the last pulled round's `trials.csv` and `regions.csv`. Earlier successful rounds of the same scenario are pulled into the same folder when their titles match. A GitHub pull carries that study state without eval `run.json`. A trial opens its run id only when that folder still holds `run.json`, as on a local Pareo run. Without `run.json` the trial does not open an evaluation report. A later run report needs an optional raw artifact or a local re-eval.
+A pull with `scripts/pull_pareo.sh <run-id>` writes `out/pareo/<run-id>/` with `global/` and `round-<k>/`. The report reads `merge_meta.json` for hypervolume, stop, and `pareto_epsilon`, `global/pareto_front_latest.csv` for the study ε-front, `global/archive.csv`, and the last pulled round's `trials.csv` and `regions.csv`. Earlier successful rounds of the same scenario are pulled into the same folder when their titles match. A GitHub pull carries that study state without eval `run.json`. A trial opens its run id only when that folder still holds `run.json`, as on a local Pareo run. Without `run.json` the trial does not open an evaluation report. A later run report needs an optional raw artifact or a local re-eval.
 
 ## Actions
 
-Choose the study. Read hypervolume over rounds, the 2D front, the archive, stop reasons, timeout and fail share, and regions per round. Open a trial in Reports, runs only when that run's `run.json` is present. Turn a front point into a preset or fixed trial values.
+Choose the study. Read hypervolume over rounds, the 2D front, the archive, stop reasons, timeout and fail share, and regions per round. The scatter shows the exact Pareto front from the archive and the study ε-front from `pareto_front_latest.csv`. Open a trial in Reports, runs only when that run's `run.json` is present. Turn an exact-front point into fixed trial values: `params_json`, the dataset from `dataset_fingerprint`, and the study seeds.
 
 ## Validation
 
-The two axes are the study objectives. A point without a run id, or without `run.json`, does not open a run. The page does not recompute the front.
+The two axes are the study objectives. Objective senses come from the stored HV bounds, with `elapsed_s`, `k`, and `target_sampling_rate` as min when those bounds are missing. A point without a run id, or without `run.json`, does not open a run. The page does not recompute the ε-front. The exact front is the classical 2D nondominated set of the archive.
 
 ## Building blocks
 
-Study picker, line chart, 2D scatter, archive table, region table. No KPI choice per canvas.
+Study picker, line chart, 2D scatter, archive table, region table, front-point select. No KPI choice per canvas.

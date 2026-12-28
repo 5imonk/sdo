@@ -1666,6 +1666,34 @@ export async function mount(root, pageMode = "trial") {
     refreshPreview();
   }
 
+  function applyFrontPoint(point) {
+    let packed = {};
+    const raw = point?.params_json;
+    if (raw && typeof raw === "object" && !Array.isArray(raw)) packed = raw;
+    else if (typeof raw === "string" && raw.trim()) {
+      const parsed = JSON.parse(raw);
+      if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) packed = parsed;
+    }
+    const values = { ...point, ...packed };
+    for (const [key, value] of Object.entries(values)) {
+      if (value == null || typeof value === "object") continue;
+      const field = key.replaceAll("-", "_");
+      if (state.params.specs?.[field]) state.params.specs[field].value = String(value);
+      if (field in state.params) state.params[field] = String(value);
+    }
+    const seeds = String(point?.eval_seeds || "")
+      .split(";")
+      .map((item) => item.trim())
+      .filter(Boolean);
+    if (seeds[0] && "seed" in state.params) state.params.seed = seeds[0];
+    if (seeds.length && "n_repeats" in state.params) state.params.n_repeats = String(seeds.length);
+    applyStored(state.params);
+    const fingerprint = String(point?.dataset_fingerprint || "");
+    const path = fingerprint.includes(":") ? fingerprint.slice(fingerprint.indexOf(":") + 1) : "";
+    if (path && known.has(path)) setSelection([path]);
+    persist(false);
+  }
+
   function selectionScatterClass() {
     const selected = catalog.targets.filter((target) => state.selected.has(target.id));
     if (!selected.length) return null;
@@ -1948,23 +1976,17 @@ export async function mount(root, pageMode = "trial") {
     refreshPreview();
   }
   setSelection(store.selected.filter((id) => known.has(id)));
+  if (!store.form) applyScatterDefault(true);
+  ready = true;
   const front = sessionStorage.getItem("sdo-front-preset");
   if (front) {
     sessionStorage.removeItem("sdo-front-preset");
     try {
-      const point = JSON.parse(front);
-      for (const [key, value] of Object.entries(point)) {
-        const field = key.replaceAll("-", "_");
-        if (state.params.specs?.[field]) state.params.specs[field].value = String(value);
-        if (field in state.params) state.params[field] = String(value);
-      }
-      applyStored(state.params);
+      applyFrontPoint(JSON.parse(front));
     } catch {
       /* ignore a broken front point */
     }
   }
-  if (!store.form) applyScatterDefault(true);
-  ready = true;
   fillBranch().catch(() => {});
   fillPresets().catch(() => {});
   await refreshStatus();

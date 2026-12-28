@@ -432,6 +432,7 @@ export const HELP = {
   "pareo-n-repeats": "Number of eval seed subprocesses per Pareo trial. Default 5. Each subprocess runs --n-repeats 1; Pareo aggregates the per-seed rows per objective. Not the eval-internal repeat count anymore.",
   "pareo-compute-ts": "Off by default so ts stays empty. Turn on only when an objective needs ts.",
   "pareo-preset": "Lists saved Pareo parameterizations and loads the chosen one, including the file, objectives, search space, and study fields. A preset from another Evaluation mode does not appear here. Save writes the current page; if no preset is loaded, a dialog asks for the name. New clears the loaded name. Not the scenario file name.",
+  "pareo-front-point": "One point of the exact Pareto front from the archive. A mark ε means that point is also on the study ε-front. Use selected front point as trial values copies params_json, the dataset, and the study seeds into Trial.",
   "settings-data": "Folder of ARFF datasets. Default is ../data beside this checkout.",
   "settings-reports": "Folder of run, search, and experiment reports. Default is out/.",
   "settings-pareo": "Pareo checkout. Play writes scenarios under ci/scenarios of that tree.",

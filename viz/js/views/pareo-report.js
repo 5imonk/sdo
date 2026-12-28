@@ -1,5 +1,6 @@
 import { destroyChart, el, lineChart, scatterChart } from "../charts.js";
 import { loadCsv } from "../csv.js";
+import { paramLabel } from "../help.js";
 import { REPORT_MODES, viewTitle } from "../modes.js";
 
 let hvChart = null;
@@ -47,9 +48,10 @@ export async function mount(root) {
   const archiveHost = el("div", { className: "table-wrap" });
   const regionHost = el("div", { className: "table-wrap" });
   const stopNote = el("div", { className: "meta" });
+  const frontNote = el("div", { className: "meta" });
   root.append(
     el("div", { className: "chart-wrap" }, [el("h3", { text: "Hypervolume" }), el("div", { className: "plot" }, [hvCanvas])]),
-    el("div", { className: "chart-wrap" }, [el("h3", { text: "Front" }), el("div", { className: "plot" }, [frontCanvas])]),
+    el("div", { className: "chart-wrap" }, [el("h3", { text: "Front" }), frontNote, el("div", { className: "plot" }, [frontCanvas])]),
     stopNote,
     el("h3", { text: "Archive" }),
     archiveHost,
@@ -78,17 +80,31 @@ export async function mount(root) {
       : (front.headers || []).filter((key) => key !== "run_id" && key !== "status");
     const xKey = objectives[0];
     const yKey = objectives[1];
+    const senses = Array.isArray(study.objective_senses) && study.objective_senses.length >= 2
+      ? study.objective_senses
+      : ["max", "min"];
+    const exactRows = exactFront(archive.rows, xKey, yKey, senses);
+    const epsHashes = new Set(front.rows.map((row) => String(row.param_hash || "")));
     frontChart = scatterChart(frontCanvas.getContext("2d"), {
       datasets: [
         {
-          label: "Front",
+          label: "Exact front",
+          data: exactRows.map((row) => ({ x: Number(row[xKey]), y: Number(row[yKey]), run_id: row.run_id })),
+          pointRadius: 4,
+        },
+        {
+          label: "ε-front",
           data: front.rows.map((row) => ({ x: Number(row[xKey]), y: Number(row[yKey]), run_id: row.run_id })),
+          pointRadius: 7,
         },
       ],
       xTitle: xKey || "objective 1",
       yTitle: yKey || "objective 2",
       ySuggestedMax: null,
     });
+    const epsilon = Array.isArray(study.pareto_epsilon) ? study.pareto_epsilon : [0, 0];
+    const epsText = `ε ${formatNum(epsilon[0])}, ${formatNum(epsilon[1])}${study.epsilon_auto_active ? " (auto)" : ""}`;
+    frontNote.textContent = `Exact front ${exactRows.length} · ε-front ${front.rows.length} · ${epsText}. HV and stop use the ε-front.`;
     const statusRows = trials.rows.length ? trials.rows : archive.rows;
     const failed = statusRows.filter((row) => String(row.status || "").toLowerCase().includes("fail") || String(row.status || "").toLowerCase().includes("error") || String(row.status || "") === "invalid_metric" || String(row.status || "") === "invalid_params").length;
     const timed = statusRows.filter((row) => String(row.status || "").toLowerCase().includes("timeout")).length;
@@ -97,27 +113,70 @@ export async function mount(root) {
     const archiveKeys = ["run_id", "round_index", "status", xKey, yKey].filter(Boolean);
     archiveHost.replaceChildren(table(archive.rows, archiveKeys, Boolean(study.has_runs)));
     regionHost.replaceChildren(table(regions.rows, Object.keys(regions.rows[0] || { round: "", region: "" }), false));
-    let chosen = front.rows[0] || null;
+    const pickRows = exactRows.length ? exactRows : front.rows;
+    let chosen = pickRows[0] || null;
     const take = el("button", { type: "button", text: "Use selected front point as trial values" });
     take.addEventListener("click", () => {
       if (!chosen) return;
       sessionStorage.setItem("sdo-front-preset", JSON.stringify(chosen));
       location.hash = "#trial";
     });
-    if (front.rows.length) {
+    if (pickRows.length) {
       const pick = el("select");
-      front.rows.forEach((row, index) => {
-        pick.appendChild(el("option", { value: String(index), text: `Front point ${index + 1}` }));
+      pickRows.forEach((row, index) => {
+        const mark = epsHashes.has(String(row.param_hash || "")) ? " · ε" : "";
+        pick.appendChild(
+          el("option", {
+            value: String(index),
+            text: `Front point ${index + 1}: ${xKey} ${formatNum(row[xKey])}, ${yKey} ${formatNum(row[yKey])}${mark}`,
+          })
+        );
       });
       pick.addEventListener("change", () => {
-        chosen = front.rows[Number(pick.value)] || front.rows[0];
+        chosen = pickRows[Number(pick.value)] || pickRows[0];
       });
-      regionHost.appendChild(pick);
+      regionHost.appendChild(
+        el("div", { className: "control" }, [paramLabel("Front point", "pareo-front-point"), pick])
+      );
     }
     regionHost.appendChild(take);
   }
   select.addEventListener("change", show);
   await show();
+}
+
+function senseValue(value, sense) {
+  const number = Number(value);
+  return sense === "min" ? -number : number;
+}
+
+function dominates(left, right, xKey, yKey, senses) {
+  const lx = senseValue(left[xKey], senses[0]);
+  const ly = senseValue(left[yKey], senses[1]);
+  const rx = senseValue(right[xKey], senses[0]);
+  const ry = senseValue(right[yKey], senses[1]);
+  return lx >= rx && ly >= ry && (lx > rx || ly > ry);
+}
+
+function exactFront(rows, xKey, yKey, senses) {
+  const ok = (rows || []).filter((row) => {
+    const status = String(row.status || "ok").toLowerCase();
+    return status === "ok" && Number.isFinite(Number(row[xKey])) && Number.isFinite(Number(row[yKey]));
+  });
+  const front = ok.filter((row, index) => !ok.some((other, otherIndex) => otherIndex !== index && dominates(other, row, xKey, yKey, senses)));
+  const xSign = senses[0] === "min" ? 1 : -1;
+  const ySign = senses[1] === "min" ? 1 : -1;
+  return front.sort((left, right) => {
+    const dx = xSign * (Number(left[xKey]) - Number(right[xKey]));
+    if (dx) return dx;
+    return ySign * (Number(left[yKey]) - Number(right[yKey]));
+  });
+}
+
+function formatNum(value) {
+  const number = Number(value);
+  if (!Number.isFinite(number)) return "–";
+  return Math.abs(number) >= 1 ? number.toFixed(3) : number.toPrecision(4);
 }
 
 function table(rows, keys, linkRuns) {

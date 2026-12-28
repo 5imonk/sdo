@@ -128,11 +128,26 @@ class PareoStudyListTests(unittest.TestCase):
                 encoding="utf-8",
             )
             (study / "global" / "archive_meta.json").write_text(
-                json.dumps({"scenario_slug": "concept_drift"}),
+                json.dumps(
+                    {
+                        "scenario_slug": "concept_drift",
+                        "hv_bounds_min": [0.0, -2.0],
+                        "hv_bounds_max": [0.9, -1.0],
+                    }
+                ),
                 encoding="utf-8",
             )
             (study / "round-0" / "merge_meta.json").write_text(
-                json.dumps({"hv": 0.12, "stop_recommended": True, "stop_reasons": ["max_evals"], "n_ok": 128}),
+                json.dumps(
+                    {
+                        "hv": 0.12,
+                        "stop_recommended": True,
+                        "stop_reasons": ["max_evals"],
+                        "n_ok": 128,
+                        "pareto_epsilon": [0.0, 0.0],
+                        "epsilon_auto_active": False,
+                    }
+                ),
                 encoding="utf-8",
             )
             (study / "round-0" / "regions.csv").write_text("region_id,outcome\nr0,Neutral\n", encoding="utf-8")
@@ -152,6 +167,9 @@ class PareoStudyListTests(unittest.TestCase):
         self.assertEqual(item["archive"], "out/pareo/52107035919/global/archive.csv")
         self.assertEqual(item["regions"], "out/pareo/52107035919/round-0/regions.csv")
         self.assertEqual(item["objectives"], ["h_ami", "elapsed_s"])
+        self.assertEqual(item["objective_senses"], ["max", "min"])
+        self.assertEqual(item["pareto_epsilon"], [0.0, 0.0])
+        self.assertFalse(item["epsilon_auto_active"])
         self.assertEqual(item["hv_history"], [{"round": 0, "hv": 0.12}])
         self.assertIn("max_evals", item["stop"])
         self.assertIn("recommended", item["stop"])

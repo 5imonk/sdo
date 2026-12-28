@@ -1596,6 +1596,31 @@ def _pareo_front_objectives(front: Path, archive: Path) -> list[str]:
     return names[:2]
 
 
+_PAREO_MIN_OBJECTIVES = {"elapsed_s", "k", "target_sampling_rate"}
+
+
+def _pareo_objective_senses(
+    objectives: list[str],
+    bounds_min: object,
+    bounds_max: object,
+) -> list[str]:
+    senses = []
+    mins = bounds_min if isinstance(bounds_min, list) else []
+    maxs = bounds_max if isinstance(bounds_max, list) else []
+    for index, name in enumerate(objectives):
+        sense = "min" if name in _PAREO_MIN_OBJECTIVES else "max"
+        if index < len(mins) and index < len(maxs):
+            lo, hi = mins[index], maxs[index]
+            if isinstance(lo, (int, float)) and isinstance(hi, (int, float)):
+                # HV bounds are sense-flipped: a min objective lands below zero.
+                if hi < 0 or (lo < 0 and hi <= 0):
+                    sense = "min"
+                elif lo >= 0 and hi >= 0:
+                    sense = "max"
+        senses.append(sense)
+    return senses
+
+
 def _round_dirs(study: Path) -> list[tuple[int, Path]]:
     found = []
     for folder in study.glob("round-*"):
@@ -1620,6 +1645,7 @@ def describe_pareo_study(study: Path) -> dict | None:
     hv_history = []
     stop = ""
     n_ok = None
+    last_meta: dict = {}
     for index, folder in rounds:
         try:
             meta = json.loads((folder / "merge_meta.json").read_text(encoding="utf-8"))
@@ -1629,6 +1655,7 @@ def describe_pareo_study(study: Path) -> dict | None:
             continue
         hv_history.append({"round": index, "hv": meta.get("hv")})
         if index == last_index:
+            last_meta = meta
             reasons = meta.get("stop_reasons") or []
             if isinstance(reasons, list):
                 reason_text = ", ".join(str(item) for item in reasons if item)
@@ -1662,12 +1689,29 @@ def describe_pareo_study(study: Path) -> dict | None:
     except ValueError:
         return None
     objectives = _pareo_front_objectives(front, archive)
+    bounds_min = archive_meta.get("hv_bounds_min")
+    bounds_max = archive_meta.get("hv_bounds_max")
+    bounds_path = study / "global" / "hv_scale_bounds.json"
+    if (not isinstance(bounds_min, list) or not isinstance(bounds_max, list)) and bounds_path.is_file():
+        try:
+            bounds = json.loads(bounds_path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            bounds = {}
+        if isinstance(bounds, dict):
+            bounds_min = bounds.get("min")
+            bounds_max = bounds.get("max")
+    epsilon = last_meta.get("pareto_epsilon")
+    if not (isinstance(epsilon, list) and len(epsilon) >= 2):
+        epsilon = [0.0, 0.0]
     return {
         "id": study_id,
         "label": label,
         "scenario": scenario,
         "round_index": last_index,
         "objectives": objectives,
+        "objective_senses": _pareo_objective_senses(objectives, bounds_min, bounds_max),
+        "pareto_epsilon": [epsilon[0], epsilon[1]],
+        "epsilon_auto_active": bool(last_meta.get("epsilon_auto_active")),
         "hv_history": hv_history,
         "front": _repo_rel(front),
         "archive": _repo_rel(archive),
