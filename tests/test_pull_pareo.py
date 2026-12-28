@@ -70,6 +70,45 @@ class PullPareoHelpers(unittest.TestCase):
             self.assertTrue((dest / "global" / "archive.csv").is_file())
             self.assertFalse((dest / "pareo-state-round-0").exists())
 
+    def test_merge_later_round_overwrites_global(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            dest = root / "dest"
+            later = root / "later"
+            (dest / "global").mkdir(parents=True)
+            (dest / "round-0").mkdir()
+            (dest / "global" / "archive.csv").write_text("round0\n", encoding="utf-8")
+            (dest / "round-0" / "merge_meta.json").write_text("{}", encoding="utf-8")
+            (later / "global").mkdir(parents=True)
+            (later / "round-1").mkdir()
+            (later / "global" / "archive.csv").write_text("round1\n", encoding="utf-8")
+            (later / "round-1" / "merge_meta.json").write_text("{}", encoding="utf-8")
+            pull_pareo.merge_state(later, dest)
+            self.assertEqual((dest / "global" / "archive.csv").read_text(encoding="utf-8"), "round1\n")
+            self.assertTrue((dest / "round-0" / "merge_meta.json").is_file())
+            self.assertTrue((dest / "round-1" / "merge_meta.json").is_file())
+
+    def test_download_state_stages_before_merge(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            dest = Path(tmp) / "dest"
+            dest.mkdir()
+            (dest / "global").mkdir()
+            (dest / "global" / "archive.csv").write_text("round0\n", encoding="utf-8")
+
+            def fake_gh(args):
+                staging = Path(args[args.index("--dir") + 1])
+                self.assertNotEqual(staging, dest)
+                (staging / "global").mkdir()
+                (staging / "round-1").mkdir()
+                (staging / "global" / "archive.csv").write_text("round1\n", encoding="utf-8")
+                (staging / "round-1" / "merge_meta.json").write_text("{}", encoding="utf-8")
+                return ""
+
+            with mock.patch.object(pull_pareo, "run_gh", side_effect=fake_gh):
+                pull_pareo.download_state(12, 1, dest, "5imonk/pareo")
+            self.assertEqual((dest / "global" / "archive.csv").read_text(encoding="utf-8"), "round1\n")
+            self.assertTrue((dest / "round-1" / "merge_meta.json").is_file())
+
 
 class PareoStudyListTests(unittest.TestCase):
     def test_lists_pulled_study_from_out_pareo(self):

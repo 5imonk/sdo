@@ -10,6 +10,7 @@ import re
 import shutil
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -129,22 +130,37 @@ def flatten_state(dest: Path) -> None:
         folder.rmdir()
 
 
+def merge_state(src: Path, dest: Path) -> None:
+    dest.mkdir(parents=True, exist_ok=True)
+    for child in src.iterdir():
+        target = dest / child.name
+        if child.is_dir():
+            shutil.copytree(child, target, dirs_exist_ok=True)
+        else:
+            shutil.copy2(child, target)
+
+
 def download_state(run_id: int, round_index: int, dest: Path, repo: str) -> None:
     dest.mkdir(parents=True, exist_ok=True)
-    run_gh(
-        [
-            "run",
-            "download",
-            str(run_id),
-            "--repo",
-            repo,
-            "--name",
-            f"pareo-state-round-{round_index}",
-            "--dir",
-            str(dest),
-        ]
-    )
-    flatten_state(dest)
+    # gh run download refuses to overwrite existing files, and later rounds
+    # rewrite global/archive.csv. Extract into an empty staging dir first.
+    with tempfile.TemporaryDirectory() as tmp:
+        staging = Path(tmp)
+        run_gh(
+            [
+                "run",
+                "download",
+                str(run_id),
+                "--repo",
+                repo,
+                "--name",
+                f"pareo-state-round-{round_index}",
+                "--dir",
+                str(staging),
+            ]
+        )
+        flatten_state(staging)
+        merge_state(staging, dest)
 
 
 def write_pull_meta(dest: Path, payload: dict) -> None:
