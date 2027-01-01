@@ -1,3 +1,6 @@
+// Copyright (C) 2024-2026 Simon Konzett
+// SPDX-License-Identifier: LGPL-3.0-only
+
 /// DenStream summary. The point count `n` is not faded into itself on insert.
 /// The decay `2^(-λ Δt)` is applied only when the weight or the promotion test is read.
 /// The center and the radius cancel that factor, so they depend on the raw sums.

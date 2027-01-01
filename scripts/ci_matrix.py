@@ -1,4 +1,7 @@
 #!/usr/bin/env python3
+# Copyright (C) 2024-2026 Simon Konzett
+# SPDX-License-Identifier: LGPL-3.0-only
+
 """Build the GitHub Actions matrix for one scenario file.
 
 Prints a JSON object `{"include":[...]}`. When `GITHUB_OUTPUT` is set, also

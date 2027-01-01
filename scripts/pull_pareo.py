@@ -1,4 +1,7 @@
 #!/usr/bin/env python3
+# Copyright (C) 2024-2026 Simon Konzett
+# SPDX-License-Identifier: LGPL-3.0-only
+
 """Download a Pareo study state into out/pareo/<run-id>/ for the dashboard report."""
 
 from __future__ import annotations

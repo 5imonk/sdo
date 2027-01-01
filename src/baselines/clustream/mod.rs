@@ -1,3 +1,6 @@
+// Copyright (C) 2024-2026 Simon Konzett
+// SPDX-License-Identifier: LGPL-3.0-only
+
 //! CluStream without the pyramidal time frame.
 //!
 //! Micro-clusters are clustering-feature vectors with a timestamp mean and variance.

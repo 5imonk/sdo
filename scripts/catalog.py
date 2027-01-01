@@ -1,3 +1,6 @@
+# Copyright (C) 2024-2026 Simon Konzett
+# SPDX-License-Identifier: LGPL-3.0-only
+
 """Catalog of run, search, and experiment manifests."""
 
 from __future__ import annotations

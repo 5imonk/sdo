@@ -1,3 +1,6 @@
+// Copyright (C) 2024-2026 Simon Konzett
+// SPDX-License-Identifier: LGPL-3.0-only
+
 /** Eval flags shared by the run form and the command preview. */
 
 export const DEFAULTS = {

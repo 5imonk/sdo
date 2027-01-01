@@ -1,3 +1,6 @@
+// Copyright (C) 2024-2026 Simon Konzett
+// SPDX-License-Identifier: LGPL-3.0-only
+
 //! Experiment arms: fixed setups that share one hyperparameter sequence.
 
 use anyhow::{bail, Context, Result};

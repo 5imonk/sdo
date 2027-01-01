@@ -1,3 +1,6 @@
+// Copyright (C) 2024-2026 Simon Konzett
+// SPDX-License-Identifier: LGPL-3.0-only
+
 //! DBSTREAM: leaders with a fading weight, a shared-density graph, and connected components.
 //!
 //! The center steps toward a point by a Gaussian of bandwidth `clustering_threshold / 3`.

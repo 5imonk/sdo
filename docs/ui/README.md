@@ -2,7 +2,7 @@
 
 Each page below has the same six parts: purpose, modes and states, data contract, actions, validation, and shared building blocks.
 
-The navigation stays four areas: Evaluation, Reports, Visualization, Settings. Pareo report is a Reports chip.
+The navigation stays four areas: Evaluation, Reports, Visualization, Settings. Pareo report is a Reports chip. Under those links the nav shows the copyright, `LGPL-3.0-only`, that there is no warranty, and a link to `/LICENSE`.
 
 | Surface | Page |
 |---------|------|

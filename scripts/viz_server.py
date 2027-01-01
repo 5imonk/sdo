@@ -1,7 +1,10 @@
 #!/usr/bin/env python3
+# Copyright (C) 2024-2026 Simon Konzett
+# SPDX-License-Identifier: LGPL-3.0-only
+
 """Local dashboard for sdostream-clust-eval.
 
-Serves this repo (viz/ and out/) and starts one ``cargo run --release`` at a time.
+Serves this repo (viz/, out/, docs/, LICENSE, COPYING, NOTICE) and starts one ``cargo run --release`` at a time.
 Bind address is loopback only. Arguments are built here; nothing is passed through a shell.
 """
 
@@ -4150,6 +4153,9 @@ class Handler(SimpleHTTPRequestHandler):
         if path.startswith("/viz/"):
             self._serve_viz_static(path)
             return
+        if path in ("/LICENSE", "/COPYING", "/NOTICE"):
+            self._serve_repo_file(path[1:], no_store=True)
+            return
         if path.startswith("/docs/"):
             self._serve_repo_file(path[1:], no_store=True)
             return
@@ -4196,6 +4202,8 @@ class Handler(SimpleHTTPRequestHandler):
     def _send_file(self, file_path: Path, *, no_store: bool) -> None:
         size = file_path.stat().st_size
         ctype = self.guess_type(str(file_path))
+        if file_path.suffix == "" and file_path.name in {"LICENSE", "COPYING", "NOTICE"}:
+            ctype = "text/plain; charset=utf-8"
         self.send_response(200)
         self.send_header("Content-Type", ctype)
         self.send_header("Content-Length", str(size))

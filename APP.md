@@ -10,6 +10,8 @@ One binary, `sdostream-clust-eval`, evaluates stream clustering and pure outlier
 
 The default algorithm is **SDOstream-clust** (path dependency `../sdo`). `--task outlier` starts **SDOstream** without clustering and ranks `outlier-roc-auc` by default. The same CLI can instead score the baselines **DBSTREAM**, **DenStream**, and **CluStream** for clustering (`--baseline`). The app does not train the models as a library and does not change the library API.
 
+The binary and the dashboard are free software under `LGPL-3.0-only`. See [LICENSE](LICENSE) and [NOTICE](NOTICE).
+
 Input: `@data` with comma-separated floats, last column = class. A column named `time` or `timestamp` is the clock for SDOstream and SDOstream-clust and is not a feature. Without that column the index is `1 … n`. After load, each remaining feature column is min-max scaled to `[0, 1]`. Score point sets and label roles: [docs/protocol.md](docs/protocol.md). Cuts under `external/` come from the data tree (`providers/fetch.py`); the dashboard lists them when that folder exists.
 
 ## Three run kinds
@@ -57,7 +59,7 @@ Static dashboard, English, no npm. Server: `python3 scripts/viz_server.py` → `
 | `#viz` | Scatter film of a finished trial. Clustering shows observers and the cutoff. Outlier colors the score and marks ground-truth `−1`, without observers. Favorite KPIs come from that trial's score table. A trial without a scatter file stays empty. |
 | `#settings` | Paths, Pareo checkout, run defaults, KPI favorites, search and arm catalog, GitHub token, and the dispatch switch. The token is returned only as set or unset. |
 
-The navigation has four links: Evaluation, Reports, Visualization, Settings. The hashes above stay as modes of those four surfaces.
+The navigation has four links: Evaluation, Reports, Visualization, Settings. The hashes above stay as modes of those four surfaces. The nav also shows the copyright, `LGPL-3.0-only`, and a link to `/LICENSE`.
 
 The Evaluation forms use DatasetPicker, ParamEditor, and the add list. The target pictures are in [docs/ui/](docs/ui/README.md).
 

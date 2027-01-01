@@ -1,3 +1,6 @@
+// Copyright (C) 2024-2026 Simon Konzett
+// SPDX-License-Identifier: LGPL-3.0-only
+
 import { boxChart, colorAt, destroyChart, el, formatDuration, spanWantsLog } from "../charts.js";
 import { REPORT_MODES, viewTitle } from "../modes.js";
 import { loadCsv } from "../csv.js";

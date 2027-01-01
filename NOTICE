@@ -1,0 +1,44 @@
+sdostream-clust-eval
+Copyright (C) 2024-2026 Simon Konzett
+
+SPDX-License-Identifier: LGPL-3.0-only
+
+This program is free software: you can redistribute it and/or modify it
+under the terms of the GNU Lesser General Public License as published by
+the Free Software Foundation, version 3 of the License.
+
+This program is distributed in the hope that it will be useful, but
+WITHOUT ANY WARRANTY; without even the implied warranty of
+MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the GNU Lesser
+General Public License for more details.
+
+You should have received a copy of the GNU Lesser General Public License
+along with this program (see LICENSE). The GNU General Public License
+version 3, which the LGPL incorporates, is in COPYING. If not, see
+<https://www.gnu.org/licenses/>.
+
+The library this CLI evaluates lives in the sibling tree of
+https://github.com/5imonk/sdo (crates sdo, sdostream, sdostream-clust)
+and depends on mtree (https://github.com/5imonk/mtree). Both are
+LGPL-3.0-only.
+
+Origin
+------
+SDOstream-clust (streaming clustering on Sparse Data Observers) is the
+author's implementation. It was first published as the master's thesis
+code in https://github.com/CN-TU/pysdoclust-stream. This tree is a new
+implementation of that evaluation tooling, not a source port of that
+repository.
+
+SDOstream and the M-Tree follow the published algorithms and the
+reference repositories: Hartl, Iglesias, and Zseby, SDOstream (ESANN
+2020), and CN-TU/dSalmon (https://github.com/CN-TU/dSalmon, LGPL-3.0,
+Alexander Hartl). mtree grew out of the dSalmon M-Tree.
+
+The clustering baselines DBSTREAM, DenStream, and CluStream follow the
+behaviour exercised by River (https://github.com/online-ml/river,
+BSD-3-Clause). scripts/baseline_oracle.py runs River to write golden
+fixtures. River source is not shipped in this tree.
+
+The dashboard loads Chart.js 4.4.8 from jsDelivr (MIT License,
+Copyright (c) 2014-2024 Chart.js Contributors).

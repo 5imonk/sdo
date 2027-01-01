@@ -1,3 +1,6 @@
+// Copyright (C) 2024-2026 Simon Konzett
+// SPDX-License-Identifier: LGPL-3.0-only
+
 //! DenStream in the form exercised by the reference oracle.
 //!
 //! Time advances by one only every `stream_speed` points, and it starts at `-1`.

@@ -1,3 +1,6 @@
+# Copyright (C) 2024-2026 Simon Konzett
+# SPDX-License-Identifier: LGPL-3.0-only
+
 import csv
 import importlib
 import json

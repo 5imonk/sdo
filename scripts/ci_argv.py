@@ -1,4 +1,7 @@
 #!/usr/bin/env python3
+# Copyright (C) 2024-2026 Simon Konzett
+# SPDX-License-Identifier: LGPL-3.0-only
+
 """Print the eval argv for one matrix cell as a JSON list on stdout."""
 
 from __future__ import annotations

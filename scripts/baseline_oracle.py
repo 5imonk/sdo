@@ -1,4 +1,7 @@
 #!/usr/bin/env python3
+# Copyright (C) 2024-2026 Simon Konzett
+# SPDX-License-Identifier: LGPL-3.0-only
+
 """Run River clusterers and write golden JSON for the Rust baselines.
 
 Uses the virtualenv at ``.venv`` in the repository root. River is executed,

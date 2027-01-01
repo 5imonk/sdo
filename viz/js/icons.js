@@ -1,3 +1,6 @@
+// Copyright (C) 2024-2026 Simon Konzett
+// SPDX-License-Identifier: LGPL-3.0-only
+
 const NS = "http://www.w3.org/2000/svg";
 
 function svg(children) {

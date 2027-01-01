@@ -1,4 +1,7 @@
 #!/usr/bin/env python3
+# Copyright (C) 2024-2026 Simon Konzett
+# SPDX-License-Identifier: LGPL-3.0-only
+
 """Smoke the eval prepare-data helper against scenario paths and cuts."""
 
 from __future__ import annotations

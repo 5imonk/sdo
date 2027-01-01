@@ -1,3 +1,6 @@
+// Copyright (C) 2024-2026 Simon Konzett
+// SPDX-License-Identifier: LGPL-3.0-only
+
 use anyhow::{bail, Context, Result};
 use clap::{ArgAction, Parser, ValueEnum};
 use rand::Rng;
@@ -186,7 +189,7 @@ impl BaselineKind {
 #[derive(Parser, Debug, Clone)]
 #[command(
     name = "sdostream-clust-eval",
-    about = "Evaluate SDOstream-clust on ARFF stream datasets"
+    about = "Evaluate SDOstream-clust on ARFF stream datasets. LGPL-3.0-only."
 )]
 struct Args {
     /// Root directory of ARFF datasets (not copied into the repo).

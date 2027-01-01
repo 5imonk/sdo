@@ -1,3 +1,6 @@
+// Copyright (C) 2024-2026 Simon Konzett
+// SPDX-License-Identifier: LGPL-3.0-only
+
 /// Sample mean and the sum of squared deviations (`M2`).
 /// The reported variance divides by `n - 1`.
 #[derive(Clone, Debug)]

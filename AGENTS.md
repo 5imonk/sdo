@@ -53,6 +53,7 @@ Wall-clock Criterion runs and the phase profile live on `benches/standalone` (`.
 - Data lives outside the tree (default `--data-dir ../data`). Reports live under `out/` (gitignored): `runs/`, `searches/`, `experiments/`, and `pareo/`.
 - The dashboard (`viz/`), CLI help, README, and these instruction files are **English**. The thesis in `../sdo` stays German.
 - Do not commit secrets. Do not force-push `main`. Commit only when explicitly asked.
+- License: LGPL-3.0-only. `LICENSE`, `COPYING`, and `NOTICE` belong in this tree.
 
 ## Thesis
 

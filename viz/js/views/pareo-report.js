@@ -1,3 +1,6 @@
+// Copyright (C) 2024-2026 Simon Konzett
+// SPDX-License-Identifier: LGPL-3.0-only
+
 import { destroyChart, el, lineChart, scatterChart } from "../charts.js";
 import { loadCsv } from "../csv.js";
 import { paramLabel } from "../help.js";

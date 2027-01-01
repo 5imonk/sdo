@@ -1,3 +1,6 @@
+// Copyright (C) 2024-2026 Simon Konzett
+// SPDX-License-Identifier: LGPL-3.0-only
+
 /// One DBSTREAM leader: a center, a faded weight, and the time of the last edit.
 #[derive(Clone, Debug)]
 pub struct MicroCluster {

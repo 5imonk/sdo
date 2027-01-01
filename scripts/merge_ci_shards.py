@@ -1,4 +1,7 @@
 #!/usr/bin/env python3
+# Copyright (C) 2024-2026 Simon Konzett
+# SPDX-License-Identifier: LGPL-3.0-only
+
 """Merge shard outputs into one report tree.
 
 Each shard directory is a `--out-dir` tree. Detail rows are concatenated and

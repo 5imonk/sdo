@@ -1,3 +1,6 @@
+// Copyright (C) 2024-2026 Simon Konzett
+// SPDX-License-Identifier: LGPL-3.0-only
+
 import { mount as run, unmount as unmountRun } from "./views/run.js";
 import { mount as pareo, unmount as unmountPareo } from "./views/pareo.js";
 import { mount as results, unmount as unmountResults } from "./views/results.js";

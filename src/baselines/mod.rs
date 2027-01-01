@@ -1,3 +1,6 @@
+// Copyright (C) 2024-2026 Simon Konzett
+// SPDX-License-Identifier: LGPL-3.0-only
+
 //! Stream-clustering baselines used to compare against SDOstream-clust.
 //! Each procedure lives in its own folder. They share the trait and the Euclidean distance.
 

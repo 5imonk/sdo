@@ -1,3 +1,6 @@
+// Copyright (C) 2024-2026 Simon Konzett
+// SPDX-License-Identifier: LGPL-3.0-only
+
 //! Early stop for TPE and DE. `--n-trials` stays the maximum number of completed trials.
 
 /// Scores at or above `ceiling - CEILING_EPS` count as the KPI maximum.

@@ -1,3 +1,6 @@
+// Copyright (C) 2024-2026 Simon Konzett
+// SPDX-License-Identifier: LGPL-3.0-only
+
 //! Search space for DBSTREAM, DenStream, and CluStream.
 //!
 //! Unspecified CLI values become the first ranges from the thesis hyperparameter table.

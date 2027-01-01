@@ -2,7 +2,7 @@
 name = "sdostream-clust-eval"
 version = "0.1.0"
 edition = "2021"
-license = "LGPL-3.0"
+license = "LGPL-3.0-only"
 description = "Evaluate SDOstream-clust on ARFF stream datasets"
 publish = false
 

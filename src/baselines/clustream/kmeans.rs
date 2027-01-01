@@ -1,3 +1,6 @@
+// Copyright (C) 2024-2026 Simon Konzett
+// SPDX-License-Identifier: LGPL-3.0-only
+
 use crate::baselines::distance::euclidean;
 
 /// Incremental k-means. Each accepted point mixes into the nearest center with weight `halflife`:

@@ -1,3 +1,6 @@
+// Copyright (C) 2024-2026 Simon Konzett
+// SPDX-License-Identifier: LGPL-3.0-only
+
 import { barChart, boxChart, destroyChart, el, lineChart } from "../charts.js";
 import { REPORT_MODES, viewTitle } from "../modes.js";
 import { CLUSTREAM_FIELDS, DBSTREAM_FIELDS, DENSTREAM_FIELDS, HELP, paramLine } from "../params.js";

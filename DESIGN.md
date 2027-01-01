@@ -7,6 +7,7 @@ A new control or a later redesign is recorded here first. The code follows this 
 | Element | Purpose | Where it sits |
 |---------|---------|----------------|
 | `nav` with `nav-link` | The four areas Evaluation, Reports, Visualization, Settings. A task does not get a fifth area. | `viz/index.html` |
+| `license-note` | Copyright, `LGPL-3.0-only`, no warranty, and a link to `/LICENSE`. Not a fifth nav area. | Bottom of `nav` in `viz/index.html` |
 | `view-header`, `title-row`, `h2`, `header-actions` | Page title, mode chips beside it, start and stop on the right. | Every view |
 | `chip`, `place-chip` | A few mutually exclusive modes. | Mode chips in the title row, including Pareo beside Trial, Analysis, Search, and Experiment; log/list on search fields |
 | `primary icon-btn`, `danger icon-btn` | The one primary action and the cancel. | Start and stop. Local/Remote sits in `header-actions`, to the left of those buttons. Pareo has no Local place and no stop: play writes the scenario and opens Commands. With a token and dispatch on, play asks before it may call `gh`. Commands does not dispatch. |
