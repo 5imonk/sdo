@@ -33,7 +33,11 @@ Reuse or start `python3 scripts/viz_server.py`. Open the hash of the form under 
 | Search | `#optimizer` | [evaluation-search.md](../../../docs/ui/evaluation-search.md) |
 | Experiment | `#experiment` | [evaluation-experiment.md](../../../docs/ui/evaluation-experiment.md) |
 | Pareo | `#pareo` | [evaluation-pareo.md](../../../docs/ui/evaluation-pareo.md) |
-| Settings | `#settings` | [settings.md](../../../docs/ui/settings.md) |
+| Settings, Workplace | `#settings` | [settings.md](../../../docs/ui/settings.md) |
+| Settings, Defaults | `#settings-defaults` | [settings.md](../../../docs/ui/settings.md) |
+| Settings, Display | `#settings-display` | [settings.md](../../../docs/ui/settings.md) |
+| Settings, Remote | `#settings-remote` | [settings.md](../../../docs/ui/settings.md) |
+| Settings, Catalog | `#settings-catalog` | [settings.md](../../../docs/ui/settings.md) |
 | Reports, runs | `#results` | [reports-runs.md](../../../docs/ui/reports-runs.md) |
 | Reports, experiments | `#experiments` | [reports-experiments.md](../../../docs/ui/reports-experiments.md) |
 | Reports, search space | `#searchspace` | [reports-searchspace.md](../../../docs/ui/reports-searchspace.md) |
@@ -71,7 +75,7 @@ Run the passes that the change can affect. Use the current form state; restore a
 - Run bar: Save (name dialog when none is loaded), load, New (clears only the loaded name), Delete with confirm. A run configuration from another Evaluation mode does not appear. Loading a run configuration may switch Local or Remote and leaves fixed algorithm values.
 - Algorithm bar in the Parameters panel: Save, load, New, Delete with confirm. The list shows configurations of that algorithm, including one saved on another Evaluation mode. Loading does not change place, datasets, protocol, or search space. Experiment has one Algorithm bar per selected algorithm, inside that algorithm's Parameters panel.
 - Reports, Pareo: Use selected front point as trial values writes only the sdostream-c parameters. Trial keeps its place, datasets, and seeds.
-- Settings Save writes paths and catalog. Favorite stars save on click.
+- Settings Save writes the fields of the open chip. Workplace Save does not change favorites. Favorite stars on Display save on click. Catalog uses Save catalog.
 - Local Start enables Stop and writes the log dock. Stop cancels. A finished trial can open Reports.
 - Confirm modals: overwrite, delete, new seeds, dispatch. Cancel and overlay click leave the form unchanged.
 

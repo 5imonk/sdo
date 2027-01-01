@@ -16,7 +16,11 @@ The navigation stays four areas: Evaluation, Reports, Visualization, Settings. P
 | Reports, search space | [reports-searchspace.md](reports-searchspace.md) |
 | Reports, Pareo | [reports-pareo.md](reports-pareo.md) |
 | Visualization | [visualization-observer.md](visualization-observer.md) |
-| Settings | [settings.md](settings.md) |
+| Settings, Workplace | [settings.md](settings.md) |
+| Settings, Defaults | [settings.md](settings.md) |
+| Settings, Display | [settings.md](settings.md) |
+| Settings, Remote | [settings.md](settings.md) |
+| Settings, Catalog | [settings.md](settings.md) |
 
 ## Shared building blocks
 

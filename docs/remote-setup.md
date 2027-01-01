@@ -11,7 +11,7 @@ The dashboard can dispatch a workflow only when Settings allow it and a token is
 
 ## Store it
 
-1. Open Settings in the dashboard.
+1. Open Settings, Remote in the dashboard.
 2. Paste the token. Enable dispatch only if this machine should start workflows.
 3. Save. The server writes `.dashboard.json` with mode `0600`. The file is gitignored.
 4. The settings response says whether a token is set. It never returns the token.

@@ -27,9 +27,17 @@ const ROUTES = {
   viz,
   searchspace,
   experiments,
-  settings,
+  settings: settingsPage("settings"),
+  "settings-defaults": settingsPage("settings-defaults"),
+  "settings-display": settingsPage("settings-display"),
+  "settings-remote": settingsPage("settings-remote"),
+  "settings-catalog": settingsPage("settings-catalog"),
   "pareo-report": pareoReport,
 };
+
+function settingsPage(mode) {
+  return (root) => settings(root, mode);
+}
 
 function runPage(mode) {
   return (root) => run(root, mode);

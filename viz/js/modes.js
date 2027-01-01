@@ -20,7 +20,13 @@ export const REPORT_MODES = [
 
 export const VIZ_MODES = [["viz", "Observer"]];
 
-export const SETTINGS_MODES = [["settings", "Paths"]];
+export const SETTINGS_MODES = [
+  ["settings", "Workplace"],
+  ["settings-defaults", "Defaults"],
+  ["settings-display", "Display"],
+  ["settings-remote", "Remote"],
+  ["settings-catalog", "Catalog"],
+];
 
 const SECTION = {
   trial: "trial",
@@ -36,6 +42,10 @@ const SECTION = {
   "pareo-report": "results",
   viz: "viz",
   settings: "settings",
+  "settings-defaults": "settings",
+  "settings-display": "settings",
+  "settings-remote": "settings",
+  "settings-catalog": "settings",
 };
 
 export function sectionHash(hash) {

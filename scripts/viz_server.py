@@ -4769,24 +4769,26 @@ class Handler(SimpleHTTPRequestHandler):
                     out.mkdir(parents=True, exist_ok=True)
                     check_optional_settings_paths(body.get("pareo_root"), body.get("eval_binary"))
                     favorites = body.get("kpi_favorites")
-                    extra = {
-                        "dispatch": body.get("dispatch"),
-                        "param_catalog": body.get("param_catalog"),
-                        "pareo_root": body.get("pareo_root"),
-                        "eval_binary": body.get("eval_binary"),
-                        "default_metric_cluster": body.get("default_metric_cluster"),
-                        "default_metric_outlier": body.get("default_metric_outlier"),
-                        "remote_repos": body.get("remote_repos"),
-                        "default_branch": body.get("default_branch"),
-                        "chart_default": body.get("chart_default"),
-                        "log_dock": body.get("log_dock"),
-                        "archive_default": body.get("archive_default"),
-                        "seed": body.get("seed"),
-                        "n_repeats": body.get("n_repeats"),
-                        "place": body.get("place"),
-                    }
-                    if "github_token" in body:
-                        extra["github_token"] = body.get("github_token")
+                    extra = {}
+                    for key in (
+                        "dispatch",
+                        "param_catalog",
+                        "pareo_root",
+                        "eval_binary",
+                        "default_metric_cluster",
+                        "default_metric_outlier",
+                        "remote_repos",
+                        "default_branch",
+                        "chart_default",
+                        "log_dock",
+                        "archive_default",
+                        "seed",
+                        "n_repeats",
+                        "place",
+                        "github_token",
+                    ):
+                        if key in body:
+                            extra[key] = body.get(key)
                     save_settings(
                         data,
                         out,

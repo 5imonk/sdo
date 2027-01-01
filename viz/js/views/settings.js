@@ -22,6 +22,14 @@ const STAR =
 
 const ARM_FLAGS = new Set(ARM_FIELDS.map((field) => String(field.key).replaceAll("_", "-")));
 
+const MODE_META = {
+  settings: "Data catalog, report folder, Pareo checkout, and eval binary.",
+  "settings-defaults": "Ranking, seed, repeats, and place for a fresh Evaluation form.",
+  "settings-display": "Chart default, log dock, archive, and the KPIs shown on reports and visualization.",
+  "settings-remote": "GitHub repositories, default branch, token, and dispatch.",
+  "settings-catalog": "Which parameters an algorithm offers for search or as an arm.",
+};
+
 function pathRow(label, helpKey, input) {
   const browse = el("button", { type: "button", text: "Browse" });
   browse.addEventListener("click", async () => {
@@ -38,12 +46,17 @@ function fieldTopic(algorithm, name) {
   return algorithm;
 }
 
-export async function mount(root) {
+function knownMode(mode) {
+  return SETTINGS_MODES.some(([hash]) => hash === mode) ? mode : "settings";
+}
+
+export async function mount(root, mode = "settings") {
+  const active = knownMode(mode);
   root.appendChild(
     el("div", { className: "view-header" }, [
       el("div", { className: "title-stack" }, [
-        viewTitle("Settings", SETTINGS_MODES, "settings"),
-        el("div", { className: "meta", text: "Data catalog, report folder, and the KPIs shown on reports and visualization." }),
+        viewTitle("Settings", SETTINGS_MODES, active),
+        el("div", { className: "meta", text: MODE_META[active] }),
       ]),
     ])
   );
@@ -54,102 +67,141 @@ export async function mount(root) {
     data_dir: current.data_dir || "",
     out_dir: current.out_dir || "",
   };
+  if (active === "settings") renderWorkplace(root, current, stored);
+  else if (active === "settings-defaults") renderDefaults(root, current, stored);
+  else if (active === "settings-display") renderDisplay(root, current, stored);
+  else if (active === "settings-remote") renderRemote(root, current, stored);
+  else await renderCatalog(root, current, stored);
+}
+
+function saveBar(note) {
+  const save = el("button", { type: "button", className: "primary", text: "Save" });
+  return { save, row: el("div", { className: "row-actions" }, [save]), note };
+}
+
+async function postAndNote(note, body, onOk) {
+  note.textContent = "";
+  note.className = "meta";
+  const response = await postSettings(body);
+  const payload = await response.json().catch(() => ({}));
+  if (!response.ok) {
+    note.className = "msg warn";
+    note.textContent = payload.error || "Save failed.";
+    return null;
+  }
+  if (onOk) onOk(payload);
+  note.textContent = "Saved.";
+  return payload;
+}
+
+function renderWorkplace(root, current, stored) {
   const dataInput = el("input", { type: "text", className: "path-input", value: stored.data_dir });
   const outInput = el("input", { type: "text", className: "path-input", value: stored.out_dir });
   const pareoInput = el("input", { type: "text", className: "path-input", value: current.pareo_root || "" });
   const binaryInput = el("input", { type: "text", className: "path-input", value: current.eval_binary || "" });
-  const metricCluster = el("input", { type: "text", value: current.default_metric_cluster || "ari" });
-  const metricOutlier = el("input", { type: "text", value: current.default_metric_outlier || "outlier-roc-auc" });
-  const remoteRepos = el("input", { type: "text", value: (current.remote_repos || ["5imonk/sdo"]).join(", ") });
-  const defaultBranch = el("input", { type: "text", value: current.default_branch || "eval/standalone" });
-  const chartDefault = el("input", { type: "text", value: current.chart_default || "horizon" });
-  const seedDefault = el("input", { type: "text", value: current.seed || "0" });
-  const repeatsDefault = el("input", { type: "text", value: current.n_repeats || "1" });
-  const placeDefault = el("input", { type: "text", value: current.place || "local" });
-  const logDockBox = el("input", { type: "checkbox" });
-  logDockBox.checked = current.log_dock !== false;
-  const archiveBox = el("input", { type: "checkbox" });
-  archiveBox.checked = current.archive_default === true;
-  const tokenInput = el("input", {
-    type: "password",
-    className: "path-input",
-    value: "",
-    placeholder: current.token_set ? "Token is set" : "Paste a GitHub token",
-  });
-  const dispatchBox = el("input", { type: "checkbox" });
-  dispatchBox.checked = current.dispatch === true;
-  const clearToken = el("button", { type: "button", text: "Clear token" });
-  const pathNote = el("div", { className: "meta" });
-  const save = el("button", { type: "button", className: "primary", text: "Save" });
+  const note = el("div", { className: "meta" });
+  const { save, row } = saveBar(note);
   save.addEventListener("click", async () => {
-    pathNote.textContent = "";
-    pathNote.className = "meta";
-    const response = await postSettings({
-      data_dir: dataInput.value.trim(),
-      out_dir: outInput.value.trim(),
-      kpi_favorites: favoritePayload(),
-      github_token: tokenInput.value.trim() || undefined,
-      dispatch: dispatchBox.checked,
-      pareo_root: pareoInput.value.trim(),
-      eval_binary: binaryInput.value.trim(),
-      default_metric_cluster: metricCluster.value.trim(),
-      default_metric_outlier: metricOutlier.value.trim(),
-      remote_repos: remoteRepos.value.split(",").map((item) => item.trim()).filter(Boolean),
-      default_branch: defaultBranch.value.trim(),
-      chart_default: chartDefault.value.trim(),
-      seed: seedDefault.value.trim(),
-      n_repeats: repeatsDefault.value.trim(),
-      place: placeDefault.value.trim(),
-      log_dock: logDockBox.checked,
-      archive_default: archiveBox.checked,
-    });
-    const body = await response.json().catch(() => ({}));
-    if (!response.ok) {
-      pathNote.className = "msg warn";
-      pathNote.textContent = body.error || "Save failed.";
-      return;
-    }
-    stored.data_dir = body.data_dir || dataInput.value;
-    stored.out_dir = body.out_dir || outInput.value;
-    dataInput.value = stored.data_dir;
-    outInput.value = stored.out_dir;
-    applyFavorites(body.kpi_favorites);
-    clearFavoriteCache();
-    setLogDockWanted(body.log_dock !== false);
-    pathNote.textContent = "Saved.";
+    await postAndNote(
+      note,
+      {
+        data_dir: dataInput.value.trim(),
+        out_dir: outInput.value.trim(),
+        pareo_root: pareoInput.value.trim(),
+        eval_binary: binaryInput.value.trim(),
+      },
+      (body) => {
+        stored.data_dir = body.data_dir || dataInput.value;
+        stored.out_dir = body.out_dir || outInput.value;
+        dataInput.value = stored.data_dir;
+        outInput.value = stored.out_dir;
+        pareoInput.value = body.pareo_root || "";
+        binaryInput.value = body.eval_binary || "";
+      }
+    );
   });
-  const logDockLabel = el("label", { className: "radio" }, [logDockBox, "Log dock"]);
-  bindHelp(logDockLabel, "settings-log-dock");
-  const archiveLabel = el("label", { className: "radio" }, [archiveBox, "Show archive by default"]);
-  bindHelp(archiveLabel, "settings-archive");
-  const dispatchLabel = el("label", { className: "radio" }, [dispatchBox, "Dispatch workflows"]);
-  bindHelp(dispatchLabel, "settings-dispatch");
   root.appendChild(
     el("div", { className: "panel stack" }, [
       pathRow("Data", "settings-data", dataInput),
       pathRow("Reports", "settings-reports", outInput),
       pathRow("Pareo", "settings-pareo", pareoInput),
       pathRow("Eval binary", "settings-binary", binaryInput),
+      row,
+      note,
+    ])
+  );
+}
+
+function renderDefaults(root, current, stored) {
+  const metricCluster = el("input", { type: "text", value: current.default_metric_cluster || "ari" });
+  const metricOutlier = el("input", { type: "text", value: current.default_metric_outlier || "outlier-roc-auc" });
+  const seedDefault = el("input", { type: "text", value: current.seed || "0" });
+  const repeatsDefault = el("input", { type: "text", value: current.n_repeats || "1" });
+  const placeDefault = el("input", { type: "text", value: current.place || "local" });
+  const note = el("div", { className: "meta" });
+  const { save, row } = saveBar(note);
+  save.addEventListener("click", async () => {
+    await postAndNote(note, {
+      data_dir: stored.data_dir,
+      out_dir: stored.out_dir,
+      default_metric_cluster: metricCluster.value.trim(),
+      default_metric_outlier: metricOutlier.value.trim(),
+      seed: seedDefault.value.trim(),
+      n_repeats: repeatsDefault.value.trim(),
+      place: placeDefault.value.trim(),
+    });
+  });
+  root.appendChild(
+    el("div", { className: "panel stack" }, [
       el("div", { className: "control" }, [paramLabel("Default ranking, clustering", "settings-metric-cluster"), metricCluster]),
       el("div", { className: "control" }, [paramLabel("Default ranking, outlier", "settings-metric-outlier"), metricOutlier]),
-      el("div", { className: "control" }, [paramLabel("Remote repos", "settings-remote-repos"), remoteRepos]),
-      el("div", { className: "control" }, [paramLabel("Default branch", "settings-branch"), defaultBranch]),
-      el("div", { className: "control" }, [paramLabel("Chart default", "settings-chart"), chartDefault]),
       el("div", { className: "control" }, [paramLabel("Default seed", "settings-seed"), seedDefault]),
       el("div", { className: "control" }, [paramLabel("Default repeats", "settings-repeats"), repeatsDefault]),
       el("div", { className: "control" }, [paramLabel("Default place", "settings-place"), placeDefault]),
-      logDockLabel,
-      archiveLabel,
-      el("div", { className: "path-row" }, [paramLabel("Token", "settings-token"), tokenInput, clearToken]),
-      dispatchLabel,
-      el("div", { className: "meta" }, [
-        el("a", { href: "/docs/remote-setup.md", text: "Remote setup" }),
-      ]),
-      el("div", { className: "row-actions" }, [save]),
-      pathNote,
+      row,
+      note,
     ])
   );
+}
 
+function renderDisplay(root, current, stored) {
+  const chartDefault = el("input", { type: "text", value: current.chart_default || "horizon" });
+  const logDockBox = el("input", { type: "checkbox" });
+  logDockBox.checked = current.log_dock !== false;
+  const archiveBox = el("input", { type: "checkbox" });
+  archiveBox.checked = current.archive_default === true;
+  const note = el("div", { className: "meta" });
+  const { save, row } = saveBar(note);
+  const logDockLabel = el("label", { className: "radio" }, [logDockBox, "Log dock"]);
+  bindHelp(logDockLabel, "settings-log-dock");
+  const archiveLabel = el("label", { className: "radio" }, [archiveBox, "Show archive by default"]);
+  bindHelp(archiveLabel, "settings-archive");
+  save.addEventListener("click", async () => {
+    await postAndNote(
+      note,
+      {
+        data_dir: stored.data_dir,
+        out_dir: stored.out_dir,
+        chart_default: chartDefault.value.trim(),
+        log_dock: logDockBox.checked,
+        archive_default: archiveBox.checked,
+      },
+      (body) => setLogDockWanted(body.log_dock !== false)
+    );
+  });
+  root.appendChild(
+    el("div", { className: "panel stack" }, [
+      el("div", { className: "control" }, [paramLabel("Chart default", "settings-chart"), chartDefault]),
+      logDockLabel,
+      archiveLabel,
+      row,
+      note,
+    ])
+  );
+  renderFavorites(root, current, stored);
+}
+
+function renderFavorites(root, current, stored) {
   const picked = normalizeFavorites(current.kpi_favorites);
   const stars = [];
   const favoriteNote = el("div", { className: "meta" });
@@ -263,7 +315,79 @@ export async function mount(root) {
       favoriteNote,
     ])
   );
+}
 
+function renderRemote(root, current, stored) {
+  const remoteRepos = el("input", { type: "text", value: (current.remote_repos || ["5imonk/sdo"]).join(", ") });
+  const defaultBranch = el("input", { type: "text", value: current.default_branch || "eval/standalone" });
+  const tokenInput = el("input", {
+    type: "password",
+    className: "path-input",
+    value: "",
+    placeholder: current.token_set ? "Token is set" : "Paste a GitHub token",
+  });
+  const dispatchBox = el("input", { type: "checkbox" });
+  dispatchBox.checked = current.dispatch === true;
+  const clearToken = el("button", { type: "button", text: "Clear token" });
+  const note = el("div", { className: "meta" });
+  const { save, row } = saveBar(note);
+  const dispatchLabel = el("label", { className: "radio" }, [dispatchBox, "Dispatch workflows"]);
+  bindHelp(dispatchLabel, "settings-dispatch");
+  save.addEventListener("click", async () => {
+    const body = {
+      data_dir: stored.data_dir,
+      out_dir: stored.out_dir,
+      remote_repos: remoteRepos.value.split(",").map((item) => item.trim()).filter(Boolean),
+      default_branch: defaultBranch.value.trim(),
+      dispatch: dispatchBox.checked,
+    };
+    if (tokenInput.value.trim()) body.github_token = tokenInput.value.trim();
+    await postAndNote(note, body, (payload) => {
+      tokenInput.value = "";
+      tokenInput.placeholder = payload.token_set ? "Token is set" : "Paste a GitHub token";
+    });
+  });
+  clearToken.addEventListener("click", async () => {
+    tokenInput.value = "";
+    const response = await postSettings({
+      data_dir: stored.data_dir,
+      out_dir: stored.out_dir,
+      github_token: "",
+      dispatch: false,
+    });
+    if (!response.ok) {
+      const payload = await response.json().catch(() => ({}));
+      note.className = "msg warn";
+      note.textContent = payload.error || "Save failed.";
+      return;
+    }
+    dispatchBox.checked = false;
+    tokenInput.placeholder = "Paste a GitHub token";
+    note.className = "meta";
+    note.textContent = "Token cleared.";
+  });
+  root.appendChild(
+    el("div", { className: "panel stack" }, [
+      el("h3", { text: "Target" }),
+      el("div", { className: "control" }, [paramLabel("Remote repos", "settings-remote-repos"), remoteRepos]),
+      el("div", { className: "control" }, [paramLabel("Default branch", "settings-branch"), defaultBranch]),
+    ])
+  );
+  root.appendChild(
+    el("div", { className: "panel stack" }, [
+      el("h3", { text: "Access" }),
+      el("div", { className: "path-row" }, [paramLabel("Token", "settings-token"), tokenInput, clearToken]),
+      dispatchLabel,
+      el("div", { className: "meta" }, [
+        el("a", { href: "/docs/remote-setup.md", text: "Remote setup" }),
+      ]),
+      row,
+      note,
+    ])
+  );
+}
+
+async function renderCatalog(root, current, stored) {
   const schemaRes = await fetch("/api/schema");
   const schema = schemaRes.ok ? await schemaRes.json() : { algorithms: [] };
   const catalogNote = el("div", { className: "meta" });
@@ -353,25 +477,14 @@ export async function mount(root) {
   }
   const saveCatalog = el("button", { type: "button", text: "Save catalog" });
   saveCatalog.addEventListener("click", async () => {
+    catalogNote.textContent = "";
+    catalogNote.className = "meta";
     const response = await postSettings({
       data_dir: stored.data_dir,
       out_dir: stored.out_dir,
-      kpi_favorites: favoritePayload(),
       param_catalog: storedCatalog,
-      dispatch: dispatchBox.checked,
     });
     catalogNote.textContent = response.ok ? "Catalog saved." : "Catalog save failed.";
-  });
-  clearToken.addEventListener("click", async () => {
-    tokenInput.value = "";
-    await postSettings({
-      data_dir: stored.data_dir,
-      out_dir: stored.out_dir,
-      github_token: "",
-      dispatch: false,
-    });
-    dispatchBox.checked = false;
-    tokenInput.placeholder = "Paste a GitHub token";
   });
   root.appendChild(
     el("div", { className: "panel stack" }, [

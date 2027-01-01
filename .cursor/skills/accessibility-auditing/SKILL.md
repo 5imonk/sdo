@@ -31,7 +31,7 @@ The four nav areas are Evaluation, Reports, Visualization, Settings.
 | Evaluation | `#trial`, `#random`, `#optimizer`, `#experiment`, `#pareo` |
 | Reports | `#results`, `#experiments`, `#searchspace`, `#pareo-report` |
 | Visualization | `#viz` |
-| Settings | `#settings` |
+| Settings | `#settings`, `#settings-defaults`, `#settings-display`, `#settings-remote`, `#settings-catalog` |
 
 Take `browser_snapshot` before every click. Prefer snapshot refs over coordinates.
 

@@ -2,11 +2,19 @@
 
 ## Purpose
 
-Set the workplace and the display. Fixed algorithm values stay in ParamEditor and algorithm configurations. How a page runs stays in the run configuration. The license notice stays in the nav, not on this page. A fresh Evaluation form without stored page state reads seed, repeats, place, and the default ranking metric from this page. Reports opens Horizon or the score charts from the chart default.
+Set the workplace, the start defaults, the display, remote access, and the search and arm catalog. Fixed algorithm values stay in ParamEditor and algorithm configurations. How a page runs stays in the run configuration. The license notice stays in the nav, not on this page. A fresh Evaluation form without stored page state reads seed, repeats, place, and the default ranking metric from Defaults. Reports opens Horizon or the score charts from the chart default on Display.
 
 ## Modes and states
 
-Edit. Save writes paths, the catalog, chart default, log dock, archive default, seed, repeats, and place. Favorites save on each star. Loading reads the stored settings. Error keeps the previous values. The token field never redisplays the secret. Save without a new token keeps the stored token. Clear token removes it.
+Five chips beside the Settings title. `#settings` opens Workplace. The other hashes are `#settings-defaults`, `#settings-display`, `#settings-remote`, and `#settings-catalog`. Each chip shows only that surface. Edit. Save writes the fields of the open chip. Favorites save on each star. Catalog uses Save catalog. Loading reads the stored settings. Error keeps the previous values. The token field never redisplays the secret. Save without a new token keeps the stored token. Clear token removes it. Unsaved edits on another chip are discarded on a chip change.
+
+| Chip | Hash | Surface |
+|------|------|---------|
+| Workplace | `#settings` | Data, reports, Pareo checkout, eval binary |
+| Defaults | `#settings-defaults` | Default ranking per task, seed, repeats, place |
+| Display | `#settings-display` | Chart default, log dock, archive default, KPI favorites |
+| Remote | `#settings-remote` | Remote repos, default branch, token, dispatch |
+| Catalog | `#settings-catalog` | Search and arm catalog |
 
 ## Data contract
 
@@ -14,7 +22,7 @@ Loads and stores data path, report path, Pareo checkout, eval binary, favorites,
 
 ## Actions
 
-Browse a folder. Save. Star a favorite. Narrow which parameters an algorithm offers for search or as an arm, with a default range or list when Search is on. Paste or clear a token. Open the remote setup notes.
+Workplace: browse a folder and Save. Defaults: Save the start defaults. Display: Save chart, log dock, and archive; star a favorite. Remote: paste or clear a token, set dispatch, Save. Open the remote setup notes. Catalog: narrow which parameters an algorithm offers for search or as an arm, with a default range or list when Search is on, then Save catalog.
 
 ## Validation
 
@@ -22,4 +30,4 @@ The data path must exist. The report path is created if it is missing. A filled 
 
 ## Building blocks
 
-Path rows, favorite stars, catalog rows grouped by algorithm and topic, token field. Search is a chip. Arm is a separate chip on discrete switches. The core offer is highlighted. Labels use the same help as Evaluation. See [remote-setup.md](../remote-setup.md).
+Mode chips, path rows, favorite stars, catalog rows grouped by algorithm and topic, token field. Search is a chip. Arm is a separate chip on discrete switches. The core offer is highlighted. Labels use the same help as Evaluation. See [remote-setup.md](../remote-setup.md).
