@@ -13,6 +13,7 @@ import { sectionHash } from "./modes.js";
 import { loadSchema } from "./schema.js";
 import { DEFAULTS, setSchema } from "./params.js";
 import { applySchemaDefaults } from "./schema.js";
+import { setLogDockWanted } from "./logdock.js";
 
 const ROUTES = {
   "": runPage("trial"),
@@ -54,22 +55,35 @@ async function render() {
     const id = (a.getAttribute("href") || "").replace(/^#/, "");
     a.classList.toggle("active", id === sectionHash(hash));
   });
+  const loading = document.createElement("div");
+  loading.className = "msg";
+  loading.textContent = "Loading…";
+  root.appendChild(loading);
   try {
     await mount(root);
+    if (loading.isConnected) loading.remove();
   } catch (err) {
     root.innerHTML = "";
     const pre = document.createElement("div");
     pre.className = "msg warn";
-    pre.textContent = String(err && err.stack ? err.stack : err);
+    const offline = err instanceof TypeError || /failed to fetch|networkerror|load failed/i.test(String(err));
+    pre.textContent = offline
+      ? "The local server did not answer."
+      : String(err && err.message ? err.message : err);
     root.appendChild(pre);
   }
 }
 
 window.addEventListener("hashchange", render);
-loadSchema()
-  .then((schema) => {
-    setSchema(schema);
-    applySchemaDefaults(DEFAULTS, schema);
-  })
-  .catch(() => {})
-  .finally(() => render());
+Promise.all([
+  loadSchema()
+    .then((schema) => {
+      setSchema(schema);
+      applySchemaDefaults(DEFAULTS, schema);
+    })
+    .catch(() => {}),
+  fetch("/api/settings")
+    .then((res) => (res.ok ? res.json() : {}))
+    .then((body) => setLogDockWanted(body.log_dock !== false))
+    .catch(() => {}),
+]).finally(() => render());

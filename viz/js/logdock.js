@@ -7,9 +7,21 @@ let dock = null;
 let protocol = null;
 let lastLog = "";
 let clearedLog = "";
+let dockWanted = true;
+
+export function setLogDockWanted(on) {
+  dockWanted = on !== false;
+}
 
 export function mountLogDock(parent) {
   if (dock) dock.remove();
+  if (!dockWanted) {
+    return {
+      setStatus() {},
+      setLog() {},
+      noteRunning() {},
+    };
+  }
   const status = el("div", { className: "log-status", text: "No run active." });
   protocol = el("pre", { className: "terminal", text: lastLog });
   const copy = el("button", { type: "button", text: "Copy" });

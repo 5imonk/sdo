@@ -22,4 +22,4 @@ KPI, aggregator, phase, and file tree apply to the box plot and the table togeth
 
 ## Building blocks
 
-Filters, box plot, tree table, runtime chart, effort chart. One legend row, fixed plot height.
+Filters, box plot, tree table, runtime chart, effort chart, log dock. One legend row, fixed plot height.

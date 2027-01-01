@@ -104,6 +104,7 @@ export async function mount(root) {
         text: "No reports under out/. Start a run first.",
       })
     );
+    logDock = mountLogDock(root);
     return;
   }
 
@@ -183,8 +184,13 @@ export async function mount(root) {
   const chartRow = el("div", { className: "chart-row" }, [clusterWrap, outlierWrap]);
   root.appendChild(chartRow);
   const horizonCanvas = el("canvas");
+  const horizonKpi = el("select", { className: "kpi-select" });
+  let horizonMetric = "";
   const horizonWrap = el("div", { className: "chart-wrap" }, [
-    el("div", { className: "chart-head" }, [el("h3", { text: "Horizon" })]),
+    el("div", { className: "chart-head" }, [
+      el("h3", { text: "Horizon" }),
+      el("div", { className: "control" }, [el("label", { text: "KPI" }), horizonKpi]),
+    ]),
     el("div", { className: "plot" }, [horizonCanvas]),
   ]);
   horizonWrap.hidden = true;
@@ -251,7 +257,6 @@ export async function mount(root) {
     ]),
     el("div", { className: "plot" }, [searchCanvas]),
   ]);
-  root.appendChild(searchWrap);
   const searchTableBody = el("div", { className: "table-wrap" });
   const searchTable = el("details", { className: "panel", open: "" }, [
     el("summary", { text: "Trials" }),
@@ -314,6 +319,7 @@ export async function mount(root) {
   }
 
   function paintSearch() {
+    if (!searchCanvas.isConnected) return;
     destroyChart(searchChart);
     searchChart = null;
     searchBarBtn.classList.toggle("active", searchView === "bar");
@@ -438,6 +444,23 @@ export async function mount(root) {
     group.style.setProperty("--share", String(Math.max(items.length, 1)));
   }
 
+  function fillHorizonKpis(report) {
+    const items = report ? tableMetrics(report) : [];
+    const previous = horizonKpi.value;
+    horizonKpi.replaceChildren();
+    for (const item of items) {
+      horizonKpi.appendChild(el("option", { value: item.key, text: item.label }));
+    }
+    const primary = kpiByKey(report?.replay?.metric || "");
+    const start = items.some((item) => item.key === previous)
+      ? previous
+      : primary && items.some((item) => item.key === primary.key)
+        ? primary.key
+        : items[0]?.key || "";
+    horizonKpi.value = start;
+    horizonMetric = start;
+  }
+
   function tableMetrics(report) {
     const items = [];
     if (!isOutlierReport(report)) items.push(...clusterFavorites);
@@ -455,6 +478,7 @@ export async function mount(root) {
     fillGroup(outlierGroup, outlierOn ? outlierFavorites : []);
     clusterWrap.hidden = !clusterOn;
     outlierWrap.hidden = !Boolean(report) || !isOutlierReport(report);
+    fillHorizonKpis(report);
     if (!report || searchReportId === report.id) return;
     searchReportId = report.id;
     searchFile = ALL_FILES;
@@ -474,7 +498,6 @@ export async function mount(root) {
       disposeRow.sync();
       stats.hidden = true;
       chartRow.hidden = true;
-      searchWrap.hidden = true;
       searchTable.hidden = true;
       appendWrap.hidden = true;
       searchFileWrap.hidden = true;
@@ -493,7 +516,6 @@ export async function mount(root) {
     const hasSearch = Boolean(report.search);
     stats.hidden = !(hasActive || einzelRows.length || hasSearch);
     chartRow.hidden = !hasActive;
-    searchWrap.hidden = true;
     searchTable.hidden = !hasSearch;
     appendWrap.hidden = !(hasSearch && report.replay?.mode === "random" && !report.archived);
     destroyChart(chart);
@@ -531,7 +553,7 @@ export async function mount(root) {
       if (stale()) return;
       if (oneFile) rows = rows.filter((row) => sameFile(row.file, searchFile));
       summaryRows = rows;
-      await paintHorizon(report.horizon || report.summary, horizonCanvas, horizonWrap, oneFile ? searchFile : "", rankKey || report.replay?.metric || "");
+      await paintHorizon(report.horizon || report.summary, horizonCanvas, horizonWrap, oneFile ? searchFile : "", horizonMetric);
       if (stale()) return;
       const labels = rows.map((row) => stem(String(row.file || "")));
       const emptyStats = {};
@@ -756,7 +778,7 @@ export async function mount(root) {
             horizonCanvas,
             horizonWrap,
             oneFile ? searchFile : "",
-            rankKey || report.replay?.metric || ""
+            horizonMetric
           );
         }
       }
@@ -1288,6 +1310,12 @@ export async function mount(root) {
       preview.textContent = String(err);
     });
   });
+  horizonKpi.addEventListener("change", () => {
+    horizonMetric = horizonKpi.value;
+    show(select.value).catch((err) => {
+      preview.textContent = String(err);
+    });
+  });
   picker.onFilter(() => {
     const id = fillReports();
     show(id).catch((err) => {
@@ -1514,15 +1542,12 @@ async function paintHorizon(summaryPath, canvas, wrap, fileName, metricName) {
   for (const [file, points] of byFile) {
     const byEnd = new Map(points.map((row) => [String(row.end), row]));
     const metric = metricName || "ari";
-    const column = metric.replace(/^h[-_]/, "").replaceAll("-", "_");
-    const values = ends.map((end) => Number(byEnd.get(end)?.[column] ?? byEnd.get(end)?.[metric]));
+    const column = String(metric).replaceAll("-", "_");
+    const block = column.replace(/^h_/, "");
+    const values = ends.map((end) =>
+      Number(byEnd.get(end)?.[column] ?? byEnd.get(end)?.[block] ?? byEnd.get(end)?.[metric])
+    );
     if (values.some((value) => Number.isFinite(value))) datasets.push({ label: `${file} ${metric}`, data: values });
-    else {
-      const ari = ends.map((end) => Number(byEnd.get(end)?.ari));
-      if (ari.some((value) => Number.isFinite(value))) datasets.push({ label: `${file} ARI`, data: ari });
-      const roc = ends.map((end) => Number(byEnd.get(end)?.outlier_roc_auc));
-      if (roc.some((value) => Number.isFinite(value))) datasets.push({ label: `${file} ROC`, data: roc });
-    }
   }
   if (!datasets.length) return;
   wrap.hidden = false;
@@ -1698,7 +1723,7 @@ function headlineScores(rows, items, kpi) {
 function liveSearchId(archivedId) {
   const parts = String(archivedId).split("/").filter(Boolean);
   const at = parts.lastIndexOf("search");
-  if (at < 0) return "";
+  if (at < 0) return parts.filter((part) => part !== "archive").join("/");
   return parts.slice(0, at).filter((part) => part !== "archive").join("/");
 }
 
@@ -1714,15 +1739,15 @@ function searchIcons(currentId, reportList) {
 
   function sync() {
     const report = current();
-    const hasSearch = Boolean(report?.search);
-    archive.hidden = !hasSearch || Boolean(report?.archived);
-    restore.hidden = !hasSearch || !report?.archived;
-    remove.hidden = !hasSearch;
+    const live = Boolean(report) && !report.archived;
+    archive.hidden = !live;
+    restore.hidden = !report?.archived;
+    remove.hidden = !report;
   }
 
   archive.addEventListener("click", async () => {
     const report = current();
-    if (!report || report.archived || !report.search) return;
+    if (!report || report.archived) return;
     const res = await fetch("/api/report/archive", {
       method: "POST",
       headers: { "content-type": "application/json" },
@@ -1737,9 +1762,9 @@ function searchIcons(currentId, reportList) {
   });
   restore.addEventListener("click", async () => {
     const report = current();
-    if (!report?.archived || !report.search) return;
+    if (!report?.archived) return;
     const liveId = liveSearchId(report.id);
-    const occupied = reportList().some((item) => item.id === liveId && item.search && !item.archived);
+    const occupied = reportList().some((item) => item.id === liveId && !item.archived);
     let displaced = null;
     if (occupied) {
       displaced = await askRestore(liveId);
@@ -1759,7 +1784,7 @@ function searchIcons(currentId, reportList) {
   });
   remove.addEventListener("click", async () => {
     const report = current();
-    if (!report?.search) return;
+    if (!report) return;
     if (!(await askDelete(report.id))) return;
     const res = await fetch("/api/report/delete-search", {
       method: "POST",

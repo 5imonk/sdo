@@ -742,6 +742,62 @@ def delete_trial(report_id: str, trial: str) -> None:
             marker.unlink()
 
 
+def archive_report(report_id: str) -> str:
+    _ensure_idle()
+    folder = _under_out(report_folder(report_id))
+    rel = folder.relative_to(out_dir().resolve())
+    if "archive" in rel.parts:
+        raise ValueError("The archive is read-only")
+    if _search_pieces(folder):
+        return archive_search(report_id)
+    if not (folder / "run.json").is_file():
+        raise ValueError("No report to archive")
+    dest = out_dir() / "archive" / rel
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    if dest.exists():
+        dest = dest.parent / f"{dest.name}-{int(time.time())}"
+    shutil.move(str(folder), dest)
+    return dest.relative_to(out_dir()).as_posix()
+
+
+def restore_report(report_id: str, displaced: str | None) -> str:
+    folder = _under_out(report_folder(report_id))
+    rel = folder.relative_to(out_dir().resolve())
+    if "search" in rel.parts:
+        return restore_search(report_id, displaced)
+    _ensure_idle()
+    parts = list(rel.parts)
+    if "archive" not in parts:
+        raise ValueError("No archive")
+    parts.remove("archive")
+    if not parts:
+        raise ValueError("Unknown target")
+    target = out_dir().joinpath(*parts)
+    if target.exists():
+        live_id = target.relative_to(out_dir()).as_posix()
+        if displaced == "archive":
+            archive_report(live_id)
+        elif displaced == "delete":
+            delete_report(live_id)
+        else:
+            raise ValueError("The target already has a report")
+    target.parent.mkdir(parents=True, exist_ok=True)
+    shutil.move(str(folder), target)
+    return target.relative_to(out_dir()).as_posix()
+
+
+def delete_report(report_id: str) -> None:
+    folder = _under_out(report_folder(report_id))
+    rel = folder.relative_to(out_dir().resolve())
+    if _search_pieces(folder) or ("archive" in rel.parts and "search" in rel.parts):
+        delete_search(report_id)
+        return
+    _ensure_idle()
+    if not (folder / "run.json").is_file() and "archive" not in rel.parts:
+        raise ValueError("No report to delete")
+    shutil.rmtree(folder)
+
+
 def archive_search(report_id: str) -> str:
     _ensure_idle()
     folder = _under_out(report_folder(report_id))
@@ -1584,6 +1640,9 @@ def list_experiments() -> list[dict]:
                 [row["id"] for row in item["datasets"]],
             )
     found.sort(key=lambda item: item["id"])
+    catalog_by_id = {item["id"]: item for item in catalog_items}
+    for item in found:
+        item["task"] = (catalog_by_id.get(item["id"]) or {}).get("task") or "cluster"
     known = {item["id"] for item in found}
     for item in catalog_items:
         if item["id"] in known:
@@ -1619,6 +1678,7 @@ def list_experiments() -> list[dict]:
                 "scenario": "",
                 "source": item.get("place") or "local",
                 "run_id": None,
+                "task": item.get("task") or "cluster",
             }
         )
     found.sort(key=lambda item: item["id"])
@@ -4459,7 +4519,7 @@ class Handler(SimpleHTTPRequestHandler):
                     report_id = body.get("report_id")
                     if not isinstance(report_id, str) or not report_id.strip():
                         raise ValueError("report_id is missing")
-                    dest = archive_search(report_id.strip())
+                    dest = archive_report(report_id.strip())
                     self.end_json(200, {"archived": dest})
                     return
                 if path == "/api/report/restore":
@@ -4469,14 +4529,14 @@ class Handler(SimpleHTTPRequestHandler):
                     displaced = body.get("displaced")
                     if displaced is not None and displaced not in ("archive", "delete"):
                         raise ValueError("displaced is unknown")
-                    dest = restore_search(report_id.strip(), displaced)
+                    dest = restore_report(report_id.strip(), displaced)
                     self.end_json(200, {"restored": dest})
                     return
                 if path == "/api/report/delete-search":
                     report_id = body.get("report_id")
                     if not isinstance(report_id, str) or not report_id.strip():
                         raise ValueError("report_id is missing")
-                    delete_search(report_id.strip())
+                    delete_report(report_id.strip())
                     self.end_json(200, {"deleted": report_id.strip()})
                     return
                 exp_id = body.get("id")

@@ -24,6 +24,7 @@ import {
 } from "../params.js";
 import { favoriteEntries, loadFavorites } from "../kpis.js";
 import { classifyReport, reportFilterBar, shortReportLabel } from "../report-path.js";
+import { mountLogDock, unmountLogDock } from "../logdock.js";
 import {
   hpColumns,
   METRIC_KEYS,
@@ -86,6 +87,7 @@ export function unmount() {
     resizeObserver.disconnect();
     resizeObserver = null;
   }
+  unmountLogDock();
 }
 
 function loadUiState() {
@@ -144,6 +146,7 @@ export async function mount(root) {
         text: "No search run under out/. Start a search under Evaluation.",
       })
     );
+    mountLogDock(root);
     return;
   }
 
@@ -153,7 +156,8 @@ export async function mount(root) {
     compare: "",
     compareDataset: stored.compareDataset || "all",
     compareAlgorithm: stored.compareAlgorithm || "all",
-    compareMode: stored.compareMode || "all",
+    compareTask: stored.compareTask || stored.compareMode || "all",
+    task: stored.task || "all",
     comparePlace: stored.comparePlace || "all",
     scatterHp: "chi",
     runtimeHp: "k",
@@ -162,6 +166,10 @@ export async function mount(root) {
     hpPar: null,
     pairX: "k",
     pairY: "chi",
+    mask: {
+      ...EVAL_DEFAULT,
+      ...(stored.mask || stored.eval?.hist || {}),
+    },
     eval: evalState(stored),
     hpLocal: stored.hpLocal && typeof stored.hpLocal === "object" ? stored.hpLocal : {},
     ...stored,
@@ -191,7 +199,7 @@ export async function mount(root) {
     stored: {
       dataset: ui.compareDataset,
       algorithm: ui.compareAlgorithm,
-      mode: ui.compareMode,
+      task: ui.compareTask,
       place: ui.comparePlace,
     },
   });
@@ -222,7 +230,7 @@ export async function mount(root) {
     const values = comparePicker.values();
     ui.compareDataset = values.dataset;
     ui.compareAlgorithm = values.algorithm;
-    ui.compareMode = values.mode;
+    ui.compareTask = values.task;
     ui.comparePlace = values.place;
     let id = comparePicker.fill(reports, ui.compare);
     if (id && id === reportSelect.value) id = comparePicker.fill(reports, "");
@@ -291,10 +299,8 @@ export async function mount(root) {
     return ALL_FILES;
   }
 
-  function readEval(key) {
-    const base = String(key).split("::")[0];
-    const spec = { ...EVAL_DEFAULT, ...(ui.eval[base] || {}) };
-    if (key !== base) Object.assign(spec, ui.eval[key] || {});
+  function readEval(_key) {
+    const spec = { ...EVAL_DEFAULT, ...(ui.mask || {}) };
     const maxRateRaw = String(spec.maxRate ?? "").trim();
     const maxRate = maxRateRaw === "" ? Infinity : Number(maxRateRaw);
     const topRaw = String(spec.topFrac ?? "").trim();
@@ -312,6 +318,49 @@ export async function mount(root) {
     };
   }
 
+  function maskBar() {
+    const spec = readEval();
+    const metricSelect = el("select");
+    for (const item of analysisFavorites(reportById(ui.primary))) {
+      metricSelect.appendChild(el("option", { value: item.key, text: item.label }));
+    }
+    metricSelect.value = spec.metric;
+    const aggSelect = el("select");
+    for (const [token, label] of REPEAT_AGGS) {
+      aggSelect.appendChild(el("option", { value: token, text: label }));
+    }
+    aggSelect.value = spec.agg;
+    aggSelect.disabled = !primaryHasDetail;
+    const aggParamInput = el("input", { type: "text", value: spec.aggParam || "" });
+    aggParamInput.disabled = !primaryHasDetail;
+    const topFracInput = el("input", { type: "text", value: spec.topFrac });
+    const maxRateInput = el("input", { type: "text", value: spec.maxRate === Infinity ? "" : spec.maxRate });
+    const commit = () => {
+      ui.mask = {
+        metric: metricSelect.value,
+        agg: aggSelect.value,
+        aggParam: aggParamInput.value.trim(),
+        maxRate: maxRateInput.value.trim(),
+        topFrac: topFracInput.value.trim(),
+      };
+      refresh();
+    };
+    for (const node of [metricSelect, aggSelect]) node.addEventListener("change", commit);
+    for (const node of [aggParamInput, topFracInput, maxRateInput]) {
+      node.addEventListener("change", commit);
+    }
+    const fields = [
+      el("div", { className: "control" }, [el("label", { text: "KPI" }), metricSelect]),
+      el("div", { className: "control" }, [el("label", { text: "Aggregator" }), aggSelect]),
+      el("div", { className: "control" }, [el("label", { text: "Agg-Param" }), aggParamInput]),
+      el("div", { className: "control" }, [el("label", { text: "Top-Frac" }), topFracInput]),
+    ];
+    if (showRate) {
+      fields.push(el("div", { className: "control" }, [el("label", { text: "Max rate" }), maxRateInput]));
+    }
+    return el("div", { className: "controls searchspace-mask" }, fields);
+  }
+
   function writeEval(key, spec) {
     ui.eval[key] = {
       metric: spec.metric,
@@ -327,7 +376,7 @@ export async function mount(root) {
     const compareValues = comparePicker.values();
     ui.compareDataset = compareValues.dataset;
     ui.compareAlgorithm = compareValues.algorithm;
-    ui.compareMode = compareValues.mode;
+    ui.compareTask = compareValues.task;
     ui.comparePlace = compareValues.place;
     ui.compare = comparePicker.reportSelect.value;
     if (ui.compare === ui.primary) ui.compare = "";
@@ -340,7 +389,9 @@ export async function mount(root) {
       compare: ui.compare,
       compareDataset: ui.compareDataset,
       compareAlgorithm: ui.compareAlgorithm,
-      compareMode: ui.compareMode,
+      compareTask: ui.compareTask,
+      task: ui.task,
+      mask: ui.mask,
       comparePlace: ui.comparePlace,
       place: ui.place,
       eval: ui.eval,
@@ -409,13 +460,14 @@ export async function mount(root) {
     return split ? `${base}::${id}` : base;
   }
 
-  async function loadPair(base, split) {
+  async function loadPair(_base, _split) {
     const ids = pairIds();
     const series = [];
+    const spec = readEval();
     for (let i = 0; i < ids.length; i += 1) {
       const report = reportById(ids[i]);
       if (!report) continue;
-      series.push(await seriesFor(report, i, readEval(evalKeyFor(base, ids[i], split))));
+      series.push(await seriesFor(report, i, spec));
     }
     return series;
   }
@@ -510,6 +562,9 @@ export async function mount(root) {
       return;
     }
 
+    body.appendChild(maskBar());
+    await renderBestTrials(body);
+    if (stale()) return;
     await renderHistogram(body);
     if (stale()) return;
     await renderScatter(body);
@@ -522,9 +577,11 @@ export async function mount(root) {
     if (stale()) return;
     await renderHeatmaps(hints);
     if (stale()) return;
-    await renderParCoords(body);
+    await renderTwoAxis(body);
     if (stale()) return;
     if (showRate) await renderRateTables(body);
+    if (stale()) return;
+    await renderTrialTable(body);
     if (stale()) return;
     keepPlace();
     requestAnimationFrame(keepPlace);
@@ -566,6 +623,7 @@ export async function mount(root) {
   });
 
   await refresh();
+  mountLogDock(root);
 
   function toggleKey(listName, key, on, owner) {
     const current = new Set(owner);
@@ -816,9 +874,7 @@ export async function mount(root) {
       wrap.appendChild(canvas);
       const title = `Score distribution (${spec.metricLabel}, ≥ ${spec.topFrac} × best)`;
       split.add(
-        section(own ? `${title} · ${group[0].label}` : title, wrap, el("div", { className: "section-tools" }, [
-          evalPanel(evalKeyFor("hist", group[0].id, own)),
-        ]))
+        section(own ? `${title} · ${group[0].label}` : title, wrap)
       );
       const filtered = group.map((s) => ({ ...s, trials: topFraction(s.trials, spec.topFrac) }));
       const allScores = filtered.flatMap((s) => s.trials.map((t) => t.score)).filter(Number.isFinite);
@@ -865,7 +921,6 @@ export async function mount(root) {
             el("span", { text: "Parameter" }),
             hpSelect("scatterHp", group[0].id, own, primaryKeys()),
           ]),
-          evalPanel(evalKeyFor("scatter", group[0].id, own)),
         ]))
       );
       charts.push(
@@ -905,7 +960,6 @@ export async function mount(root) {
               el("div", { className: "tool-label", text: "Parameter" }),
               hpPicker("hpImportance", group[0].id, own),
             ]),
-            evalPanel(evalKeyFor("importance", group[0].id, own)),
           ])
         )
       );
@@ -1094,7 +1148,6 @@ export async function mount(root) {
               el("div", { className: "tool-label", text: "Parameter" }),
               hpPicker("hpCorr", group[0].id, own),
             ]),
-            evalPanel(evalKeyFor("corr", group[0].id, own)),
           ])
         )
       );
@@ -1126,6 +1179,130 @@ export async function mount(root) {
     redraws.push({ canvas, draw });
     draw();
     return block;
+  }
+
+  async function renderBestTrials(host) {
+    const spec = readEval();
+    const series = await loadPair("hist", false);
+    const wrap = el("div", { className: "plot" });
+    const canvas = el("canvas");
+    wrap.appendChild(canvas);
+    host.appendChild(section(`Best trials (${spec.metricLabel})`, wrap));
+    const labels = [];
+    const byLabel = new Map();
+    for (const item of series) {
+      for (const trial of item.trials) {
+        const id = String(trial.trial);
+        if (!byLabel.has(id)) {
+          byLabel.set(id, {});
+          labels.push(id);
+        }
+        byLabel.get(id)[item.label] = trial.score;
+      }
+    }
+    const ranked = labels
+      .map((id) => ({ id, score: Math.max(...series.map((item) => Number(byLabel.get(id)?.[item.label]) || -Infinity)) }))
+      .sort((a, b) => b.score - a.score)
+      .slice(0, 40);
+    charts.push(
+      barChart(canvas.getContext("2d"), {
+        labels: ranked.map((row) => row.id),
+        yTitle: spec.metricLabel,
+        datasets: series.map((item) => ({
+          label: item.label,
+          color: item.color,
+          data: ranked.map((row) => {
+            const value = byLabel.get(row.id)?.[item.label];
+            return Number.isFinite(value) ? value : null;
+          }),
+        })),
+      })
+    );
+  }
+
+  async function renderTrialTable(host) {
+    const spec = readEval();
+    const series = await loadPair("hist", false);
+    const table = el("table", { className: "data" });
+    const head = el("tr");
+    head.appendChild(el("th", { text: "Search" }));
+    head.appendChild(el("th", { text: "Trial" }));
+    const keys = series[0]?.keys || primaryKeys();
+    for (const key of keys) head.appendChild(el("th", { text: HP_LABEL[key] || key }));
+    head.appendChild(el("th", { text: spec.metricLabel }));
+    table.appendChild(el("thead", {}, [head]));
+    const body = el("tbody");
+    const rows = series.flatMap((item) =>
+      item.trials.map((trial) => ({ item, trial }))
+    ).sort((a, b) => (Number(b.trial.score) || -Infinity) - (Number(a.trial.score) || -Infinity));
+    for (const { item, trial } of rows) {
+      const tr = el("tr");
+      tr.appendChild(el("td", { text: item.label }));
+      tr.appendChild(el("td", { text: String(trial.trial) }));
+      for (const key of keys) {
+        const value = trial.hparams?.[key];
+        tr.appendChild(el("td", { className: "num", text: Number.isFinite(value) ? formatHp(value) : "–" }));
+      }
+      tr.appendChild(el("td", { className: "num", text: Number.isFinite(trial.score) ? trial.score.toFixed(4) : "–" }));
+      body.appendChild(tr);
+    }
+    table.appendChild(body);
+    host.appendChild(el("details", { className: "panel", open: "" }, [
+      el("summary", { text: "Trials" }),
+      el("div", { className: "table-wrap" }, [table]),
+    ]));
+  }
+
+  async function renderTwoAxis(host) {
+    const splitOn = willSplit(sameAlgorithm);
+    const series = await loadPair("par", splitOn);
+    const groups = chartGroups(series, sameAlgorithm);
+    const split = openSplit();
+    groups.forEach((group) => {
+      const own = groups.length > 1;
+      const spec = readEval();
+      const keys = group[0].keys || primaryKeys();
+      let xKey = localChoice("pairX", group[0].id, own) || keys[0] || "k";
+      let yKey = localChoice("pairY", group[0].id, own) || keys[1] || keys[0] || "chi";
+      if (!keys.includes(xKey)) xKey = keys[0] || "k";
+      if (!keys.includes(yKey)) yKey = keys[1] || keys[0] || "chi";
+      const canvas = el("canvas");
+      const wrap = el("div", { className: "plot" }, [canvas]);
+      split.add(
+        section(
+          own ? `Two parameters · ${group[0].label}` : "Two parameters",
+          wrap,
+          el("div", { className: "section-tools" }, [
+            el("label", { className: "section-field" }, [
+              el("span", { text: "X" }),
+              hpSelect("pairX", group[0].id, own, keys),
+            ]),
+            el("label", { className: "section-field" }, [
+              el("span", { text: "Y" }),
+              hpSelect("pairY", group[0].id, own, keys),
+            ]),
+          ])
+        )
+      );
+      charts.push(
+        scatterChart(canvas.getContext("2d"), {
+          datasets: group.map((item) => ({
+            label: item.label,
+            color: item.color,
+            data: topFraction(item.trials, spec.topFrac)
+              .filter((trial) => Number.isFinite(trial.score))
+              .map((trial) => ({
+                x: Number(trial.hparams[xKey]),
+                y: Number(trial.hparams[yKey]),
+              })),
+          })),
+          xTitle: HP_LABEL[xKey] || xKey,
+          yTitle: HP_LABEL[yKey] || yKey,
+          ySuggestedMax: null,
+        })
+      );
+    });
+    split.mount(host);
   }
 
   async function renderParCoords(host) {
@@ -1230,8 +1407,7 @@ export async function mount(root) {
     host.appendChild(
       section(
         `Sampling-rate table (best ${spec.metricLabel})`,
-        sideBySide(series.map((item) => rateBlock(item, spec.metricLabel))),
-        el("div", { className: "section-tools" }, [evalPanel("rate")])
+        sideBySide(series.map((item) => rateBlock(item, spec.metricLabel)))
       )
     );
   }

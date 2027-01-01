@@ -34,10 +34,13 @@ export function reportPlace(item) {
 
 export function classifyReport(id) {
   if (id && typeof id === "object") {
+    const algorithm = id.algorithm || id.replay?.algorithm || "";
+    const task = id.task || id.replay?.task || (algorithm === "sdostream" ? "outlier" : "cluster");
     return {
       dataset: id.dataset || "",
-      algorithm: id.algorithm || "",
-      mode: id.mode || "",
+      algorithm,
+      mode: id.mode || id.replay?.mode || "",
+      task: task === "outlier" ? "outlier" : "cluster",
     };
   }
   const parts = splitReportId(id)
@@ -50,13 +53,19 @@ export function classifyReport(id) {
         .filter((part) => part !== "archive")
         .join("/");
       const algorithm = parts[i] === "sdo" ? "sdostream-c" : parts[i];
-      return { dataset, algorithm, mode: parts[i + 1] };
+      return {
+        dataset,
+        algorithm,
+        mode: parts[i + 1],
+        task: algorithm === "sdostream" ? "outlier" : "cluster",
+      };
     }
   }
   return {
     dataset: parts.filter((part) => part !== "archive" && part !== "search").join("/"),
     algorithm: "",
     mode: "",
+    task: "cluster",
   };
 }
 
@@ -64,6 +73,7 @@ export function matchesReport(id, filter) {
   const info = classifyReport(id);
   if (filter.dataset && filter.dataset !== "all" && info.dataset !== filter.dataset) return false;
   if (filter.algorithm && filter.algorithm !== "all" && info.algorithm !== filter.algorithm) return false;
+  if (filter.task && filter.task !== "all" && info.task !== filter.task) return false;
   if (filter.mode === "random") return info.mode === "random";
   if (filter.mode === "optimizer") return info.mode === "tpe" || info.mode === "de" || info.mode === "grid";
   const place = typeof id === "object" ? id.place || id.source || "local" : reportPlace(id);
@@ -220,11 +230,11 @@ function optionList(el, select, pairs) {
   }
 }
 
-/** Dataset, algorithm, mode, place, report, and the archive toggle. */
+/** Dataset, algorithm, task, place, report, and the archive toggle. */
 export function reportFilterBar(el, reports, { reportLabel = "Report", stored = {}, allowNone = false } = {}) {
   const datasetSelect = el("select");
   const algorithmSelect = el("select");
-  const modeSelect = el("select");
+  const taskSelect = el("select");
   const placeSelect = el("select");
   const reportSelect = el("select");
   const originNote = el("div", { className: "file-note report-origin" });
@@ -238,10 +248,10 @@ export function reportFilterBar(el, reports, { reportLabel = "Report", stored = 
   ].sort();
   optionList(el, datasetSelect, [["all", "all"], ...datasets.map((dataset) => [dataset, dataset || "(no dataset)"])]);
   optionList(el, algorithmSelect, [["all", "all"], ...algorithms.map((algorithm) => [algorithm, algorithm])]);
-  optionList(el, modeSelect, [
+  optionList(el, taskSelect, [
     ["all", "all"],
-    ["random", "random"],
-    ["optimizer", "optimizer"],
+    ["cluster", "cluster"],
+    ["outlier", "outlier"],
   ]);
   optionList(el, placeSelect, [
     ["all", "all"],
@@ -250,7 +260,7 @@ export function reportFilterBar(el, reports, { reportLabel = "Report", stored = 
   ]);
   datasetSelect.value = datasets.includes(stored.dataset) ? stored.dataset : "all";
   algorithmSelect.value = algorithms.includes(stored.algorithm) ? stored.algorithm : "all";
-  modeSelect.value = ["all", "random", "optimizer"].includes(stored.mode) ? stored.mode : "all";
+  taskSelect.value = ["all", "cluster", "outlier"].includes(stored.task) ? stored.task : "all";
   placeSelect.value = ["all", "local", "remote"].includes(stored.place) ? stored.place : "all";
 
   const headTools = el("span", { className: "icon-quiet-row" }, [archiveBox]);
@@ -266,7 +276,7 @@ export function reportFilterBar(el, reports, { reportLabel = "Report", stored = 
   const bar = el("div", { className: "filter-group" }, [
     control(el, "Dataset", datasetSelect),
     control(el, "Algorithm", algorithmSelect),
-    control(el, "Mode", modeSelect),
+    control(el, "Task", taskSelect),
     control(el, "Place", placeSelect, "", "place"),
     reportPick,
   ]);
@@ -281,7 +291,8 @@ export function reportFilterBar(el, reports, { reportLabel = "Report", stored = 
     return {
       dataset: datasetSelect.value,
       algorithm: algorithmSelect.value,
-      mode: modeSelect.value,
+      task: taskSelect.value,
+      mode: "all",
       place: placeSelect.value,
     };
   }
@@ -318,7 +329,7 @@ export function reportFilterBar(el, reports, { reportLabel = "Report", stored = 
   }
 
   function onFilter(handler) {
-    for (const node of [datasetSelect, algorithmSelect, modeSelect, placeSelect, archiveBox]) {
+    for (const node of [datasetSelect, algorithmSelect, taskSelect, placeSelect, archiveBox]) {
       node.addEventListener("change", () => {
         if (node === archiveBox) sessionStorage.setItem(ARCHIVE_KEY, archiveBox.checked ? "1" : "0");
         handler();

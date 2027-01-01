@@ -8,7 +8,12 @@ const GROUP_ORDER = ["real", "synthetic", "example", "external"];
 export function mountDatasetPicker(host, { targets, selected, multiple, onChange }) {
   const chosen = selected instanceof Set ? selected : new Set(selected || []);
   const wrap = el("div", { className: "dataset-picker" });
-  const summary = el("button", { type: "button", className: "dataset-picker-summary" });
+  const summary = el("button", {
+    type: "button",
+    className: "dataset-picker-summary",
+    "aria-expanded": "false",
+    "aria-haspopup": "listbox",
+  });
   const panel = el("div", { className: "dataset-picker-panel" });
   const filter = el("input", { type: "search", placeholder: "Filter", className: "dataset-picker-filter" });
   const list = el("div", { className: "dataset-picker-list" });
@@ -114,10 +119,27 @@ export function mountDatasetPicker(host, { targets, selected, multiple, onChange
     }
   }
 
+  function setOpen(open) {
+    panel.hidden = !open;
+    summary.setAttribute("aria-expanded", open ? "true" : "false");
+    if (open) filter.focus();
+    else summary.focus();
+  }
+
   summary.addEventListener("click", () => {
-    panel.hidden = !panel.hidden;
+    setOpen(panel.hidden);
   });
   filter.addEventListener("input", paintList);
+  wrap.addEventListener("keydown", (event) => {
+    if (event.key === "Escape" && !panel.hidden) {
+      event.preventDefault();
+      setOpen(false);
+    }
+  });
+  document.addEventListener("pointerdown", (event) => {
+    if (!wrap.isConnected) return;
+    if (!panel.hidden && !wrap.contains(event.target)) setOpen(false);
+  });
   paintSummary();
   paintList();
 

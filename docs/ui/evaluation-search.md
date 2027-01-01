@@ -10,7 +10,7 @@ Same states as analysis. The method chip chooses TPE, DE, or Grid. Grid appears 
 
 ## Data contract
 
-Loads optimizer parameters plus the algorithm schema. Start emits one search. Stop rules and repeat-prune belong to this mode. Outlier ranks an outlier score.
+Loads optimizer parameters plus the algorithm schema. Start emits one search. Stop rules and repeat-prune belong to this mode. Outlier ranks an outlier score. Window stays on both tasks.
 
 ## Actions
 

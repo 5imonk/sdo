@@ -1125,6 +1125,39 @@ button.linkish {
   height: 280px;
 }
 
+.chart-legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.35rem 0.75rem;
+  margin-top: 0.5rem;
+  color: var(--muted);
+  font-size: 0.8rem;
+}
+
+.chart-legend-item,
+.chart-legend-more {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.3rem;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  padding: 0;
+  cursor: pointer;
+}
+
+.chart-legend-item.off {
+  opacity: 0.45;
+  text-decoration: line-through;
+}
+
+.chart-legend-swatch {
+  width: 0.65rem;
+  height: 0.65rem;
+  border-radius: 2px;
+  background: var(--accent);
+}
+
 .chart-wrap > h3 {
   margin: 0 0 0.75rem;
   font-size: 0.95rem;

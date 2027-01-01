@@ -4,6 +4,7 @@
 import { el } from "../charts.js";
 import { pickDirectory } from "../dialog.js";
 import { bindHelp, paramLabel } from "../help.js";
+import { setLogDockWanted } from "../logdock.js";
 import {
   CLUSTER_FAVORITE_CAP,
   KPI_CATALOG,
@@ -114,6 +115,7 @@ export async function mount(root) {
     outInput.value = stored.out_dir;
     applyFavorites(body.kpi_favorites);
     clearFavoriteCache();
+    setLogDockWanted(body.log_dock !== false);
     pathNote.textContent = "Saved.";
   });
   const logDockLabel = el("label", { className: "radio" }, [logDockBox, "Log dock"]);

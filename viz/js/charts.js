@@ -19,7 +19,7 @@ const COLORS = [
 export function lineChart(ctx, { labels, datasets, yTitle, xTitle, ySuggestedMax = 1 }) {
   const scale = { xTitle, suggestedMin: 0 };
   if (ySuggestedMax !== null) scale.suggestedMax = ySuggestedMax;
-  return new Chart(ctx, {
+  return finishChart(new Chart(ctx, {
     type: "line",
     data: {
       labels,
@@ -34,7 +34,7 @@ export function lineChart(ctx, { labels, datasets, yTitle, xTitle, ySuggestedMax
       })),
     },
     options: chartOptions(yTitle, scale),
-  });
+  }));
 }
 
 export function colorAt(i) {
@@ -42,7 +42,9 @@ export function colorAt(i) {
 }
 
 export function destroyChart(chart) {
-  if (chart) chart.destroy();
+  if (!chart) return;
+  chart.$legend?.remove();
+  chart.destroy();
 }
 
 export function barChart(ctx, { labels, datasets, yTitle, suggestedMin = 0, suggestedMax = 1, horizontal = false }) {
@@ -55,7 +57,7 @@ export function barChart(ctx, { labels, datasets, yTitle, suggestedMin = 0, sugg
     options.scales.x.title = { display: !!yTitle, text: yTitle, color: "#8b9aab" };
     options.scales.y.ticks.maxRotation = 0;
   }
-  return new Chart(ctx, {
+  return finishChart(new Chart(ctx, {
     type: "bar",
     data: {
       labels,
@@ -66,7 +68,7 @@ export function barChart(ctx, { labels, datasets, yTitle, suggestedMin = 0, sugg
       })),
     },
     options,
-  });
+  }));
 }
 
 /** Seconds as ms / s / min, picked from the magnitude. */
@@ -137,7 +139,7 @@ export function boxChart(ctx, { labels, datasets, yTitle, yLog = false, formatVa
   });
   if (yLog) base.scales.y.type = "logarithmic";
   const fmt = formatValue || ((v) => (Number.isFinite(v) ? v.toFixed(4) : "–"));
-  return new Chart(ctx, {
+  return finishChart(new Chart(ctx, {
     type: "bar",
     plugins: [boxDraw],
     data: {
@@ -155,22 +157,7 @@ export function boxChart(ctx, { labels, datasets, yTitle, yLog = false, formatVa
       ...base,
       plugins: {
         ...base.plugins,
-        legend: {
-          labels: {
-            color: "#c5d0db",
-            generateLabels(chart) {
-              return chart.data.datasets.map((ds, index) => ({
-                text: ds.label,
-                fillStyle: ds.color,
-                strokeStyle: ds.color,
-                fontColor: "#c5d0db",
-                lineWidth: 0,
-                hidden: !chart.isDatasetVisible(index),
-                datasetIndex: index,
-              }));
-            },
-          },
-        },
+        legend: { display: false },
         tooltip: {
           callbacks: {
             label(item) {
@@ -186,7 +173,7 @@ export function boxChart(ctx, { labels, datasets, yTitle, yLog = false, formatVa
         },
       },
     },
-  });
+  }));
 }
 
 function chartOptions(yTitle, opts = {}) {
@@ -204,12 +191,12 @@ function chartOptions(yTitle, opts = {}) {
     responsive: true,
     maintainAspectRatio: false,
     plugins: {
-      legend: { labels: { color: "#c5d0db" } },
+      legend: { display: false },
     },
     scales: {
       x: {
         title: { display: !!xTitle, text: xTitle, color: "#8b9aab" },
-        ticks: { color: "#8b9aab", maxRotation: 45, minRotation: 0 },
+        ticks: { color: "#8b9aab", maxRotation: 0, minRotation: 0, autoSkip: true },
         grid: { display: false },
       },
       y,
@@ -222,7 +209,7 @@ export function histogramChart(ctx, { labels, datasets, yTitle = "Anzahl", xTitl
   const options = chartOptions(yTitle, { suggestedMin: 0, suggestedMax: undefined, xTitle });
   options.scales.y.beginAtZero = true;
   options.scales.y.ticks = { color: "#8b9aab", precision: 0 };
-  return new Chart(ctx, {
+  return finishChart(new Chart(ctx, {
     type: "bar",
     data: {
       labels,
@@ -235,12 +222,12 @@ export function histogramChart(ctx, { labels, datasets, yTitle = "Anzahl", xTitl
       })),
     },
     options,
-  });
+  }));
 }
 
 /** Scatter of {x,y} points. Optional log x via `xLog`. */
 export function scatterChart(ctx, { datasets, xTitle, yTitle, xLog = false, yLog = false, ySuggestedMax = 1 }) {
-  return new Chart(ctx, {
+  return finishChart(new Chart(ctx, {
     type: "scatter",
     data: {
       datasets: datasets.map((ds, i) => ({
@@ -256,7 +243,7 @@ export function scatterChart(ctx, { datasets, xTitle, yTitle, xLog = false, yLog
       responsive: true,
       maintainAspectRatio: false,
       plugins: {
-        legend: { labels: { color: "#c5d0db" } },
+        legend: { display: false },
       },
       scales: {
         x: {
@@ -274,7 +261,61 @@ export function scatterChart(ctx, { datasets, xTitle, yTitle, xLog = false, yLog
         },
       },
     },
+  }));
+}
+
+function shortenLabel(text) {
+  const value = String(text || "");
+  return value.length > 24 ? `${value.slice(0, 22)}…` : value;
+}
+
+function legendColor(ds, index) {
+  return ds.borderColor || ds.backgroundColor || ds.color || colorAt(index);
+}
+
+function paintLegend(chart, host, expanded) {
+  host.replaceChildren();
+  const datasets = chart.data?.datasets || [];
+  const shown = expanded ? datasets : datasets.slice(0, 4);
+  shown.forEach((ds, index) => {
+    const btn = el("button", { type: "button", className: "chart-legend-item", title: ds.label || "" });
+    const swatch = el("span", { className: "chart-legend-swatch" });
+    const color = legendColor(ds, index);
+    swatch.style.background = Array.isArray(color) ? color[0] : color;
+    btn.append(swatch, document.createTextNode(shortenLabel(ds.label || `Series ${index + 1}`)));
+    if (!chart.isDatasetVisible(index)) btn.classList.add("off");
+    btn.addEventListener("click", () => {
+      chart.setDatasetVisibility(index, !chart.isDatasetVisible(index));
+      chart.update();
+    });
+    host.appendChild(btn);
   });
+  if (!expanded && datasets.length > 4) {
+    const more = el("button", {
+      type: "button",
+      className: "chart-legend-more",
+      text: `+${datasets.length - 4}`,
+    });
+    more.addEventListener("click", () => paintLegend(chart, host, true));
+    host.appendChild(more);
+  }
+}
+
+function finishChart(chart) {
+  if (!chart) return chart;
+  const canvas = chart.canvas;
+  const plot = canvas.closest(".plot") || canvas.parentElement;
+  if (!plot) return chart;
+  let host = plot.nextElementSibling;
+  if (!host || !host.classList.contains("chart-legend")) {
+    host = el("div", { className: "chart-legend" });
+    plot.after(host);
+  }
+  chart.$legend = host;
+  const datasets = chart.data?.datasets || [];
+  host.hidden = datasets.length <= 1 && !datasets[0]?.label;
+  paintLegend(chart, host, false);
+  return chart;
 }
 
 /** Correlation heatmap as an HTML table. `matrix` is square; values in [-1,1]. */

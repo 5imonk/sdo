@@ -438,6 +438,8 @@ def _keep_run_manifest(path: Path, out: Path, owned: set[str] | None = None) -> 
         return False
     if parts[0] in {"runs", "remote"}:
         return True
+    if parts[0] == "archive" and len(parts) > 1 and parts[1] in {"runs", "remote"} and "search" not in parts:
+        return True
     if parts[0] in {"searches", "experiments", "archive"}:
         return False
     return (path.parent / "summary.csv").is_file() or (path.parent / "scores.csv").is_file()

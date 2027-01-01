@@ -8,6 +8,7 @@ import { askDelete, askRestore } from "../dialog.js";
 import { eyeToggle, iconButton } from "../icons.js";
 import { favoriteEntries, loadFavorites } from "../kpis.js";
 import { experimentChoiceLabels, originCaption } from "../report-path.js";
+import { mountLogDock, unmountLogDock } from "../logdock.js";
 
 const AGGS = [
   ["penalized-median", "penalized-median"],
@@ -34,6 +35,7 @@ export function unmount() {
   chart = null;
   timeChart = null;
   effortChart = null;
+  unmountLogDock();
 }
 
 const EXP_ARCHIVE_KEY = "sdo-show-experiment-archive";
@@ -77,6 +79,7 @@ export async function mount(root) {
         text: "No experiments under out/experiments/ or out/remote/. Start the Experiment mode in the form.",
       })
     );
+    mountLogDock(root);
     return;
   }
 
@@ -87,11 +90,18 @@ export async function mount(root) {
   const phase = el("select");
   phase.append(el("option", { value: "test", text: "Test" }), el("option", { value: "validation", text: "Validation" }));
   const favorites = await loadFavorites();
-  const KPIS = ["sdostream-c", "sdostream"].flatMap((family) =>
-    favoriteEntries(favorites, family).map((item) => [item.key, `${item.label} · ${family}`])
-  );
+  let KPIS = [];
   const kpi = el("select");
-  for (const [value, label] of KPIS) kpi.appendChild(el("option", { value, text: label }));
+  function fillKpis(task) {
+    KPIS = (task === "outlier" ? ["sdostream"] : ["sdostream-c"]).flatMap((family) =>
+      favoriteEntries(favorites, family).map((item) => [item.key, item.label])
+    );
+    const previous = kpi.value;
+    kpi.replaceChildren();
+    for (const [value, label] of KPIS) kpi.appendChild(el("option", { value, text: label }));
+    if ([...kpi.options].some((option) => option.value === previous)) kpi.value = previous;
+  }
+  fillKpis("cluster");
   const agg = el("select");
   for (const [value, label] of AGGS) agg.appendChild(el("option", { value, text: label }));
   const param = el("input", { type: "text" });
@@ -152,6 +162,7 @@ export async function mount(root) {
     el("pre", { className: "terminal" }),
   ]);
   root.append(budgetLine, kpiHost, timeHost, effortHost, commandHost);
+  mountLogDock(root);
 
   let arms = [];
   let effortSeries = [];
@@ -201,7 +212,14 @@ export async function mount(root) {
     const nodes = visibleNodes(tree, openPaths);
     const paramValue = param.value === "" ? AGG_DEFAULT[agg.value] ?? 0 : Number(param.value);
     const nodeFiles = nodes.map((node) => filesUnder(node));
-    const boxes = arms.map((arm) => nodeFiles.map((group) => fiveNumber(valuesFor(arm[phase.value] || [], group))));
+    const boxes = arms.map((arm) =>
+      nodeFiles.map((group) => {
+        const values = valuesFor(arm[phase.value] || [], group);
+        const box = fiveNumber(values);
+        if (!box) return null;
+        return { ...box, median: repeatReduce(values, agg.value, paramValue) };
+      })
+    );
     destroyChart(chart);
     chart = boxChart(canvas.getContext("2d"), {
       labels: nodes.map((node) => node.label),
@@ -327,6 +345,7 @@ export async function mount(root) {
       return;
     }
     fillDatasets(item);
+    fillKpis(item.task === "outlier" ? "outlier" : "cluster");
     const sets = item.datasets || [];
     fillFolders(sets);
     runCount = Math.max(1, ...sets.map((set) => (set.runs || []).length || 1));

@@ -37,9 +37,7 @@ export async function mount(root) {
   const playable = reports
     .map((report) => ({
       report,
-      trials: (report.trials || []).filter(
-        (row) => (row.scatters || []).length
-      ),
+      trials: report.trials || [],
     }))
     .filter((item) => item.trials.length);
 
@@ -47,7 +45,7 @@ export async function mount(root) {
     root.appendChild(
       el("div", {
         className: "msg warn",
-        text: "No scatter yet. Visualize a trial under Reports.",
+        text: "No finished trial yet. Start a run under Evaluation.",
       })
     );
     return;
@@ -60,7 +58,15 @@ export async function mount(root) {
   const picker = reportFilterBar(el, playable.map((item) => item.report), { reportLabel: "Report" });
   const reportSelect = picker.reportSelect;
   const trialSelect = el("select", { className: "kpi-select" });
+  const fileSelect = el("select");
+  const fileWrap = el("div", { className: "control file-select", hidden: true }, [
+    el("label", { text: "File" }),
+    fileSelect,
+  ]);
+  picker.reportPick.appendChild(fileWrap);
+  const emptyNote = el("div", { className: "msg warn", hidden: true, text: "This trial has no scatter file." });
   root.appendChild(el("div", { className: "controls" }, [picker.bar]));
+  root.appendChild(emptyNote);
 
   const stats = el("div", { className: "stats" });
   const statNodes = {};
@@ -154,10 +160,22 @@ export async function mount(root) {
     try {
       const rows = (await loadCsv(`/${trial.summary}`)).rows;
       if (!rows.length) return trial;
-      return { ...trial, ...rows[0] };
+      fillFiles(rows);
+      const wanted = fileWrap.hidden ? "" : fileSelect.value;
+      const row = wanted ? rows.find((item) => String(item.file) === wanted) || rows[0] : rows[0];
+      return { ...trial, ...row };
     } catch {
       return trial;
     }
+  }
+
+  function fillFiles(rows) {
+    const files = [...new Set(rows.map((row) => String(row.file || "")).filter(Boolean))];
+    const previous = fileSelect.value;
+    fileSelect.replaceChildren();
+    for (const file of files) fileSelect.appendChild(el("option", { value: file, text: file }));
+    if (files.includes(previous)) fileSelect.value = previous;
+    fileWrap.hidden = files.length <= 1;
   }
 
   async function show() {
@@ -178,7 +196,8 @@ export async function mount(root) {
     }
     params.textContent = paramLine(trial, item.report.replay, "   ");
     const scatter = trial?.scatters?.[0];
-    frame.hidden = false;
+    emptyNote.hidden = Boolean(scatter);
+    frame.hidden = !scatter;
     frame.src = scatter ? `/${scatter}` : "about:blank";
     rememberViz(item.report.id, trial?.trial ?? "");
   }
@@ -193,6 +212,9 @@ export async function mount(root) {
     void show();
   });
   trialSelect.addEventListener("change", () => {
+    void show();
+  });
+  fileSelect.addEventListener("change", () => {
     void show();
   });
 

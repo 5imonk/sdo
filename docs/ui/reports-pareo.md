@@ -22,4 +22,4 @@ The two axes are the study objectives. Objective senses come from the stored HV 
 
 ## Building blocks
 
-Study picker, line chart, 2D scatter, archive table, region table, front-point select. No KPI choice per canvas.
+Study picker, line chart, 2D scatter, archive table, region table, front-point select, log dock. No KPI choice per canvas.

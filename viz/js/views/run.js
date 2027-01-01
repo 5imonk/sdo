@@ -978,7 +978,7 @@ export async function mount(root, pageMode = "trial") {
     const stream = active.has("sdostream-c") || active.has("sdostream");
     streamPanel.hidden = !stream && !active.has("dbstream") && !active.has("denstream") && !active.has("clustream");
     const clusterTask = state.params.task !== "outlier";
-    windowGroup.hidden = !clusterTask;
+    windowGroup.hidden = false;
     cmmGroup.hidden = !clusterTask;
     tsBlock.hidden = !clusterTask;
     outlierKpiGroup.hidden = clusterTask && state.params.label_outliers === false;

@@ -22,4 +22,4 @@ A comparison keeps the same KPI on both sides. OLS importance and the correlatio
 
 ## Building blocks
 
-Shared mask controls, histogram, parameter-score scatter, two-axis scatter, trial table. Per chart, only the axis choice.
+Shared mask controls, best-trial chart, histogram, parameter-score scatter, two-axis scatter, trial table, log dock. Per chart, only the axis choice.

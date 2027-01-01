@@ -135,11 +135,20 @@ export function openParamEditor({ title, mode, algorithm, sections, params, onAp
   const cancel = el("button", { type: "button", text: "Cancel" });
   dialog.append(body, el("div", { className: "row-actions" }, readOnly ? [apply] : [cancel, apply]));
   overlay.appendChild(dialog);
+  const opener = document.activeElement;
   document.body.appendChild(overlay);
+  const first = dialog.querySelector("input, button, select, textarea") || apply;
+  first.focus();
 
   function close() {
+    document.removeEventListener("keydown", onKey);
     overlay.remove();
+    if (opener && typeof opener.focus === "function") opener.focus();
   }
+  function onKey(event) {
+    if (event.key === "Escape") close();
+  }
+  document.addEventListener("keydown", onKey);
   cancel.addEventListener("click", close);
   overlay.addEventListener("click", (event) => {
     if (event.target === overlay) close();

@@ -6,7 +6,7 @@ Show what the model did on the stream. This page is not a second score report.
 
 ## Modes and states
 
-View. Empty means no finished trial with a scatter. Loading covers the player. Error means the snapshot did not load.
+View. Empty means no finished trial. A trial without a scatter stays in the list and leaves the player empty. Loading covers the player. Error means the snapshot did not load.
 
 ## Data contract
 

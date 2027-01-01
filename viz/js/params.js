@@ -335,7 +335,7 @@ export const HELP = {
   "chi-buffer": "Extra ranks above chi, only as edge candidates. (0, 1) is a fraction of chi; an integer ≥ 0 is a count. Unused at zeta = 1. Search uses only the fraction.",
   seed: "Model seed of the first run. Further repeats use seed+1, seed+2, …",
   "n-repeats": "How often the same parameters run. The trial figure is --repeat-agg, default penalized-median. TPE and DE may skip the remaining repeats of a weak trial; see repeat-prune.",
-  window: "Last this many scored points for window ARI, NMI, and purity, and for the tail in the scatter. Default 1000. 0 turns that tail off. Not the horizon means (horizon) and not the temporal-silhouette window (ts-window).",
+  window: "Last this many scored points for the window scores of the task, including outlier window scores, and for the tail in the scatter. Default 1000. 0 turns that tail off. Not the horizon means (horizon) and not the temporal-silhouette window (ts-window).",
   "score-offset": "This many points at the start are left out of the scores and of the temporal silhouette. Default 0. The model still sees them. Not the last-window (window) and not the horizon block (horizon).",
   horizon: "Tumbling block length for every horizon mean (h-*). 0 scores the whole slice as one block. Default 1000. Not the last-window (window), not the CMM half-life (cmm-horizon), and not ts-window.",
   "cmm-horizon": "Half-life, in points, of the point-level CMM. 0 gives every point the same weight. Default 1000. The horizon mean h-cmm uses horizon, not this value.",

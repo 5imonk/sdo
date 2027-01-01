@@ -769,6 +769,22 @@ class FlagAndSettingsTests(unittest.TestCase):
             viz_server.save_settings(data, out, None, {"github_token": ""})
             self.assertFalse(viz_server.settings_payload()["token_set"])
 
+    def test_archive_designated_run(self) -> None:
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        root = Path(tmp.name)
+        out = root / "out"
+        folder = out / "runs" / "demo-run"
+        folder.mkdir(parents=True)
+        (folder / "run.json").write_text('{"id": "demo-run", "task": "cluster"}', encoding="utf-8")
+        with mock.patch.object(viz_server, "_OUT", out), mock.patch.object(viz_server, "_ensure_idle", lambda: None):
+            dest = viz_server.archive_report("runs/demo-run")
+            self.assertTrue(dest.startswith("archive/runs/demo-run"))
+            self.assertFalse(folder.exists())
+            restored = viz_server.restore_report(dest, None)
+            self.assertEqual(restored, "runs/demo-run")
+            self.assertTrue((out / "runs" / "demo-run" / "run.json").is_file())
+
 
 if __name__ == "__main__":
     unittest.main()

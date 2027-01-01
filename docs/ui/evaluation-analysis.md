@@ -10,7 +10,7 @@ Same states as trial. Search mode is random, uniform or Sobol.
 
 ## Data contract
 
-Loads the same catalog and schema. Start emits a random search. The ranking metric is the task metric. Outlier ranks an outlier score.
+Loads the same catalog and schema. Start emits a random search. The ranking metric is the task metric. Outlier ranks an outlier score. Window stays on both tasks.
 
 ## Actions
 

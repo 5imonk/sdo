@@ -5,6 +5,7 @@ import { destroyChart, el, lineChart, scatterChart } from "../charts.js";
 import { loadCsv } from "../csv.js";
 import { paramLabel } from "../help.js";
 import { REPORT_MODES, viewTitle } from "../modes.js";
+import { mountLogDock, unmountLogDock } from "../logdock.js";
 
 let hvChart = null;
 let frontChart = null;
@@ -14,6 +15,7 @@ export function unmount() {
   destroyChart(frontChart);
   hvChart = null;
   frontChart = null;
+  unmountLogDock();
 }
 
 export async function mount(root) {
@@ -26,10 +28,7 @@ export async function mount(root) {
     ])
   );
   const res = await fetch("/api/pareo-studies");
-  if (!res.ok) {
-    root.appendChild(el("div", { className: "msg warn", text: "No pulled Pareo study." }));
-    return;
-  }
+  if (!res.ok) throw new Error(await res.text());
   const body = await res.json();
   const studies = body.studies || [];
   if (!studies.length) {
@@ -39,6 +38,7 @@ export async function mount(root) {
         text: "No pulled Pareo study. From the sdo-eval checkout: scripts/pull_pareo.sh <run-id>.",
       })
     );
+    mountLogDock(root);
     return;
   }
   const select = el("select");
@@ -155,6 +155,7 @@ export async function mount(root) {
   }
   select.addEventListener("change", show);
   await show();
+  mountLogDock(root);
 }
 
 function senseValue(value, sense) {

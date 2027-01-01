@@ -5,6 +5,21 @@ import { el } from "./charts.js";
 
 let dispatchDialogOpen = false;
 
+function bindModal(backdrop, initial, onCancel) {
+  const opener = document.activeElement;
+  const onKey = (event) => {
+    if (event.key === "Escape") onCancel();
+  };
+  document.addEventListener("keydown", onKey);
+  document.body.appendChild(backdrop);
+  if (initial && typeof initial.focus === "function") initial.focus();
+  return () => {
+    document.removeEventListener("keydown", onKey);
+    backdrop.remove();
+    if (opener && typeof opener.focus === "function") opener.focus();
+  };
+}
+
 /** Confirm a GitHub workflow dispatch. Resolves to true only after Start workflow. */
 export function askWorkflowDispatch({ workflow, scenario, detail }) {
   if (dispatchDialogOpen) return Promise.resolve(false);
@@ -12,16 +27,13 @@ export function askWorkflowDispatch({ workflow, scenario, detail }) {
   return new Promise((resolve) => {
     const backdrop = el("div", { className: "modal-backdrop" });
     let settled = false;
+    let closeModal = () => {};
     const finish = (value) => {
       if (settled) return;
       settled = true;
       dispatchDialogOpen = false;
-      document.removeEventListener("keydown", onKey);
-      backdrop.remove();
+      closeModal();
       resolve(value);
-    };
-    const onKey = (event) => {
-      if (event.key === "Escape") finish(false);
     };
     const startBtn = el("button", { type: "button", className: "primary", text: "Start workflow" });
     const cancelBtn = el("button", { type: "button", text: "Cancel" });
@@ -34,7 +46,6 @@ export function askWorkflowDispatch({ workflow, scenario, detail }) {
     backdrop.addEventListener("click", (event) => {
       if (event.target === backdrop) finish(false);
     });
-    document.addEventListener("keydown", onKey);
     const name = scenario ? String(scenario) : "this scenario";
     const lines = [
       el("h3", { text: "Start workflow?" }),
@@ -43,8 +54,7 @@ export function askWorkflowDispatch({ workflow, scenario, detail }) {
     if (detail) lines.push(el("p", { text: String(detail) }));
     lines.push(el("div", { className: "row-actions" }, [startBtn, cancelBtn]));
     backdrop.appendChild(el("div", { className: "modal" }, lines));
-    document.body.appendChild(backdrop);
-    cancelBtn.focus();
+    closeModal = bindModal(backdrop, cancelBtn, () => finish(false));
   });
 }
 
@@ -52,8 +62,9 @@ export function askWorkflowDispatch({ workflow, scenario, detail }) {
 export function askSeedChoice() {
   return new Promise((resolve) => {
     const backdrop = el("div", { className: "modal-backdrop" });
+    let closeModal = () => {};
     const finish = (value) => {
-      backdrop.remove();
+      closeModal();
       resolve(value);
     };
     const yesBtn = el("button", { type: "button", className: "primary", text: "Yes" });
@@ -74,8 +85,7 @@ export function askSeedChoice() {
         el("div", { className: "row-actions" }, [yesBtn, noBtn, cancelBtn]),
       ])
     );
-    document.body.appendChild(backdrop);
-    yesBtn.focus();
+    closeModal = bindModal(backdrop, yesBtn, () => finish(null));
   });
 }
 
@@ -83,8 +93,9 @@ export function askSeedChoice() {
 export function askVizChoice() {
   return new Promise((resolve) => {
     const backdrop = el("div", { className: "modal-backdrop" });
+    let closeModal = () => {};
     const finish = (value) => {
-      backdrop.remove();
+      closeModal();
       resolve(value);
     };
     const onBtn = el("button", { type: "button", className: "primary", text: "With visualization" });
@@ -105,8 +116,7 @@ export function askVizChoice() {
         el("div", { className: "row-actions" }, [onBtn, offBtn, cancelBtn]),
       ])
     );
-    document.body.appendChild(backdrop);
-    onBtn.focus();
+    closeModal = bindModal(backdrop, onBtn, () => finish(null));
   });
 }
 
@@ -114,8 +124,9 @@ export function askVizChoice() {
 function showNotice(title, text) {
   return new Promise((resolve) => {
     const backdrop = el("div", { className: "modal-backdrop" });
+    let closeModal = () => {};
     const finish = () => {
-      backdrop.remove();
+      closeModal();
       resolve();
     };
     const okBtn = el("button", { type: "button", className: "primary", text: "OK" });
@@ -130,8 +141,7 @@ function showNotice(title, text) {
         el("div", { className: "row-actions" }, [okBtn]),
       ])
     );
-    document.body.appendChild(backdrop);
-    okBtn.focus();
+    closeModal = bindModal(backdrop, okBtn, finish);
   });
 }
 
@@ -149,8 +159,9 @@ export function showJobLimit({ jobs, trials, files, repeats, arms, experiments, 
 export function showGithubCommands({ commands, command, name, notes, blocks, hint }) {
   return new Promise((resolve) => {
     const backdrop = el("div", { className: "modal-backdrop" });
+    let closeModal = () => {};
     const finish = () => {
-      backdrop.remove();
+      closeModal();
       resolve();
     };
     const sections = Array.isArray(blocks) && blocks.length
@@ -202,8 +213,7 @@ export function showGithubCommands({ commands, command, name, notes, blocks, hin
     }
     children.push(...pres, el("div", { className: "row-actions" }, [copyBtn, closeBtn]));
     backdrop.appendChild(el("div", { className: "modal wide" }, children));
-    document.body.appendChild(backdrop);
-    copyBtn.focus();
+    closeModal = bindModal(backdrop, copyBtn, finish);
   });
 }
 
@@ -214,8 +224,9 @@ export function showGithubCommands({ commands, command, name, notes, blocks, hin
 export function askRestore(label) {
   return new Promise((resolve) => {
     const backdrop = el("div", { className: "modal-backdrop" });
+    let closeModal = () => {};
     const finish = (value) => {
-      backdrop.remove();
+      closeModal();
       resolve(value);
     };
     const archiveBtn = el("button", { type: "button", className: "primary", text: "Archive current" });
@@ -236,8 +247,7 @@ export function askRestore(label) {
         el("div", { className: "row-actions" }, [archiveBtn, deleteBtn, cancelBtn]),
       ])
     );
-    document.body.appendChild(backdrop);
-    archiveBtn.focus();
+    closeModal = bindModal(backdrop, archiveBtn, () => finish(null));
   });
 }
 
@@ -245,8 +255,9 @@ export function askRestore(label) {
 export function askPresetName() {
   return new Promise((resolve) => {
     const backdrop = el("div", { className: "modal-backdrop" });
+    let closeModal = () => {};
     const finish = (value) => {
-      backdrop.remove();
+      closeModal();
       resolve(value);
     };
     const input = el("input", { type: "text" });
@@ -274,8 +285,7 @@ export function askPresetName() {
         el("div", { className: "row-actions" }, [saveBtn, cancelBtn]),
       ])
     );
-    document.body.appendChild(backdrop);
-    input.focus();
+    closeModal = bindModal(backdrop, input, () => finish(null));
   });
 }
 
@@ -283,8 +293,9 @@ export function askPresetName() {
 export function askOverwrite(label) {
   return new Promise((resolve) => {
     const backdrop = el("div", { className: "modal-backdrop" });
+    let closeModal = () => {};
     const finish = (value) => {
-      backdrop.remove();
+      closeModal();
       resolve(value);
     };
     const overwriteBtn = el("button", { type: "button", className: "danger", text: "Overwrite" });
@@ -301,8 +312,7 @@ export function askOverwrite(label) {
         el("div", { className: "row-actions" }, [overwriteBtn, cancelBtn]),
       ])
     );
-    document.body.appendChild(backdrop);
-    cancelBtn.focus();
+    closeModal = bindModal(backdrop, cancelBtn, () => finish(false));
   });
 }
 
@@ -310,8 +320,9 @@ export function askOverwrite(label) {
 export function askDelete(label) {
   return new Promise((resolve) => {
     const backdrop = el("div", { className: "modal-backdrop" });
+    let closeModal = () => {};
     const finish = (value) => {
-      backdrop.remove();
+      closeModal();
       resolve(value);
     };
     const deleteBtn = el("button", { type: "button", className: "danger", text: "Delete" });
@@ -328,16 +339,16 @@ export function askDelete(label) {
         el("div", { className: "row-actions" }, [deleteBtn, cancelBtn]),
       ])
     );
-    document.body.appendChild(backdrop);
-    cancelBtn.focus();
+    closeModal = bindModal(backdrop, cancelBtn, () => finish(false));
   });
 }
 
 export function askSlotAction(slotLabel) {
   return new Promise((resolve) => {
     const backdrop = el("div", { className: "modal-backdrop" });
+    let closeModal = () => {};
     const finish = (value) => {
-      backdrop.remove();
+      closeModal();
       resolve(value);
     };
     const archiveBtn = el("button", { type: "button", className: "primary", text: "Archive" });
@@ -358,8 +369,7 @@ export function askSlotAction(slotLabel) {
         el("div", { className: "row-actions" }, [archiveBtn, overwriteBtn, cancelBtn]),
       ])
     );
-    document.body.appendChild(backdrop);
-    archiveBtn.focus();
+    closeModal = bindModal(backdrop, archiveBtn, () => finish(null));
   });
 }
 
@@ -367,8 +377,9 @@ export function askSlotAction(slotLabel) {
 export function pickDirectory(start) {
   return new Promise((resolve) => {
     const backdrop = el("div", { className: "modal-backdrop" });
+    let closeModal = () => {};
     const finish = (value) => {
-      backdrop.remove();
+      closeModal();
       resolve(value);
     };
     const current = el("div", { className: "path-current" });
@@ -416,8 +427,7 @@ export function pickDirectory(start) {
         el("div", { className: "row-actions" }, [useBtn, cancelBtn]),
       ])
     );
-    document.body.appendChild(backdrop);
+    closeModal = bindModal(backdrop, useBtn, () => finish(null));
     load(start || "");
-    useBtn.focus();
   });
 }
