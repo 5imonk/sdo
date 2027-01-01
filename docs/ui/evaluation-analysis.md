@@ -10,11 +10,11 @@ Same states as trial. Search mode is random, uniform or Sobol.
 
 ## Data contract
 
-Loads the same catalog and schema. Start emits a random search. The ranking metric is the task metric.
+Loads the same catalog and schema. Start emits a random search. The ranking metric is the task metric. Outlier ranks an outlier score.
 
 ## Actions
 
-Fixed values stay in ParamEditor. The add list holds the searched dimensions, including integer log ranges. A searched dimension is grey in the editor. A new page starts with the core offer already added. Start, stop, preset, and remote match trial.
+Fixed values stay in ParamEditor. The add list holds the searched dimensions, including integer log ranges. A searched dimension is grey in the editor. A new page starts with the core offer already added. Remove keeps that dimension fixed after ParamEditor Apply and after a reload. Start, stop, preset, and remote match trial.
 
 ## Validation
 

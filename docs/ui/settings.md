@@ -6,7 +6,7 @@ Set the workplace and the display. Run hyperparameters stay in ParamEditor and p
 
 ## Modes and states
 
-Edit. Save writes paths and the catalog. Favorites save on each star. Loading reads the stored settings. Error keeps the previous values. The token field never redisplays the secret.
+Edit. Save writes paths, the catalog, chart default, log dock, archive default, seed, repeats, and place. Favorites save on each star. Loading reads the stored settings. Error keeps the previous values. The token field never redisplays the secret. Save without a new token keeps the stored token. Clear token removes it.
 
 ## Data contract
 

@@ -10,7 +10,7 @@ Create, remote only. No local run and no stop button. Play writes the scenario.
 
 ## Data contract
 
-Loads single files, the task catalog, and study defaults. Play writes a v2 scenario. Fixed switches go to `eval.args`. Search dimensions come from the add list.
+Loads single files, the task catalog, and study defaults. Play writes a v2 scenario. Fixed switches go to `eval.args`. Search dimensions come from the add list. A preset restores the file, objectives, search dimensions, study fields, and the fixed switches.
 
 ## Actions
 
@@ -18,7 +18,7 @@ Pick one file in DatasetPicker. Set two objectives and their sense. Add search d
 
 ## Validation
 
-One file, not a folder. Two different objectives. A hyperparameter objective is also searched. At least one search dimension. Trial timeout does not exceed the shard budget. The scenario is committed and pushed before dispatch. The same scenario is not started while its chain runs.
+One file, not a folder. Two different objectives. A hyperparameter objective is also searched. At least one search dimension. Trial timeout does not exceed the shard budget. Play checks the scenario name, the file, and the objectives before the dispatch dialog. The scenario is committed and pushed before dispatch. The same scenario is not started while its chain runs.
 
 ## Building blocks
 

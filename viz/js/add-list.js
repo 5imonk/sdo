@@ -102,31 +102,6 @@ export function mountAddList(host, { fields, params, core, grid, catalog, algori
     onChange?.();
   });
 
-  if (core?.length) {
-    for (const name of core) {
-      const key = String(name).replaceAll("-", "_");
-      const spec = params.specs?.[key];
-      if (spec && !spec.include && fieldActive(params, key)) {
-        spec.include = true;
-        spec.mode = grid ? "list" : spec.mode === "list" ? "list" : "range";
-        const flag = String(name).replaceAll("_", "-");
-        const range = catalog?.[`${algorithm || params.algorithm || "sdostream-c"}:${flag}`]?.range;
-        if (range) {
-          if (String(range).includes(",")) {
-            spec.mode = "list";
-            spec.list = range;
-          } else if (String(range).includes(":")) {
-            const [lo, hi] = String(range).split(":");
-            spec.lo = lo;
-            spec.hi = hi;
-          }
-        }
-        if (!spec.lo) spec.lo = spec.value;
-        if (!spec.hi) spec.hi = spec.value;
-        if (grid && !spec.list) spec.list = gridSeed(spec);
-      }
-    }
-  }
   paint();
   return { paint };
 }

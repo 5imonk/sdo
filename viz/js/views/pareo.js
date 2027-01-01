@@ -356,25 +356,29 @@ export async function mount(root) {
   ]);
   searchPanel.hidden = true;
   root.appendChild(searchPanel);
-  const addHost = el("div", { className: "panel stack" }, [el("h3", { text: "Search dimensions" })]);
-  mountAddList(addHost, {
-    fields: SEARCH_FIELDS,
-    params: {
-      specs: state.specs,
-      algorithm: "sdostream-c",
-      weighted_sampling: state.form.weighted_sampling,
-      weighted_observe: state.form.weighted_observe,
-      outlier_score: "both",
-      label_outliers: state.form.label_outliers,
-    },
-    core: coreOffer(schema, state.form?.algorithm || "sdostream-c").length
-      ? coreOffer(schema, state.form?.algorithm || "sdostream-c")
-      : ["k", "x", "rho", "t", "target-sampling-rate", "chi", "zeta"],
-    grid: false,
-    onChange() {
-      persist();
-    },
-  });
+  const addHost = el("div", { className: "panel stack" });
+  function remountAddList() {
+    addHost.replaceChildren(el("h3", { text: "Search dimensions" }));
+    mountAddList(addHost, {
+      fields: SEARCH_FIELDS,
+      params: {
+        specs: state.specs,
+        algorithm: "sdostream-c",
+        weighted_sampling: state.form.weighted_sampling,
+        weighted_observe: state.form.weighted_observe,
+        outlier_score: "both",
+        label_outliers: state.form.label_outliers,
+      },
+      core: coreOffer(schema, state.form?.algorithm || "sdostream-c").length
+        ? coreOffer(schema, state.form?.algorithm || "sdostream-c")
+        : ["k", "x", "rho", "t", "target-sampling-rate", "chi", "zeta"],
+      grid: false,
+      onChange() {
+        persist();
+      },
+    });
+  }
+  remountAddList();
   root.appendChild(addHost);
   const pareoAlgo = state.form?.algorithm || "sdostream-c";
   const paramLineNode = el("div", {
@@ -898,9 +902,19 @@ export async function mount(root) {
     state.file = typeof params.file === "string" && known.has(params.file) ? params.file : state.file;
     state.scenario = typeof params.scenario === "string" ? params.scenario : typeof doc.scenario === "string" ? doc.scenario : "";
     state.objectives = Array.isArray(params.objectives) && params.objectives.length === 2 ? params.objectives : defaultObjectives();
-    state.specs = params.specs && typeof params.specs === "object" ? { ...defaultSpecs(), ...params.specs } : defaultSpecs();
+    const nextSpecs = params.specs && typeof params.specs === "object" ? { ...defaultSpecs(), ...params.specs } : defaultSpecs();
+    for (const key of Object.keys(state.specs)) delete state.specs[key];
+    Object.assign(state.specs, nextSpecs);
     state.study = { ...defaultStudy(), ...(params.study && typeof params.study === "object" ? params.study : {}) };
+    if (params.form && typeof params.form === "object") {
+      state.form = { ...DEFAULTS, ...clone(params.form), specs: state.specs };
+    }
     applyState();
+    remountAddList();
+    paramLineNode.textContent = parameterLine(
+      { ...state.form, specs: state.specs },
+      editorFields(state.form?.algorithm || "sdostream-c"),
+    );
     setLoadedPreset(doc.name || name);
     persist({ flush: true });
     logDock.setStatus(`Loaded preset ${name}.`, "info");
@@ -930,12 +944,31 @@ export async function mount(root) {
     state.scenario = scenarioName.value.trim();
     persist();
   });
+  function rejectStart() {
+    const body = payload();
+    if (!PRESET_NAME.test(body.scenario)) {
+      logDock.setStatus("Scenario name is missing or has invalid characters.", "warn");
+      return true;
+    }
+    if (!body.file || body.file.includes("*") || !known.has(body.file)) {
+      logDock.setStatus("Choose one ARFF file. A folder is not allowed.", "warn");
+      return true;
+    }
+    const collapsed = collapsedObjective(body.objectives, body.specs);
+    if (collapsed) {
+      logDock.setStatus(collapsed, "warn");
+      return true;
+    }
+    return false;
+  }
+
   startBtn.addEventListener("click", () => {
     withStartLock(async () => {
+      if (rejectStart()) return;
       const settings = await readDispatchSettings();
       let dispatch = false;
       if (settings.dispatch && settings.token_set) {
-        const name = scenarioName.value.trim() || "scenario";
+        const name = scenarioName.value.trim();
         const confirmed = await askWorkflowDispatch({
           workflow: "pareo-round.yml",
           scenario: `${name}.json`,

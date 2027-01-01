@@ -638,5 +638,137 @@ class ReplayRunTests(unittest.TestCase):
         self.assertIs(viz_server.apply_replay_run(body), body)
 
 
+def cluster_specs() -> dict:
+    values = {
+        "k": "100",
+        "x": "5",
+        "rho": "0.1",
+        "neutral_ratio": "1",
+        "max_weight": "2",
+        "observe_neutral_ratio": "1",
+        "observe_max_weight": "2",
+        "t": "250",
+        "target_sampling_rate": "0.2",
+        "outlier_ref_ratio": "5",
+        "chi": "0.15",
+        "zeta": "0.5",
+        "e": "3",
+        "chi_buffer": "1",
+    }
+    return {
+        key: {"include": False, "mode": "fixed", "value": value, "lo": "", "hi": "", "list": "", "log": False}
+        for key, value in values.items()
+    }
+
+
+def start_body(**overrides) -> dict:
+    body = {
+        "search": "off",
+        "algorithm": "sdostream-c",
+        "specs": cluster_specs(),
+        "seed": "0",
+        "n_repeats": "1",
+        "window": "1000",
+        "horizon": "1000",
+        "cmm_horizon": "1000",
+        "outlier_fpr": "0.01",
+        "score_offset": "0",
+        "chunk_size": "16",
+        "batch_mode": "parallel",
+        "label_outliers": True,
+        "weight_labels_by_fit": True,
+        "compute_ts": True,
+        "weighted_sampling": True,
+        "weighted_observe": False,
+        "reverse_warmup": False,
+        "no_viz": True,
+        "viz": False,
+        "overwrite": False,
+        "archive": False,
+        "activate": False,
+        "viz_only": False,
+        "repeat_agg": "penalized-median",
+    }
+    body.update(overrides)
+    return body
+
+
+class FlagAndSettingsTests(unittest.TestCase):
+    def test_flag_args_forwards_horizon_fields(self) -> None:
+        params = viz_server.validate_params(
+            start_body(horizon="250", cmm_horizon="400", outlier_fpr="0.05")
+        )
+        args = viz_server.flag_args(params)
+        self.assertEqual(args[args.index("--horizon") + 1], "250")
+        self.assertEqual(args[args.index("--cmm-horizon") + 1], "400")
+        self.assertEqual(args[args.index("--outlier-fpr") + 1], "0.05")
+
+    def test_flag_args_defaults_horizon_fields(self) -> None:
+        body = start_body()
+        del body["horizon"]
+        del body["cmm_horizon"]
+        del body["outlier_fpr"]
+        params = viz_server.validate_params(body)
+        args = viz_server.flag_args(params)
+        self.assertEqual(args[args.index("--horizon") + 1], "1000")
+        self.assertEqual(args[args.index("--cmm-horizon") + 1], "1000")
+        self.assertEqual(args[args.index("--outlier-fpr") + 1], "0.01")
+
+    def test_settings_save_keeps_display_defaults(self) -> None:
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        root = Path(tmp.name)
+        settings = root / ".dashboard.json"
+        data = root / "data"
+        out = root / "out"
+        data.mkdir()
+        with mock.patch.object(viz_server, "SETTINGS_PATH", settings), mock.patch.object(
+            viz_server, "_DATA", data
+        ), mock.patch.object(viz_server, "_OUT", out):
+            viz_server.save_settings(
+                data,
+                out,
+                None,
+                {
+                    "chart_default": "scores",
+                    "log_dock": False,
+                    "archive_default": True,
+                    "seed": "7",
+                    "n_repeats": "3",
+                    "place": "github",
+                },
+            )
+            payload = viz_server.settings_payload()
+            self.assertEqual(payload["chart_default"], "scores")
+            self.assertFalse(payload["log_dock"])
+            self.assertTrue(payload["archive_default"])
+            self.assertEqual(payload["seed"], "7")
+            self.assertEqual(payload["n_repeats"], "3")
+            self.assertEqual(payload["place"], "github")
+            stored = json.loads(settings.read_text(encoding="utf-8"))
+            self.assertEqual(stored["chart_default"], "scores")
+            self.assertEqual(stored["place"], "github")
+
+    def test_settings_save_keeps_token_when_omitted(self) -> None:
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        root = Path(tmp.name)
+        settings = root / ".dashboard.json"
+        data = root / "data"
+        out = root / "out"
+        data.mkdir()
+        with mock.patch.object(viz_server, "SETTINGS_PATH", settings), mock.patch.object(
+            viz_server, "_DATA", data
+        ), mock.patch.object(viz_server, "_OUT", out), mock.patch.object(viz_server, "_TOKEN", ""):
+            viz_server.save_settings(data, out, None, {"github_token": "secret-token"})
+            viz_server.save_settings(data, out, None, {"chart_default": "scores"})
+            payload = viz_server.settings_payload()
+            self.assertTrue(payload["token_set"])
+            stored = json.loads(settings.read_text(encoding="utf-8"))
+            self.assertEqual(stored.get("github_token"), "secret-token")
+            viz_server.save_settings(data, out, None, {"github_token": ""})
+            self.assertFalse(viz_server.settings_payload()["token_set"])
+
+
 if __name__ == "__main__":
     unittest.main()

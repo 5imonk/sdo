@@ -14,7 +14,7 @@ Loads algorithms, schema, and the arm catalog from Settings. Start writes an exp
 
 ## Actions
 
-Choose datasets, validation fraction, and ranking metric. Each selected algorithm has its own ParamEditor and add list. Add factors on the factor list. Open ParamEditor for the fixed values of that algorithm. Start, stop, preset, remote.
+Choose datasets, validation fraction, and ranking metric. Outlier ranks an outlier score. Each selected algorithm has its own ParamEditor and add list. Add factors on the factor list. Open ParamEditor for the fixed values of that algorithm. Remove keeps a search dimension fixed after ParamEditor Apply and after a reload. Start, stop, preset, remote.
 
 ## Validation
 

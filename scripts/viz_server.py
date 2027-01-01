@@ -326,6 +326,8 @@ def browse_dirs(raw: str) -> dict:
 INT_FIELDS = {
     "seed": (0, 2**63 - 1),
     "window": (0, 10_000_000),
+    "horizon": (0, 10_000_000),
+    "cmm_horizon": (0, 10_000_000),
     "score_offset": (0, 10_000_000),
     "chunk_size": (1, 1_000_000),
     "n_trials": (1, 10_000),
@@ -1053,6 +1055,9 @@ def apply_replay_trial(body: dict) -> dict:
     out["no_viz"] = False
     out["viz_seed"] = str(secrets.randbits(63))
     out["window"] = str(meta.get("window", out.get("window", "1000")))
+    out["horizon"] = str(meta.get("horizon", out.get("horizon", "1000")))
+    out["cmm_horizon"] = str(meta.get("cmm_horizon", out.get("cmm_horizon", "1000")))
+    out["outlier_fpr"] = str(meta.get("outlier_fpr", out.get("outlier_fpr", "0.01")))
     out["score_offset"] = str(meta.get("score_offset", out.get("score_offset", "0")))
     out["chunk_size"] = str(meta.get("chunk_size", out.get("chunk_size", "16")))
     out["batch_mode"] = meta.get("batch_mode") or out.get("batch_mode") or "parallel"
@@ -1157,6 +1162,9 @@ def search_replay(folder: Path) -> dict | None:
         "repeat_agg": text_or("repeat_agg", "repeat-agg", "penalized-median" if sdo else None),
         "repeat_agg_param": _backtick(text, "repeat_agg_param") or "",
         "window": num("window", argv.get("window") or ("1000" if sdo else None)),
+        "horizon": num("horizon", argv.get("horizon") or ("1000" if sdo else None)),
+        "cmm_horizon": num("cmm-horizon", argv.get("cmm-horizon") or ("1000" if sdo else None)),
+        "outlier_fpr": text_or("outlier_fpr", "outlier-fpr", "0.01" if sdo else None),
         "score_offset": num("score-offset", argv.get("score-offset") or ("0" if sdo else None)),
         "chunk_size": num("chunk-size", "16" if sdo else None),
         "batch_mode": batch,
@@ -2325,7 +2333,12 @@ def validate_params(body: dict) -> dict:
     for name, bounds in INT_FIELDS.items():
         if name in ("n_trials", "search_seed", "n_repeats", "n_experiments", "tpe_startup", "de_population"):
             continue
-        default = {"ts_window": "100", "ts_neighbors": "1000"}.get(name)
+        default = {
+            "ts_window": "100",
+            "ts_neighbors": "1000",
+            "horizon": "1000",
+            "cmm_horizon": "1000",
+        }.get(name)
         raw = body.get(name, default) if default is not None else body.get(name)
         params[name] = parse_number(raw, name, integer=True, bounds=bounds)
     batch = body.get("batch_mode")
@@ -2363,6 +2376,10 @@ def validate_params(body: dict) -> dict:
     if not 0.0 < float(prob) < 1.0:
         raise ValueError("outlier-ref-prob must lie in (0, 1)")
     params["outlier_ref_prob"] = prob
+    fpr = parse_number(str(body.get("outlier_fpr", "0.01")), "outlier-fpr")
+    if not 0.0 <= float(fpr) <= 1.0:
+        raise ValueError("outlier-fpr must lie in [0, 1]")
+    params["outlier_fpr"] = fpr
     params["n_repeats"] = parse_number(
         body.get("n_repeats", "1"), "n-repeats", integer=True, bounds=INT_FIELDS["n_repeats"]
     )
@@ -2673,6 +2690,12 @@ def flag_args(params: dict) -> list[str]:
             params.get("repeat_agg", "penalized-median"),
             "--window",
             params["window"],
+            "--horizon",
+            params.get("horizon", "1000"),
+            "--cmm-horizon",
+            params.get("cmm_horizon", "1000"),
+            "--outlier-fpr",
+            params.get("outlier_fpr", "0.01"),
             "--score-offset",
             params["score_offset"],
             "--batch-mode",
@@ -4406,21 +4429,29 @@ class Handler(SimpleHTTPRequestHandler):
                         raise ValueError("data path is not a directory")
                     out.mkdir(parents=True, exist_ok=True)
                     favorites = body.get("kpi_favorites")
+                    extra = {
+                        "dispatch": body.get("dispatch"),
+                        "param_catalog": body.get("param_catalog"),
+                        "pareo_root": body.get("pareo_root"),
+                        "eval_binary": body.get("eval_binary"),
+                        "default_metric_cluster": body.get("default_metric_cluster"),
+                        "default_metric_outlier": body.get("default_metric_outlier"),
+                        "remote_repos": body.get("remote_repos"),
+                        "default_branch": body.get("default_branch"),
+                        "chart_default": body.get("chart_default"),
+                        "log_dock": body.get("log_dock"),
+                        "archive_default": body.get("archive_default"),
+                        "seed": body.get("seed"),
+                        "n_repeats": body.get("n_repeats"),
+                        "place": body.get("place"),
+                    }
+                    if "github_token" in body:
+                        extra["github_token"] = body.get("github_token")
                     save_settings(
                         data,
                         out,
                         favorites if isinstance(favorites, dict) else None,
-                        {
-                            "github_token": body.get("github_token"),
-                            "dispatch": body.get("dispatch"),
-                            "param_catalog": body.get("param_catalog"),
-                            "pareo_root": body.get("pareo_root"),
-                            "eval_binary": body.get("eval_binary"),
-                            "default_metric_cluster": body.get("default_metric_cluster"),
-                            "default_metric_outlier": body.get("default_metric_outlier"),
-                            "remote_repos": body.get("remote_repos"),
-                            "default_branch": body.get("default_branch"),
-                        },
+                        extra,
                     )
                     self.end_json(200, settings_payload())
                     return

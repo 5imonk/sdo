@@ -10,11 +10,11 @@ Same states as analysis. The method chip chooses TPE, DE, or Grid. Grid appears 
 
 ## Data contract
 
-Loads optimizer parameters plus the algorithm schema. Start emits one search. Stop rules and repeat-prune belong to this mode.
+Loads optimizer parameters plus the algorithm schema. Start emits one search. Stop rules and repeat-prune belong to this mode. Outlier ranks an outlier score.
 
 ## Actions
 
-Add list for ranges, lists, and log. ParamEditor for the remaining fixed values; a searched dimension is grey there. Start, stop, preset, remote. Append trials belongs to a finished search on the report, not to this start form.
+Add list for ranges, lists, and log. ParamEditor for the remaining fixed values; a searched dimension is grey there. Remove keeps that dimension fixed after ParamEditor Apply and after a reload. Start, stop, preset, remote. Append trials belongs to a finished search on the report, not to this start form.
 
 ## Validation
 

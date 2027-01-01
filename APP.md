@@ -57,7 +57,7 @@ Static dashboard, English, no npm. Server: `python3 scripts/viz_server.py` → `
 | `#searchspace` | Why the search space had a winner: histogram, parameter-score scatter, two-axis scatter. Search and Vergleich use the same filters as Runs. A clustering search that scored outliers can pick an outlier favorite as the KPI. |
 | `#pareo-report` | Reports chip for a study pulled with `scripts/pull_pareo.sh` into `out/pareo/<run-id>/`: hypervolume, exact front, ε-front, archive, stop, regions. A front point fills Trial from `params_json`. A trial opens its evaluation run only when that trial folder still holds `run.json`. A GitHub pull is the lean study state without seed reports, so a CI trial stays on the study view. |
 | `#viz` | Scatter film of a finished trial. Clustering shows observers and the cutoff. Outlier colors the score and marks ground-truth `−1`, without observers. Favorite KPIs come from that trial's score table. A trial without a scatter file stays empty. |
-| `#settings` | Paths, Pareo checkout, run defaults, KPI favorites, search and arm catalog, GitHub token, and the dispatch switch. The token is returned only as set or unset. |
+| `#settings` | Paths, Pareo checkout, run defaults, KPI favorites, search and arm catalog, GitHub token, and the dispatch switch. Save writes chart default, log dock, archive default, seed, repeats, and place. Save without a new token keeps the stored token. The token is returned only as set or unset. |
 
 The navigation has four links: Evaluation, Reports, Visualization, Settings. The hashes above stay as modes of those four surfaces. The nav also shows the copyright, `LGPL-3.0-only`, and a link to `/LICENSE`.
 

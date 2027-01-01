@@ -223,14 +223,16 @@ export async function mount(root, pageMode = "trial") {
     if (next === "outlier") {
       state.params.algorithm = "sdostream";
       state.params.algorithms = ["sdostream"];
-      if (["ari", "nmi", "purity", "ts"].includes(state.params.metric)) {
+      if (!isOutlierMetric(state.params.metric)) {
         state.params.metric = "outlier-roc-auc";
       }
       state.params.compute_ts = false;
     } else if (state.params.algorithm === "sdostream") {
       state.params.algorithm = "sdostream-c";
       state.params.algorithms = ["sdostream-c"];
-      state.params.metric = pageMode === "experiment" ? "ts" : "ari";
+      if (isOutlierMetric(state.params.metric)) {
+        state.params.metric = pageMode === "experiment" ? "ts" : "ari";
+      }
       state.params.compute_ts = true;
     }
     const saved = taskMemory[next];
@@ -990,6 +992,11 @@ export async function mount(root, pageMode = "trial") {
       metric.setOptionDisabled(token, off);
       if (valMetric) valMetric.setOptionDisabled(token, off);
     }
+    if (!allowed.has(state.params.metric)) {
+      state.params.metric = family === "sdostream" ? "outlier-roc-auc" : pageMode === "experiment" ? "ts" : "ari";
+      metric.value = state.params.metric;
+      if (valMetric) valMetric.value = state.params.metric;
+    }
     if (algorithmMode) algorithmMode.wrap.hidden = experiment || state.params.task === "outlier";
     const deterministic =
       active.size > 0 && [...active].every((token) => token === "dbstream" || token === "denstream");
@@ -1658,10 +1665,14 @@ export async function mount(root, pageMode = "trial") {
     warmup.value = next.reverse_warmup ? "on" : "off";
     if (!ALGORITHMS.some(([token]) => token === next.algorithm)) next.algorithm = "sdostream-c";
     if (!Array.isArray(next.algorithms) || !next.algorithms.length) next.algorithms = ["sdostream-c"];
-    if (next.task === "outlier" && ["ari", "nmi", "purity", "ts"].includes(next.metric)) {
+    if (next.task === "outlier" && !isOutlierMetric(next.metric)) {
       next.metric = "outlier-roc-auc";
       metric.value = next.metric;
-      valMetric.value = next.metric;
+      if (valMetric) valMetric.value = next.metric;
+    } else if (next.task !== "outlier" && isOutlierMetric(next.metric)) {
+      next.metric = pageMode === "experiment" ? "ts" : "ari";
+      metric.value = next.metric;
+      if (valMetric) valMetric.value = next.metric;
     }
     syncSearch();
     syncAlgorithms();
@@ -2178,6 +2189,11 @@ function heading(title, choice) {
   ]);
 }
 
+function isOutlierMetric(metric) {
+  const token = String(metric || "");
+  return token.startsWith("outlier-") || token.startsWith("h-outlier-");
+}
+
 function seedField(input, onRoll) {
   const btn = el("button", { type: "button", className: "dice", title: "Random seed", text: "⚄" });
   btn.addEventListener("click", () => {
@@ -2473,7 +2489,7 @@ function sanitizeParams(raw) {
       if (typeof spec.hi === "string") dest.hi = spec.hi;
       if (typeof spec.list === "string") dest.list = spec.list;
       if (spec.mode === "fixed" || spec.mode === "range" || spec.mode === "list") dest.mode = spec.mode;
-      if (typeof spec.include === "boolean") dest.include = field.core || spec.include;
+      if (typeof spec.include === "boolean") dest.include = spec.include;
       if (typeof spec.log === "boolean") dest.log = spec.log;
     }
   }
