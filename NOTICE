@@ -1,0 +1,35 @@
+sdo, sdostream, sdostream-clust
+Copyright (C) 2024-2026 Simon Konzett
+
+SPDX-License-Identifier: LGPL-3.0-only
+
+This program is free software: you can redistribute it and/or modify it
+under the terms of the GNU Lesser General Public License as published by
+the Free Software Foundation, version 3 of the License.
+
+This program is distributed in the hope that it will be useful, but
+WITHOUT ANY WARRANTY; without even the implied warranty of
+MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the GNU Lesser
+General Public License for more details.
+
+You should have received a copy of the GNU Lesser General Public License
+along with this program (see LICENSE). The GNU General Public License
+version 3, which the LGPL incorporates, is in COPYING. If not, see
+<https://www.gnu.org/licenses/>.
+
+These crates depend on mtree (https://github.com/5imonk/mtree), which is
+LGPL-3.0-only.
+
+Origin
+------
+SDOstream-clust (streaming clustering on Sparse Data Observers) is the
+author's implementation. It was first published as the master's thesis
+code in https://github.com/CN-TU/pysdoclust-stream. This workspace is a
+new Rust implementation, not a source port of that repository.
+
+SDO follows Iglesias Vázquez, Zseby, and Zimek, Outlier Detection Based
+on Low Density Models (ICDM Workshops 2018). SDOstream follows Hartl,
+Iglesias, and Zseby (ESANN 2020) and the reference implementation in
+CN-TU/dSalmon (https://github.com/CN-TU/dSalmon, LGPL-3.0, Alexander
+Hartl). The M-Tree used at runtime is the sibling crate mtree, which
+grew out of the dSalmon M-Tree (Copyright (c) 2020 CN Group, TU Wien).

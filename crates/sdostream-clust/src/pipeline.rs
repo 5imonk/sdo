@@ -1,3 +1,6 @@
+// Copyright (C) 2024-2026 Simon Konzett
+// SPDX-License-Identifier: LGPL-3.0-only
+
 //! Batch pipeline: stream [`sdostream::process_core`] + cluster fit and point labels.
 
 use rand_chacha::ChaCha8Rng;

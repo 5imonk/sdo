@@ -1,3 +1,6 @@
+// Copyright (C) 2024-2026 Simon Konzett
+// SPDX-License-Identifier: LGPL-3.0-only
+
 //! kNN from a stored observer must match a full sort after many remove/insert cycles.
 //! Cutoff ranks are the χ-th / x-th of this list; a wrong k-th here is not a cache bug.
 

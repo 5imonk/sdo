@@ -148,7 +148,9 @@ cargo test -p sdostream --features profile
 - `sdostream` → `sdo`; `sdostream-clust` → `sdostream`
 - `rayon`, `rand`, `rand_chacha`, `thiserror`
 
-**License note:** `mtree` and this project are LGPL-3.0.
+## License
+
+These crates and [`mtree`](https://github.com/5imonk/mtree) are free software under the GNU Lesser General Public License, version 3 only (`LGPL-3.0-only`). Copyright 2024-2026 Simon Konzett. The license text is [LICENSE](LICENSE). The GNU General Public License version 3 is [COPYING](COPYING). Origin and the dSalmon / mtree lineage are in [NOTICE](NOTICE). There is no warranty.
 
 ## Tests
 

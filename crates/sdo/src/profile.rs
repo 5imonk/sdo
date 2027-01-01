@@ -1,3 +1,6 @@
+// Copyright (C) 2024-2026 Simon Konzett
+// SPDX-License-Identifier: LGPL-3.0-only
+
 //! Compile-time profiling: wall-clock sections, M-Tree query call counts, visit stats.
 //!
 //! Enabled only with the `profile` Cargo feature (default off — zero hot-path overhead).

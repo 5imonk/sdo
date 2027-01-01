@@ -1,3 +1,6 @@
+// Copyright (C) 2024-2026 Simon Konzett
+// SPDX-License-Identifier: LGPL-3.0-only
+
 //! Batch sampling budget and ranking keys for the stream pipeline.
 //!
 //! The pipeline draws `l ~ Binomial(n, p)` and ranks rows by keys `s_i` (unweighted) or

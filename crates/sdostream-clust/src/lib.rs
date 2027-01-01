@@ -1,3 +1,6 @@
+// Copyright (C) 2024-2026 Simon Konzett
+// SPDX-License-Identifier: LGPL-3.0-only
+
 //! SDOstream-clust — streaming clustering helpers on Sparse Data Observers.
 //!
 //! Graph cutoffs (χ-th active) and DFS components live here. Model density and

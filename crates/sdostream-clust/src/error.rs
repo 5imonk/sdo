@@ -1,3 +1,6 @@
+// Copyright (C) 2024-2026 Simon Konzett
+// SPDX-License-Identifier: LGPL-3.0-only
+
 use thiserror::Error;
 
 pub type Result<T> = std::result::Result<T, SdoStreamClustError>;

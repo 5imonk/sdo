@@ -1,3 +1,6 @@
+// Copyright (C) 2024-2026 Simon Konzett
+// SPDX-License-Identifier: LGPL-3.0-only
+
 //! Phase 3: observe each row; optional complementarity-IPW hit weights (`w(o)`).
 
 use std::collections::HashMap;

@@ -1,3 +1,6 @@
+// Copyright (C) 2024-2026 Simon Konzett
+// SPDX-License-Identifier: LGPL-3.0-only
+
 //! Phase 2: sequential sample/replace with optional lazy IPW `w(p)` refresh.
 //!
 //! 1. Draw per-row keys `s_i` once; optionally warm density and compute initial `w(p)`.

@@ -1,3 +1,6 @@
+// Copyright (C) 2024-2026 Simon Konzett
+// SPDX-License-Identifier: LGPL-3.0-only
+
 use crate::tree_index::ObserverIndex;
 
 /// Sort order: higher count first; tie-break by smaller `observer_index`.

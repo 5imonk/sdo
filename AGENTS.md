@@ -8,6 +8,7 @@ Kurzkontext für Arbeit an diesem Workspace. Fachliche Architektur: [ARCHITECTUR
 - `mtree` kommt als **Path-Dependency** `../mtree` (nicht stillschweigend auf Git umstellen, ohne den Nutzer zu fragen).
 - Sprache im Dialog mit dem Maintainer: **Deutsch**. Code/API-Kommentare und öffentliche Docs: README eher Englisch, ARCHITECTURE eher Deutsch — bestehende Konvention beibehalten.
 - Keine Secrets committen; keine Force-Pushes auf `main`; Commits nur auf ausdrückliche Anweisung.
+- Lizenz LGPL-3.0-only. `LICENSE`, `COPYING` und `NOTICE` gehören zu diesem Tree.
 
 ## Thesis
 

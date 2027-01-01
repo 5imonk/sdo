@@ -1,3 +1,6 @@
+// Copyright (C) 2024-2026 Simon Konzett
+// SPDX-License-Identifier: LGPL-3.0-only
+
 //! Cluster graph: iterative DFS over active observers using ζ-blended graph cutoffs.
 //!
 //! ```text

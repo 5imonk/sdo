@@ -1,3 +1,6 @@
+// Copyright (C) 2024-2026 Simon Konzett
+// SPDX-License-Identifier: LGPL-3.0-only
+
 //! Per-observer density and graph cutoffs from M-Tree kNN / materialised RkNN graphs.
 //!
 //! - **Density cutoff** = distance to the `x`-th *live* neighbor (complementarity / IPW)

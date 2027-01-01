@@ -5,7 +5,7 @@ members = ["crates/sdo", "crates/sdostream", "crates/sdostream-clust"]
 [workspace.package]
 version = "0.1.0"
 edition = "2021"
-license = "LGPL-3.0"
+license = "LGPL-3.0-only"
 
 [workspace.dependencies]
 mtree = { path = "../mtree" }

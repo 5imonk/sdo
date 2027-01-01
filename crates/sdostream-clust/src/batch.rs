@@ -1,3 +1,6 @@
+// Copyright (C) 2024-2026 Simon Konzett
+// SPDX-License-Identifier: LGPL-3.0-only
+
 /// Sentinel cluster label before real graph/DFS assignment is wired.
 pub const UNASSIGNED_LABEL: i64 = -2;
 

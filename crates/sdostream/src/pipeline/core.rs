@@ -1,3 +1,6 @@
+// Copyright (C) 2024-2026 Simon Konzett
+// SPDX-License-Identifier: LGPL-3.0-only
+
 //! Intermediate batch state after query → sample → requery → observe (before predict/age).
 
 use rand_chacha::ChaCha8Rng;

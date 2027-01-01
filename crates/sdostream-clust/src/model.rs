@@ -1,3 +1,6 @@
+// Copyright (C) 2024-2026 Simon Konzett
+// SPDX-License-Identifier: LGPL-3.0-only
+
 use rand_chacha::ChaCha8Rng;
 use sdostream::{
     batch_age, complementarity_ratio_and_weight, observer_complementarity_weight,

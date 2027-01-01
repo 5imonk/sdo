@@ -1,3 +1,6 @@
+// Copyright (C) 2024-2026 Simon Konzett
+// SPDX-License-Identifier: LGPL-3.0-only
+
 //! Phase 5 + entry points: `process` (full batch) and `process_point` (single row).
 
 use rand_chacha::ChaCha8Rng;

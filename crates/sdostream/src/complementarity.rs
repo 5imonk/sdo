@@ -1,3 +1,6 @@
+// Copyright (C) 2024-2026 Simon Konzett
+// SPDX-License-Identifier: LGPL-3.0-only
+
 //! Complementarity weights for sampling (`w(p)`) and observe hits (`w(o)`).
 //!
 //! The relative outlier score is a separate probability curve
