@@ -201,18 +201,29 @@ function collapsedObjective(objectives, specs) {
 }
 
 export async function mount(root) {
-  const [filesBody, store] = await Promise.all([
+  const [filesBody, store, settings] = await Promise.all([
     fetch("/api/pareo-files").then(async (res) => {
       const body = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(body.error || "Cannot list ARFF files.");
       return body;
     }),
     fetch("/api/form").then(async (res) => (res.ok ? res.json() : { pages: {} })),
+    fetch("/api/settings")
+      .then(async (res) => (res.ok ? res.json() : {}))
+      .catch(() => ({})),
   ]);
   const files = Array.isArray(filesBody.files) ? filesBody.files : [];
   const schema = await loadSchema().catch(() => null);
   const known = new Set(files.map((item) => item.id));
   const opened = store.pages?.pareo && typeof store.pages.pareo === "object" ? store.pages.pareo : {};
+  const workplace = settings && typeof settings === "object" ? settings : {};
+  const studyDefaults = defaultStudy();
+  if (!(opened.study && typeof opened.study === "object")) {
+    if (workplace.seed != null && workplace.seed !== "") studyDefaults.seed = String(workplace.seed);
+    if (workplace.n_repeats != null && workplace.n_repeats !== "") {
+      studyDefaults.n_repeats = String(workplace.n_repeats);
+    }
+  }
   const state = {
     file: typeof opened.file === "string" && known.has(opened.file) ? opened.file : preferredFile(files),
     scenario: typeof opened.scenario === "string" ? opened.scenario : "",
@@ -222,7 +233,7 @@ export async function mount(root) {
       null,
       "sdostream-c"
     ).specs,
-    study: { ...defaultStudy(), ...(opened.study && typeof opened.study === "object" ? opened.study : {}) },
+    study: { ...studyDefaults, ...(opened.study && typeof opened.study === "object" ? opened.study : {}) },
     form: {
       ...DEFAULTS,
       ...(opened.form && typeof opened.form === "object" ? opened.form : {}),
@@ -527,7 +538,13 @@ export async function mount(root) {
   root.appendChild(studyPanel);
 
   function seedField(input) {
-    const btn = el("button", { type: "button", className: "dice", title: "Random seed", text: "⚄" });
+    const btn = el("button", {
+      type: "button",
+      className: "dice",
+      title: "Random seed",
+      "aria-label": "Random seed",
+      text: "⚄",
+    });
     btn.addEventListener("click", () => {
       input.value = String(Math.floor(Math.random() * 2147483647));
       input.dispatchEvent(new Event("input", { bubbles: true }));
@@ -562,14 +579,29 @@ export async function mount(root) {
     });
     star.innerHTML =
       '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2.6l2.7 5.5 6.1.9-4.4 4.3 1 6.1L12 16.5 6.6 19.4l1-6.1L3.2 9l6.1-.9z"/></svg>';
-    const value = el("input", { type: "text", value: spec.value || "" });
-    const lo = el("input", { type: "text", value: spec.lo || "", placeholder: "from" });
-    const hi = el("input", { type: "text", value: spec.hi || "", placeholder: "to" });
+    const value = el("input", {
+      type: "text",
+      value: spec.value || "",
+      "aria-label": `${field.label} value`,
+    });
+    const lo = el("input", {
+      type: "text",
+      value: spec.lo || "",
+      placeholder: "from",
+      "aria-label": `${field.label} from`,
+    });
+    const hi = el("input", {
+      type: "text",
+      value: spec.hi || "",
+      placeholder: "to",
+      "aria-label": `${field.label} to`,
+    });
     const list = el("input", {
       type: "text",
       className: "spec-list-input",
       value: spec.list || "",
       placeholder: "100, 140, 200",
+      "aria-label": `${field.label} list`,
     });
     let listed = spec.mode === "list";
     let logged = !!spec.log && !listed;

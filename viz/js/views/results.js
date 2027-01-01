@@ -92,11 +92,17 @@ export async function mount(root) {
     ])
   );
 
-  const [res, dataRes] = await Promise.all([fetch("/api/reports"), fetch("/api/datasets")]);
+  const [res, dataRes, settingsRes] = await Promise.all([
+    fetch("/api/reports"),
+    fetch("/api/datasets"),
+    fetch("/api/settings"),
+  ]);
   if (!res.ok) throw new Error(await res.text());
   if (!dataRes.ok) throw new Error(await dataRes.text());
   let reports = (await res.json()).reports;
   const targets = (await dataRes.json()).targets || [];
+  const settings = settingsRes.ok ? await settingsRes.json() : {};
+  const chartDefault = settings.chart_default === "scores" ? "scores" : "horizon";
   if (!reports.length) {
     root.appendChild(
       el("div", {
@@ -195,6 +201,7 @@ export async function mount(root) {
   ]);
   horizonWrap.hidden = true;
   root.appendChild(horizonWrap);
+  if (chartDefault === "horizon") root.insertBefore(horizonWrap, chartRow);
 
   const einzelHost = el("div", { className: "table-wrap" });
   root.appendChild(einzelHost);
@@ -263,10 +270,10 @@ export async function mount(root) {
     searchTableBody,
   ]);
   root.appendChild(searchTable);
-  const appendCount = el("input", { type: "text", value: "200" });
+  const appendCount = el("input", { type: "text", id: "append-trials", value: "200" });
   const appendBtn = el("button", { type: "button", text: "Append trials" });
   const appendWrap = el("div", { className: "controls" }, [
-    el("div", { className: "control" }, [el("label", { text: "More trials" }), appendCount]),
+    el("div", { className: "control" }, [el("label", { for: "append-trials", text: "More trials" }), appendCount]),
     appendBtn,
   ]);
   appendWrap.hidden = true;
@@ -799,6 +806,8 @@ export async function mount(root) {
       type: "button",
       className: `star-btn${active ? " active" : ""}`,
       title: active ? "Active run" : "Set as the active run",
+      "aria-label": active ? "Active run" : "Set as the active run",
+      "aria-pressed": active ? "true" : "false",
     });
     btn.textContent = active ? "★" : "☆";
     if (report.archived) {
@@ -824,6 +833,7 @@ export async function mount(root) {
       type: "button",
       className: "icon-btn danger-icon",
       title: "Delete trial folder",
+      "aria-label": "Delete trial folder",
       text: "✕",
     });
     btn.addEventListener("click", async () => {
@@ -860,6 +870,7 @@ export async function mount(root) {
       type: "button",
       className: "icon-btn",
       title: "Visualize",
+      "aria-label": "Visualize",
       text: "◉",
     });
     const existing = viz?.scatters?.[0] || viz?.index;
@@ -883,6 +894,7 @@ export async function mount(root) {
         type: "button",
         className: "icon-btn",
         title: "Repeat visualization with a new seed",
+        "aria-label": "Repeat visualization with a new seed",
         text: "↻",
       });
       rerun.addEventListener("click", () => {
@@ -984,6 +996,7 @@ export async function mount(root) {
         type: "button",
         className: "row-toggle",
         title: "Parameter",
+        "aria-label": "Parameter",
         text: "▸",
       });
       const tr = el("tr", {}, [

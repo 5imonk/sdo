@@ -14,7 +14,7 @@ Loads the run catalog and one `run.json` with its score table and horizon. A des
 
 ## Actions
 
-Filter by dataset, algorithm, task, place, report, and file. Choose one KPI for the horizon line. Open Visualization. A trial without a scatter replays the stored hyperparameters of that trial. Archive, restore, or delete. Append trials only on a search. The star on a trial row sets the active trial. The chart of the best trials belongs to Search space, not to this page.
+Filter by dataset, algorithm, task, place, report, and file. Choose one KPI for the horizon line. Open Visualization. A trial without a scatter replays the stored hyperparameters of that trial. Archive, restore, or delete. Append trials only on a random search: `--append-trials` needs `--search random` and a new `--search-seed`. TPE, DE, and Grid keep their finished trial set. The star on a trial row sets the active trial. The chart of the best trials belongs to Search space, not to this page. Settings chart default opens Horizon or the score charts first.
 
 ## Validation
 

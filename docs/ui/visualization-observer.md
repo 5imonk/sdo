@@ -10,11 +10,11 @@ View. Empty means no finished trial. A trial without a scatter stays in the list
 
 ## Data contract
 
-Loads the report catalog and one trial. Clustering and outlier runs load the same scatter snapshot. Outlier colors the score and marks ground-truth `−1`. There are no observers. A materialized search trial keeps its scatter in the catalog even when the file still sits in `trials/trial-<n>`. The KPI strip reads the chosen trial `scores.csv`. A clustering trial with outlier scores shows Cluster / Label and Outlier together.
+Loads the report catalog and one trial. Clustering and outlier runs load the same scatter snapshot. Outlier colors the score and marks ground-truth `−1`. There are no observers. A materialized search trial keeps its scatter in the catalog even when the file still sits in `trials/trial-<n>`. The KPI strip reads the chosen trial `scores.csv`. A clustering trial with outlier scores shows Cluster / Label and Outlier together. The parameter line shows `horizon` as the block length. The catalog keeps the `horizon.csv` path for the chart.
 
 ## Actions
 
-Filter the report the same way as Runs. Choose the trial. Play, pause, and move the stream. For clustering, color observers and show the cutoff. For outlier, color the score and mark true `−1`. Favorite KPIs stay context.
+Filter the report the same way as Runs. Choose the trial. Play, stop, and move the stream. For clustering, color observers and show the cutoff. For outlier, color the score and mark true `−1`. Favorite KPIs stay context. The player names Play, Stop, step, Speed, Time, X, and Y. A scatter written after this change carries those names.
 
 ## Validation
 

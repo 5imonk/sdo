@@ -123,6 +123,25 @@ class CatalogSearchTests(unittest.TestCase):
         self.assertTrue(str(hit["horizon"]).endswith("horizon.csv"))
         self.assertIn("search-demo-94", hit["summary"])
 
+    def test_replay_keeps_horizon_block_length(self) -> None:
+        run = self.out / "runs" / "search-demo-94"
+        write_json(
+            run / "run.json",
+            {
+                "id": "search-demo-94",
+                "kind": "run",
+                "algorithm": "sdostream-c",
+                "parameters": {"horizon": 250, "cmm_horizon": 400},
+            },
+        )
+        trial = self.search / "trials" / "trial-94"
+        write(trial / "horizon.csv", "file,end,ari\nexample/concept_drift.arff,250,0.5\n")
+        item = self.search_item()
+        hit = next(row for row in item["trials"] if row["trial"] == "94")
+        self.assertTrue(str(hit["horizon"]).endswith("horizon.csv"))
+        self.assertEqual(str(item["replay"]["horizon"]), "250")
+        self.assertEqual(str(item["replay"]["cmm_horizon"]), "400")
+
     def test_remote_search_reads_sibling_runs(self) -> None:
         remote = self.out / "remote" / "5199" / "searches" / "smoke"
         write_json(

@@ -10,7 +10,7 @@ Create, remote only. No local run and no stop button. Play writes the scenario.
 
 ## Data contract
 
-Loads single files, the task catalog, and study defaults. Play writes a v2 scenario. Fixed switches go to `eval.args`. Search dimensions come from the add list. A preset restores the file, objectives, search dimensions, study fields, and the fixed switches.
+Loads single files, the task catalog, study defaults, and Settings. A page without stored study fields starts from the Settings seed and repeats. Play writes a v2 scenario. Fixed switches go to `eval.args`. Search dimensions come from the add list. A preset restores the file, objectives, search dimensions, study fields, and the fixed switches.
 
 ## Actions
 

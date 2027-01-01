@@ -315,7 +315,7 @@ canvas { display: block; width: 100%; height: auto; background: #12181f; border:
   background: var(--panel); border: 1px solid var(--border); border-radius: 10px; padding: 0.7rem 0.85rem;
 }
 .controls .ctl { display: flex; flex-direction: column; gap: 0.2rem; min-width: 0; }
-.controls .ctl > span { font-size: 0.68rem; color: var(--muted); text-transform: uppercase; letter-spacing: 0.05em; }
+.controls .ctl > span, .controls .ctl > label { font-size: 0.68rem; color: var(--muted); text-transform: uppercase; letter-spacing: 0.05em; }
 .controls .check { display: flex; gap: 0.35rem; align-items: center; font-size: 0.82rem; color: var(--text); padding-bottom: 0.3rem; }
 .radios { display: flex; gap: 0.55rem; align-items: center; padding-bottom: 0.15rem; }
 .radios label { display: flex; gap: 0.25rem; align-items: center; font-size: 0.82rem; text-transform: none; letter-spacing: 0; color: var(--text); }
@@ -382,16 +382,16 @@ const HTML_BODY: &str = r#"<body>
   <div class="ctl">
     <span>Step</span>
     <div class="transport">
-      <button type="button" id="fastback" title="5× batch back">««</button>
-      <button type="button" id="stepback" title="one batch back">«</button>
-      <button type="button" id="play" class="primary" title="Play">▶</button>
-      <button type="button" id="stop" class="danger" title="Stop" disabled>■</button>
-      <button type="button" id="stepfwd" title="one batch forward">»</button>
-      <button type="button" id="fastfwd" title="5× batch forward">»»</button>
+      <button type="button" id="fastback" title="5× batch back" aria-label="5× batch back">««</button>
+      <button type="button" id="stepback" title="one batch back" aria-label="one batch back">«</button>
+      <button type="button" id="play" class="primary" title="Play" aria-label="Play">▶</button>
+      <button type="button" id="stop" class="danger" title="Stop" aria-label="Stop" disabled>■</button>
+      <button type="button" id="stepfwd" title="one batch forward" aria-label="one batch forward">»</button>
+      <button type="button" id="fastfwd" title="5× batch forward" aria-label="5× batch forward">»»</button>
     </div>
   </div>
   <div class="ctl">
-    <span>Speed</span>
+    <label for="speed">Speed</label>
     <select id="speed">
       <option value="0.25">0.25×</option>
       <option value="0.5">0.5×</option>
@@ -401,15 +401,15 @@ const HTML_BODY: &str = r#"<body>
     </select>
   </div>
   <div class="ctl">
-    <span>Time <span id="tlabel">0 / 0</span></span>
+    <label for="slider">Time <span id="tlabel">0 / 0</span></label>
     <input type="range" id="slider" min="0" max="0" value="0" step="1">
   </div>
   <div class="ctl" id="axis-x-ctl">
-    <span>X</span>
+    <label for="axisx">X</label>
     <select id="axisx"></select>
   </div>
   <div class="ctl" id="axis-y-ctl">
-    <span>Y</span>
+    <label for="axisy">Y</label>
     <select id="axisy"></select>
   </div>
   <div class="ctl">
@@ -436,7 +436,7 @@ const HTML_BODY: &str = r#"<body>
   <label class="check" id="warmup-label" style="display:none"><input type="checkbox" id="showwarmup"> Warmup</label>
   <div class="ctl">
     <span>View</span>
-    <button type="button" id="resetview">Reset</button>
+    <button type="button" id="resetview" aria-label="Reset">Reset</button>
   </div>
 </div>
 <details class="view-params">

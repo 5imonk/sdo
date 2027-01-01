@@ -84,44 +84,34 @@ export function openParamEditor({ title, mode, algorithm, sections, params, onAp
     for (const field of section.fields) {
       const reason = el("div", { className: "meta param-reason" });
       const row = el("div", { className: "control param-editor-field", "data-field": field.key });
-      row.appendChild(paramLabel(field.label, field.flag || field.label));
-      if (field.kind === "bool") {
+      const fieldId = `edit-${algorithm || "algo"}-${field.key}`;
+      if (field.kind === "bool" || field.kind === "choice") {
         const radios = radioRow(
-          `edit-${algorithm || "algo"}-${field.key}`,
-          [
-            ["on", "on"],
-            ["off", "off"],
-          ],
+          fieldId,
+          field.kind === "bool"
+            ? [
+                ["on", "on"],
+                ["off", "off"],
+              ]
+            : field.options,
           currentValue(draft, field),
           readOnly,
           (value) => {
-            draft[field.key] = value === "on";
+            draft[field.key] = field.kind === "bool" ? value === "on" : value;
             paintState();
           }
         );
-        row.append(radios, reason);
-        widgets.push({ field, radios, reason, row });
-      } else if (field.kind === "choice") {
-        const radios = radioRow(
-          `edit-${algorithm || "algo"}-${field.key}`,
-          field.options,
-          currentValue(draft, field),
-          readOnly,
-          (value) => {
-            draft[field.key] = value;
-            paintState();
-          }
-        );
-        row.append(radios, reason);
+        radios.setAttribute("aria-label", field.label);
+        row.append(paramLabel(field.label, field.flag || field.label), radios, reason);
         widgets.push({ field, radios, reason, row });
       } else {
-        const input = el("input", { type: "text", value: currentValue(draft, field) });
+        const input = el("input", { type: "text", id: fieldId, value: currentValue(draft, field) });
         input.disabled = readOnly;
         input.addEventListener("input", () => {
           draft[field.key] = input.value.trim();
           if (field.key === "zeta") paintState();
         });
-        row.append(input, reason);
+        row.append(paramLabel(field.label, field.flag || field.label, { for: fieldId }), input, reason);
         widgets.push({ field, input, reason, row });
       }
       pack.appendChild(row);

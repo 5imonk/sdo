@@ -10,7 +10,7 @@ Create. Bulk is the arm list, not a table selection. Outlier experiments use thi
 
 ## Data contract
 
-Loads algorithms, schema, and the arm catalog from Settings. Start writes an experiment. Each arm points at search and test runs.
+Loads algorithms, schema, and the arm catalog from Settings. A page without stored form state starts from the Settings seed, repeats, and place. The ranking default stays `ts` unless the stored form or a preset sets another metric. Start writes an experiment. Each arm points at search and test runs.
 
 ## Actions
 

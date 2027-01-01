@@ -15,7 +15,12 @@ export function mountDatasetPicker(host, { targets, selected, multiple, onChange
     "aria-haspopup": "listbox",
   });
   const panel = el("div", { className: "dataset-picker-panel" });
-  const filter = el("input", { type: "search", placeholder: "Filter", className: "dataset-picker-filter" });
+  const filter = el("input", {
+    type: "search",
+    placeholder: "Filter",
+    className: "dataset-picker-filter",
+    "aria-label": "Filter datasets",
+  });
   const list = el("div", { className: "dataset-picker-list" });
   panel.append(filter, list);
   panel.hidden = true;

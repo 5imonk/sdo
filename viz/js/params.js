@@ -309,9 +309,22 @@ export const PARAM_DISPLAY = [
   ["de_population", "de_population"],
 ];
 
+function pathLikeParam(value) {
+  const text = String(value ?? "");
+  return text.includes("/") || text.endsWith(".csv");
+}
+
 /** Trial values override the shared replay metadata of the report. */
 export function paramLine(trial, replay, sep = " · ") {
-  const source = { ...(replay || {}), ...(trial || {}) };
+  const source = { ...(replay || {}) };
+  for (const [key, val] of Object.entries(trial || {})) {
+    if (val == null || val === "") continue;
+    if ((key === "horizon" || key === "cmm_horizon") && pathLikeParam(val)) continue;
+    source[key] = val;
+  }
+  for (const key of ["horizon", "cmm_horizon"]) {
+    if (pathLikeParam(source[key])) delete source[key];
+  }
   const baseline = BASELINE_DISPLAY.filter(([key]) => {
     const val = source[key];
     return val != null && val !== "";

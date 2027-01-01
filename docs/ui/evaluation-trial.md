@@ -10,7 +10,7 @@ Create is the form. There is no bulk select. Read-only applies after a preset is
 
 ## Data contract
 
-Loads the dataset catalog, the algorithm schema, presets, and form state. A front point from Reports, Pareo fills the fixed parameters from `params_json`, the dataset, and the study seeds. Start emits one run command per target, or a remote scenario. The command carries `horizon`, `cmm-horizon`, and `outlier-fpr` from the form. The result is a run id.
+Loads the dataset catalog, the algorithm schema, presets, form state, and Settings. A page without stored form state starts from the Settings seed, repeats, place, and default ranking metric. A front point from Reports, Pareo fills the fixed parameters from `params_json`, the dataset, and the study seeds. Start emits one run command per target, or a remote scenario. The command carries `horizon`, `cmm-horizon`, and `outlier-fpr` from the form. The result is a run id.
 
 ## Actions
 

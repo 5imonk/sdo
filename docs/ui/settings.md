@@ -2,7 +2,7 @@
 
 ## Purpose
 
-Set the workplace and the display. Run hyperparameters stay in ParamEditor and presets. The license notice stays in the nav, not on this page.
+Set the workplace and the display. Run hyperparameters stay in ParamEditor and presets. The license notice stays in the nav, not on this page. A fresh Evaluation form without stored page state reads seed, repeats, place, and the default ranking metric from this page. Reports opens Horizon or the score charts from the chart default.
 
 ## Modes and states
 

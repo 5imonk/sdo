@@ -64,13 +64,23 @@ export async function mount(root, pageMode = "trial") {
   favoriteKpis = await loadFavorites();
   algorithmUiReady = false;
   window.clearInterval(pollTimer);
-  const [catalog, store] = await Promise.all([
+  const [catalog, store, settings] = await Promise.all([
     fetch("/api/datasets").then(async (res) => {
       if (!res.ok) throw new Error(await res.text());
       return res.json();
     }),
     loadFormStore(),
+    fetch("/api/settings")
+      .then(async (res) => (res.ok ? res.json() : {}))
+      .catch(() => ({})),
   ]);
+  const workplace = settings && typeof settings === "object" ? settings : {};
+  function clusterMetricDefault() {
+    return pageMode === "experiment" ? "ts" : String(workplace.default_metric_cluster || "ari");
+  }
+  function outlierMetricDefault() {
+    return String(workplace.default_metric_outlier || "outlier-roc-auc");
+  }
 
   const known = new Set(catalog.targets.map((target) => target.id));
   let ready = false;
@@ -109,6 +119,13 @@ export async function mount(root, pageMode = "trial") {
       taskMemory.cluster = cell.tasks?.cluster || null;
       taskMemory.outlier = cell.tasks?.outlier || null;
     }
+  }
+  if (!store.form) {
+    if (workplace.seed != null && workplace.seed !== "") state.params.seed = String(workplace.seed);
+    if (workplace.n_repeats != null && workplace.n_repeats !== "") {
+      state.params.n_repeats = String(workplace.n_repeats);
+    }
+    state.params.metric = clusterMetricDefault();
   }
   let loadedPreset =
     typeof opened?.preset === "string" && /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(opened.preset)
@@ -175,6 +192,9 @@ export async function mount(root, pageMode = "trial") {
   persistForm = persist;
 
   store.ui = store.ui || {};
+  if (!opened && (workplace.place === "github" || workplace.place === "local")) {
+    store.ui.place = workplace.place;
+  }
   if (store.ui.place !== "github") store.ui.place = "local";
   const placeLocal = el("button", { type: "button", className: "chip place-chip", text: "Local", tabindex: "0" });
   const placeRemote = el("button", { type: "button", className: "chip place-chip", text: "Remote", tabindex: "0" });
@@ -228,14 +248,14 @@ export async function mount(root, pageMode = "trial") {
       state.params.algorithm = "sdostream";
       state.params.algorithms = ["sdostream"];
       if (!isOutlierMetric(state.params.metric)) {
-        state.params.metric = "outlier-roc-auc";
+        state.params.metric = outlierMetricDefault();
       }
       state.params.compute_ts = false;
     } else if (state.params.algorithm === "sdostream") {
       state.params.algorithm = "sdostream-c";
       state.params.algorithms = ["sdostream-c"];
       if (isOutlierMetric(state.params.metric)) {
-        state.params.metric = pageMode === "experiment" ? "ts" : "ari";
+        state.params.metric = clusterMetricDefault();
       }
       state.params.compute_ts = true;
     }
@@ -315,12 +335,14 @@ export async function mount(root, pageMode = "trial") {
     type: "button",
     className: "primary icon-btn",
     title: "Start",
+    "aria-label": "Start",
     text: "▶",
   });
   const stopBtn = el("button", {
     type: "button",
     className: "danger icon-btn",
     title: "Stop",
+    "aria-label": "Stop",
     text: "■",
     disabled: "disabled",
   });
@@ -845,9 +867,7 @@ export async function mount(root, pageMode = "trial") {
   root.append(algoPanel, trialPanel, experimentPanel, searchBar, streamPanel, kpiPanel);
 
   const schema = await loadSchema().catch(() => null);
-  const settingsRes = await fetch("/api/settings").catch(() => null);
-  const settings = settingsRes && settingsRes.ok ? await settingsRes.json() : {};
-  const paramCatalog = settings.catalog && typeof settings.catalog === "object" ? settings.catalog : {};
+  const paramCatalog = workplace.catalog && typeof workplace.catalog === "object" ? workplace.catalog : {};
   function currentAlgorithm() {
     if (state.params.task === "outlier") return "sdostream";
     return state.params.algorithm || "sdostream-c";
@@ -999,7 +1019,7 @@ export async function mount(root, pageMode = "trial") {
       if (valMetric) valMetric.setOptionDisabled(token, off);
     }
     if (!allowed.has(state.params.metric)) {
-      state.params.metric = family === "sdostream" ? "outlier-roc-auc" : pageMode === "experiment" ? "ts" : "ari";
+      state.params.metric = family === "sdostream" ? outlierMetricDefault() : clusterMetricDefault();
       metric.value = state.params.metric;
       if (valMetric) valMetric.value = state.params.metric;
     }
@@ -1679,11 +1699,11 @@ export async function mount(root, pageMode = "trial") {
     if (!ALGORITHMS.some(([token]) => token === next.algorithm)) next.algorithm = "sdostream-c";
     if (!Array.isArray(next.algorithms) || !next.algorithms.length) next.algorithms = ["sdostream-c"];
     if (next.task === "outlier" && !isOutlierMetric(next.metric)) {
-      next.metric = "outlier-roc-auc";
+      next.metric = outlierMetricDefault();
       metric.value = next.metric;
       if (valMetric) valMetric.value = next.metric;
     } else if (next.task !== "outlier" && isOutlierMetric(next.metric)) {
-      next.metric = pageMode === "experiment" ? "ts" : "ari";
+      next.metric = clusterMetricDefault();
       metric.value = next.metric;
       if (valMetric) valMetric.value = next.metric;
     }
@@ -2215,7 +2235,13 @@ function isOutlierMetric(metric) {
 }
 
 function seedField(input, onRoll) {
-  const btn = el("button", { type: "button", className: "dice", title: "Random seed", text: "⚄" });
+  const btn = el("button", {
+    type: "button",
+    className: "dice",
+    title: "Random seed",
+    "aria-label": "Random seed",
+    text: "⚄",
+  });
   btn.addEventListener("click", () => {
     input.value = drawSeed();
     input.dispatchEvent(new Event("input", { bubbles: true }));

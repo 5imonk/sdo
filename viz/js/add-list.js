@@ -11,6 +11,7 @@ export function mountAddList(host, { fields, params, core, grid, catalog, algori
   const rows = el("div", { className: "add-list-rows" });
   const add = el("select");
   const addBtn = iconButton("plus", { title: "Add" });
+  add.setAttribute("aria-label", "Add parameter");
   wrap.append(rows, el("div", { className: "row-actions" }, [add, addBtn]));
   host.appendChild(wrap);
 
@@ -41,9 +42,24 @@ export function mountAddList(host, { fields, params, core, grid, catalog, algori
       }
       if (grid && !spec.list) spec.list = gridSeed(spec);
       const listed = spec.mode === "list" || grid;
-      const lo = el("input", { type: "text", value: spec.lo || "", placeholder: "from" });
-      const hi = el("input", { type: "text", value: spec.hi || "", placeholder: "to" });
-      const list = el("input", { type: "text", value: spec.list || "", placeholder: "100, 140" });
+      const lo = el("input", {
+        type: "text",
+        value: spec.lo || "",
+        placeholder: "from",
+        "aria-label": `${field.label} from`,
+      });
+      const hi = el("input", {
+        type: "text",
+        value: spec.hi || "",
+        placeholder: "to",
+        "aria-label": `${field.label} to`,
+      });
+      const list = el("input", {
+        type: "text",
+        value: spec.list || "",
+        placeholder: "100, 140",
+        "aria-label": `${field.label} list`,
+      });
       const log = el("button", { type: "button", className: "chip", text: "log" });
       const listChip = el("button", { type: "button", className: "chip", text: "list" });
       const remove = iconButton("trash", { title: "Remove", danger: true });
@@ -118,6 +134,7 @@ export function mountFactorList(host, { fields, params, onChange }) {
   const rows = el("div", { className: "add-list-rows" });
   const add = el("select");
   const addBtn = iconButton("plus", { title: "Add" });
+  add.setAttribute("aria-label", "Add factor");
   wrap.append(rows, el("div", { className: "row-actions" }, [add, addBtn]));
   host.appendChild(wrap);
   if (!params.arm_flags || typeof params.arm_flags !== "object") params.arm_flags = {};
