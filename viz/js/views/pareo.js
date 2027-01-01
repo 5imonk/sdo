@@ -297,7 +297,6 @@ export async function mount(root) {
   const scenarioName = el("input", { type: "text", value: state.scenario, placeholder: "synth_nonstat_ci" });
   const cliBtn = el("button", { type: "button", text: "Commands" });
   root.appendChild(runBar.bar);
-  root.appendChild(algoBar.bar);
   root.appendChild(
     el("div", { className: "controls pack" }, [
       el("div", { className: "control", id: "scenario-name" }, [paramLabel("Scenario", "scenario"), scenarioName]),
@@ -426,7 +425,9 @@ export async function mount(root) {
       },
     });
   });
-  root.appendChild(el("div", { className: "panel stack" }, [el("h3", { text: "Parameters" }), paramLineNode, editParams]));
+  root.appendChild(
+    el("div", { className: "panel stack" }, [el("h3", { text: "Parameters" }), algoBar.bar, paramLineNode, editParams])
+  );
 
   const studyInputs = {};
   function studyField(key, label, helpKey) {

@@ -14,7 +14,7 @@ Loads algorithms, schema, the arm catalog from Settings, run configurations of t
 
 ## Actions
 
-Choose datasets, validation fraction, and ranking metric. Outlier ranks an outlier score. Each selected algorithm has its own ParamEditor and add list. Add factors on the factor list. Open ParamEditor for the fixed values of that algorithm. Remove keeps a search dimension fixed after ParamEditor Apply and after a reload. Start, stop, run configuration, algorithm configuration of the chosen algorithm, remote. A loaded algorithm configuration writes only that algorithm's fixed values.
+Choose datasets, validation fraction, and ranking metric. Outlier ranks an outlier score. Each selected algorithm has its own ParamEditor and add list. Add factors on the factor list. Open ParamEditor for the fixed values of that algorithm. Remove keeps a search dimension fixed after ParamEditor Apply and after a reload. Start, stop, run configuration, algorithm configuration in each algorithm's Parameters panel, remote. A loaded algorithm configuration writes only that algorithm's fixed values.
 
 ## Validation
 
@@ -22,4 +22,4 @@ At least one arm. An outlier arm is SDOstream. A factor needs at least two level
 
 ## Building blocks
 
-DatasetPicker, ParamEditor, add list for arms and factors, Run bar, Algorithm bar, remote bar, log dock.
+DatasetPicker, ParamEditor, add list for arms and factors, Run bar, Algorithm bar in each Parameters panel, remote bar, log dock.

@@ -147,11 +147,19 @@ export async function mount(root, pageMode = "trial") {
     typeof storedRunName === "string" && /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(storedRunName)
       ? storedRunName
       : "";
-  let loadedAlgoPreset =
-    typeof opened?.algoPreset === "string" && /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(opened.algoPreset)
-      ? opened.algoPreset
-      : "";
-  let algoTarget = selectedAlgorithms(state.params)[0] || "sdostream-c";
+  const loadedAlgoPresets = {};
+  if (opened?.algoPresets && typeof opened.algoPresets === "object") {
+    for (const [algorithm, name] of Object.entries(opened.algoPresets)) {
+      if (typeof name === "string" && PRESET_NAME.test(name)) loadedAlgoPresets[algorithm] = name;
+    }
+  }
+  if (
+    typeof opened?.algoPreset === "string" &&
+    PRESET_NAME.test(opened.algoPreset) &&
+    !Object.keys(loadedAlgoPresets).length
+  ) {
+    loadedAlgoPresets[selectedAlgorithms(state.params)[0] || state.params.algorithm || "sdostream-c"] = opened.algoPreset;
+  }
 
   function snapshotStore(commitSlots) {
     const form = JSON.parse(JSON.stringify(state.params));
@@ -169,7 +177,8 @@ export async function mount(root, pageMode = "trial") {
     const bucket = store.pages[pageMode] || {};
     bucket.place = place;
     bucket.runPreset = loadedRunPreset;
-    bucket.algoPreset = loadedAlgoPreset;
+    bucket.algoPresets = { ...loadedAlgoPresets };
+    bucket.algoPreset = loadedAlgoPresets[selectedAlgorithms(form)[0] || form.algorithm || "sdostream-c"] || "";
     bucket.preset = loadedRunPreset;
     bucket[place] = {
       params: form,
@@ -333,20 +342,11 @@ export async function mount(root, pageMode = "trial") {
     cliBtn,
   ]);
   const runBar = configBar("Run", "preset");
-  const algoBar = configBar("Algorithm", "algo-preset");
-  const algoTargetPick = el("select", { id: "preset-algo-target" });
-  const algoTargetWrap = el("div", { className: "control" }, [
-    paramLabel("Algorithm target", "algo-preset-target", { for: "preset-algo-target" }),
-    algoTargetPick,
-  ]);
-  algoBar.bar.insertBefore(algoTargetWrap, algoBar.bar.firstChild);
+  const algoBars = {};
+  const algoPresetNames = {};
   if (loadedRunPreset) {
     runBar.pick.appendChild(el("option", { value: loadedRunPreset, text: loadedRunPreset }));
     runBar.pick.value = loadedRunPreset;
-  }
-  if (loadedAlgoPreset) {
-    algoBar.pick.appendChild(el("option", { value: loadedAlgoPreset, text: loadedAlgoPreset }));
-    algoBar.pick.value = loadedAlgoPreset;
   }
   const remoteBar = el("div", { className: "controls pack" }, [
     scenarioNameWrap,
@@ -383,7 +383,6 @@ export async function mount(root, pageMode = "trial") {
   );
   remoteBar.hidden = store.ui.place !== "github";
   root.appendChild(runBar.bar);
-  root.appendChild(algoBar.bar);
   root.appendChild(remoteBar);
 
   const datasetPanel = el("div", { className: "panel" }, [
@@ -928,8 +927,59 @@ export async function mount(root, pageMode = "trial") {
     return editorSections(algorithmName);
   }
   const paramHost = el("div", { className: "stack param-host" });
+  let paramPaint = 0;
+  function loadedAlgoName(algorithm) {
+    return loadedAlgoPresets[algorithm] || "";
+  }
+  function setLoadedAlgoName(algorithm, name) {
+    if (name) loadedAlgoPresets[algorithm] = name;
+    else delete loadedAlgoPresets[algorithm];
+    const bar = algoBars[algorithm];
+    if (!bar) return;
+    bar.pick.value = name && [...bar.pick.options].some((option) => option.value === name) ? name : "";
+  }
+  function mountAlgoBar(algorithm) {
+    const bar = configBar(
+      pageMode === "experiment" ? algorithm : "Algorithm",
+      "algo-preset",
+      pageMode === "experiment" ? algorithm : ""
+    );
+    algoBars[algorithm] = bar;
+    bar.neu.addEventListener("click", () => {
+      newAlgoPreset(algorithm);
+    });
+    bar.save.addEventListener("click", () => {
+      saveAlgoPreset(algorithm).catch((err) => {
+        state.statusHold = true;
+        logDock.setStatus(err instanceof Error ? err.message : "Failed to save algorithm configuration.", "warn");
+      });
+    });
+    bar.pick.addEventListener("change", () => {
+      const name = bar.pick.value;
+      if (!name) {
+        setLoadedAlgoName(algorithm, "");
+        persist(true);
+        return;
+      }
+      loadedAlgoPresets[algorithm] = name;
+      loadAlgoPreset(algorithm, name).catch((err) => {
+        state.statusHold = true;
+        logDock.setStatus(err instanceof Error ? err.message : "Failed to load algorithm configuration.", "warn");
+      });
+    });
+    bar.remove.addEventListener("click", () => {
+      deleteAlgoPreset(algorithm).catch((err) => {
+        state.statusHold = true;
+        logDock.setStatus(err instanceof Error ? err.message : "Failed to delete algorithm configuration.", "warn");
+      });
+    });
+    fillPick(bar.pick, algoPresetNames[algorithm] || [], loadedAlgoName(algorithm));
+    return bar;
+  }
   function paintParamPanels() {
+    const gen = ++paramPaint;
     paramHost.replaceChildren();
+    for (const key of Object.keys(algoBars)) delete algoBars[key];
     for (const algo of editorAlgorithms()) {
       const line = el("div", { className: "meta param-line", text: parameterLine(state.params, editorFields(algo)) });
       const edit = el("button", { type: "button", text: "Edit parameters" });
@@ -952,11 +1002,13 @@ export async function mount(root, pageMode = "trial") {
       paramHost.appendChild(
         el("div", { className: "panel stack" }, [
           el("h3", { text: pageMode === "experiment" ? `${algo} parameters` : "Parameters" }),
+          mountAlgoBar(algo).bar,
           line,
           edit,
         ])
       );
     }
+    fillAlgoPresets(gen).catch(() => {});
   }
   root.appendChild(paramHost);
   paintParamPanels();
@@ -1062,7 +1114,6 @@ export async function mount(root, pageMode = "trial") {
       box.checked = (state.params.algorithms || ["sdostream-c"]).includes(token);
     }
     algorithmMode.value = state.params.algorithm || "sdostream-c";
-    paintAlgoTarget();
     algorithmMode.setOptionDisabled("sdostream", state.params.task !== "outlier");
     for (const label of algorithmMode.wrap.querySelectorAll("label")) {
       const input = label.querySelector("input");
@@ -1487,40 +1538,11 @@ export async function mount(root, pageMode = "trial") {
   }
 
   let runPresetNames = [];
-  let algoPresetNames = [];
-
-  function currentAlgoTarget() {
-    const allowed = selectedAlgorithms(state.params);
-    if (state.params.experiment) {
-      if (!allowed.includes(algoTarget)) algoTarget = allowed[0] || "sdostream-c";
-      return algoTarget;
-    }
-    algoTarget = allowed[0] || state.params.algorithm || "sdostream-c";
-    return algoTarget;
-  }
-
-  function paintAlgoTarget() {
-    const experiment = state.params.experiment === true;
-    const allowed = selectedAlgorithms(state.params);
-    algoTargetWrap.hidden = !experiment || allowed.length < 2;
-    algoTargetPick.replaceChildren();
-    for (const token of allowed) {
-      algoTargetPick.appendChild(el("option", { value: token, text: token }));
-    }
-    algoTargetPick.value = currentAlgoTarget();
-  }
 
   function setLoadedRunPreset(name) {
     loadedRunPreset = name || "";
     runBar.pick.value = loadedRunPreset && [...runBar.pick.options].some((option) => option.value === loadedRunPreset)
       ? loadedRunPreset
-      : "";
-  }
-
-  function setLoadedAlgoPreset(name) {
-    loadedAlgoPreset = name || "";
-    algoBar.pick.value = loadedAlgoPreset && [...algoBar.pick.options].some((option) => option.value === loadedAlgoPreset)
-      ? loadedAlgoPreset
       : "";
   }
 
@@ -1578,25 +1600,38 @@ export async function mount(root, pageMode = "trial") {
     applyStored(state.params);
     rememberTaskParams();
     paintTask();
+    setLoadedAlgoName(doc.algorithm || algorithmFromDoc(doc), doc.name || "");
     syncAlgorithms();
     syncSearch();
     refreshPreview();
     restoring = false;
-    setLoadedAlgoPreset(doc.name || loadedAlgoPreset);
     persist(true);
+    fillAlgoPresets().catch(() => {});
     state.statusHold = true;
     logDock.setStatus(`Loaded algorithm configuration ${doc.name || ""}.`, "info");
   }
 
+  function algorithmFromDoc(doc) {
+    return doc.algorithm || selectedAlgorithms(state.params)[0] || state.params.algorithm || "sdostream-c";
+  }
+
   function applyLegacyDoc(doc) {
     applyRunDoc(doc);
-    const algorithm = doc.params?.algorithm || currentAlgoTarget();
-    applyAlgoDoc({
-      name: doc.name,
-      ...extractAlgorithmConfig(doc.params || {}, algorithm),
-    });
+    const algorithms = selectedAlgorithms(doc.params || state.params);
+    restoring = true;
+    for (const algorithm of algorithms.length ? algorithms : [doc.params?.algorithm || "sdostream-c"]) {
+      applyAlgorithmConfig(state.params, extractAlgorithmConfig(doc.params || {}, algorithm));
+    }
+    applyStored(state.params);
+    rememberTaskParams();
+    paintTask();
+    syncAlgorithms();
+    syncSearch();
+    refreshPreview();
+    restoring = false;
     setLoadedRunPreset(doc.name || "");
-    setLoadedAlgoPreset("");
+    for (const algorithm of Object.keys(loadedAlgoPresets)) setLoadedAlgoName(algorithm, "");
+    persist(true);
     state.statusHold = true;
     logDock.setStatus(`Loaded mixed configuration ${doc.name || ""} as run and algorithm values.`, "info");
   }
@@ -1607,11 +1642,16 @@ export async function mount(root, pageMode = "trial") {
     setLoadedRunPreset(runPresetNames.includes(loadedRunPreset) ? loadedRunPreset : "");
   }
 
-  async function fillAlgoPresets() {
-    paintAlgoTarget();
-    algoPresetNames = await listAlgoPresets(currentAlgoTarget());
-    fillPick(algoBar.pick, algoPresetNames, loadedAlgoPreset);
-    setLoadedAlgoPreset(algoPresetNames.includes(loadedAlgoPreset) ? loadedAlgoPreset : "");
+  async function fillAlgoPresets(gen = paramPaint) {
+    for (const algorithm of editorAlgorithms()) {
+      const names = await listAlgoPresets(algorithm);
+      if (gen !== paramPaint) return;
+      algoPresetNames[algorithm] = names;
+      const loaded = loadedAlgoName(algorithm);
+      const bar = algoBars[algorithm];
+      if (bar) fillPick(bar.pick, names, loaded);
+      setLoadedAlgoName(algorithm, names.includes(loaded) ? loaded : "");
+    }
   }
 
   async function fillPresets() {
@@ -1663,10 +1703,12 @@ export async function mount(root, pageMode = "trial") {
     logDock.setStatus(`Saved run configuration ${name}.`, "info");
   }
 
-  async function saveAlgoPreset() {
-    const name = await askName(loadedAlgoPreset, algoPresetNames, "Algorithm configuration");
+  async function saveAlgoPreset(algorithm) {
+    const names = algoPresetNames[algorithm] || (await listAlgoPresets(algorithm));
+    algoPresetNames[algorithm] = names;
+    const name = await askName(loadedAlgoName(algorithm), names, "Algorithm configuration");
     if (!name) return;
-    const config = extractAlgorithmConfig(state.params, currentAlgoTarget());
+    const config = extractAlgorithmConfig(state.params, algorithm);
     await writePreset({
       kind: "algo",
       name,
@@ -1674,7 +1716,7 @@ export async function mount(root, pageMode = "trial") {
       values: config.values,
       switches: config.switches,
     });
-    loadedAlgoPreset = name;
+    loadedAlgoPresets[algorithm] = name;
     await fillAlgoPresets();
     persist(true);
     state.statusHold = true;
@@ -1692,10 +1734,9 @@ export async function mount(root, pageMode = "trial") {
     else applyRunDoc(doc);
   }
 
-  async function loadAlgoPreset(name) {
-    const algorithm = currentAlgoTarget();
+  async function loadAlgoPreset(algorithm, name) {
     const doc = await readAlgoPreset(algorithm, name);
-    if (doc.algorithm && doc.algorithm !== algorithm && !state.params.experiment) {
+    if (doc.algorithm && doc.algorithm !== algorithm) {
       state.statusHold = true;
       logDock.setStatus(`Algorithm configuration ${name} belongs to ${doc.algorithm}.`, "warn");
       return;
@@ -1710,8 +1751,8 @@ export async function mount(root, pageMode = "trial") {
     logDock.setStatus("Cleared the loaded run configuration name. The form is unchanged.", "info");
   }
 
-  function newAlgoPreset() {
-    setLoadedAlgoPreset("");
+  function newAlgoPreset(algorithm) {
+    setLoadedAlgoName(algorithm, "");
     persist(true);
     state.statusHold = true;
     logDock.setStatus("Cleared the loaded algorithm configuration name. The form is unchanged.", "info");
@@ -1733,16 +1774,16 @@ export async function mount(root, pageMode = "trial") {
     logDock.setStatus(`Deleted run configuration ${name}.`, "info");
   }
 
-  async function deleteAlgoPreset() {
-    const name = loadedAlgoPreset;
+  async function deleteAlgoPreset(algorithm) {
+    const name = loadedAlgoName(algorithm);
     if (!PRESET_NAME.test(name)) {
       state.statusHold = true;
       logDock.setStatus("No algorithm configuration is loaded.", "warn");
       return;
     }
     if (!(await askDelete(`algorithm configuration ${name}`))) return;
-    await deleteNamedPreset({ kind: "algo", algorithm: currentAlgoTarget(), name });
-    setLoadedAlgoPreset("");
+    await deleteNamedPreset({ kind: "algo", algorithm, name });
+    setLoadedAlgoName(algorithm, "");
     await fillAlgoPresets();
     persist(true);
     state.statusHold = true;
@@ -1988,40 +2029,6 @@ export async function mount(root, pageMode = "trial") {
       state.statusHold = true;
       logDock.setStatus(err instanceof Error ? err.message : "Failed to delete run configuration.", "warn");
     });
-  });
-  algoBar.neu.addEventListener("click", () => {
-    newAlgoPreset();
-  });
-  algoBar.save.addEventListener("click", () => {
-    saveAlgoPreset().catch((err) => {
-      state.statusHold = true;
-      logDock.setStatus(err instanceof Error ? err.message : "Failed to save algorithm configuration.", "warn");
-    });
-  });
-  algoBar.pick.addEventListener("change", () => {
-    const name = algoBar.pick.value;
-    if (!name) {
-      setLoadedAlgoPreset("");
-      persist(true);
-      return;
-    }
-    loadedAlgoPreset = name;
-    loadAlgoPreset(name).catch((err) => {
-      state.statusHold = true;
-      logDock.setStatus(err instanceof Error ? err.message : "Failed to load algorithm configuration.", "warn");
-    });
-  });
-  algoBar.remove.addEventListener("click", () => {
-    deleteAlgoPreset().catch((err) => {
-      state.statusHold = true;
-      logDock.setStatus(err instanceof Error ? err.message : "Failed to delete algorithm configuration.", "warn");
-    });
-  });
-  algoTargetPick.addEventListener("change", () => {
-    algoTarget = algoTargetPick.value;
-    loadedAlgoPreset = "";
-    fillAlgoPresets().catch(() => {});
-    persist(true);
   });
   let remoteStartBusy = false;
   startBtn.addEventListener("click", async () => {
@@ -2537,6 +2544,13 @@ function parseFormStore(raw) {
       }
       if (typeof bucket.algoPreset === "string" && /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(bucket.algoPreset)) {
         pages[page].algoPreset = bucket.algoPreset;
+      }
+      if (bucket.algoPresets && typeof bucket.algoPresets === "object") {
+        const kept = {};
+        for (const [algorithm, name] of Object.entries(bucket.algoPresets)) {
+          if (typeof name === "string" && /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(name)) kept[algorithm] = name;
+        }
+        if (Object.keys(kept).length) pages[page].algoPresets = kept;
       }
     }
     const pareo = raw.pages.pareo;

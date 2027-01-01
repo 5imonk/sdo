@@ -14,7 +14,7 @@ Loads the dataset catalog, the algorithm schema, run configurations of this mode
 
 ## Actions
 
-Choose task, algorithm, datasets, and protocol. Window stays on both tasks. CMM half-life stays on clustering. Open ParamEditor for the fixed algorithm values and switches. Save or load a run configuration. Save or load an algorithm configuration. Start local, or write a remote scenario. Stop cancels the local run. A finished run opens Reports, runs.
+Choose task, algorithm, datasets, and protocol. Window stays on both tasks. CMM half-life stays on clustering. Open ParamEditor for the fixed algorithm values and switches. Save or load a run configuration from the Run bar. Save or load an algorithm configuration from the Algorithm bar in the Parameters panel. Start local, or write a remote scenario. Stop cancels the local run. A finished run opens Reports, runs.
 
 ## Validation
 
@@ -22,4 +22,4 @@ One algorithm. Outlier offers only SDOstream. Parameters must pass the algorithm
 
 ## Building blocks
 
-DatasetPicker, ParamEditor, Run bar, Algorithm bar, remote bar, log dock, confirm modal.
+DatasetPicker, ParamEditor, Run bar, Algorithm bar in the Parameters panel, remote bar, log dock, confirm modal.

@@ -7,8 +7,8 @@ import { iconButton } from "./icons.js";
 
 export const PRESET_NAME = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
 
-export function configBar(label, helpKey) {
-  const id = `preset-${helpKey}`;
+export function configBar(label, helpKey, idSuffix = "") {
+  const id = idSuffix ? `preset-${helpKey}-${idSuffix}` : `preset-${helpKey}`;
   const pick = el("select", { id });
   pick.appendChild(el("option", { value: "", text: "—" }));
   const neu = iconButton("plus", { title: "New" });

@@ -14,7 +14,7 @@ Loads single files, the task catalog, study defaults, Settings, run configuratio
 
 ## Actions
 
-Pick one file in DatasetPicker. Set two objectives and their sense. Add search dimensions. Open ParamEditor for the fixed switches and values. Set study fields. Save or load a run configuration. Save or load an sdostream-c algorithm configuration. Play. Copy commands, or dispatch when Settings allow it and a token is set.
+Pick one file in DatasetPicker. Set two objectives and their sense. Add search dimensions. Open ParamEditor for the fixed switches and values. Set study fields. Save or load a run configuration from the Run bar. Save or load an sdostream-c algorithm configuration from the Algorithm bar in the Parameters panel. Play. Copy commands, or dispatch when Settings allow it and a token is set.
 
 ## Validation
 
@@ -22,4 +22,4 @@ One file, not a folder. Two different objectives. A hyperparameter objective is 
 
 ## Building blocks
 
-DatasetPicker, ParamEditor, add list, Run bar, Algorithm bar, Commands dialog, log dock.
+DatasetPicker, ParamEditor, add list, Run bar, Algorithm bar in the Parameters panel, Commands dialog, log dock.

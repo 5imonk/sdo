@@ -69,7 +69,7 @@ Run the passes that the change can affect. Use the current form state; restore a
 
 - DatasetPicker: collapsed summary, expand, filter, fold `real` / `synthetic` / `example` / `external`, pick. Evaluation may pick a folder. Pareo picks one file.
 - Run bar: Save (name dialog when none is loaded), load, New (clears only the loaded name), Delete with confirm. A run configuration from another Evaluation mode does not appear. Loading a run configuration may switch Local or Remote and leaves fixed algorithm values.
-- Algorithm bar: Save, load, New, Delete with confirm. The list shows configurations of the current algorithm, including one saved on another Evaluation mode. Loading does not change place, datasets, protocol, or search space.
+- Algorithm bar in the Parameters panel: Save, load, New, Delete with confirm. The list shows configurations of that algorithm, including one saved on another Evaluation mode. Loading does not change place, datasets, protocol, or search space. Experiment has one Algorithm bar per selected algorithm, inside that algorithm's Parameters panel.
 - Reports, Pareo: Use selected front point as trial values writes only the sdostream-c parameters. Trial keeps its place, datasets, and seeds.
 - Settings Save writes paths and catalog. Favorite stars save on click.
 - Local Start enables Stop and writes the log dock. Stop cancels. A finished trial can open Reports.
