@@ -14,7 +14,7 @@ A pull with `scripts/pull_pareo.sh <run-id>` writes `out/pareo/<run-id>/` with `
 
 ## Actions
 
-Choose the study. Read hypervolume over rounds, the 2D front, the archive, stop reasons, timeout and fail share, and regions per round. The scatter shows the exact Pareto front from the archive and the study ε-front from `pareto_front_latest.csv`. Open a trial in Reports, runs only when that run's `run.json` is present. Turn an exact-front point into fixed trial values: `params_json`, the dataset from `dataset_fingerprint`, and the study seeds.
+Choose the study. Read hypervolume over rounds, the 2D front, the archive, stop reasons, timeout and fail share, and regions per round. The scatter shows the exact Pareto front from the archive and the study ε-front from `pareto_front_latest.csv`. The front-point select sits under that scatter. Open a trial in Reports, runs only when that run's `run.json` is present. Turn an exact-front point into fixed trial values: `params_json`, the dataset from `dataset_fingerprint`, and the study seeds.
 
 ## Validation
 
@@ -22,4 +22,4 @@ The two axes are the study objectives. Objective senses come from the stored HV 
 
 ## Building blocks
 
-Study picker, line chart, 2D scatter, archive table, region table, front-point select, log dock. No KPI choice per canvas.
+Study picker, line chart, 2D scatter, front-point select beside the front, foldable archive table, region table, log dock. No KPI choice per canvas.

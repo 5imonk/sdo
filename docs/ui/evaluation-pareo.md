@@ -18,7 +18,7 @@ Pick one file in DatasetPicker. Set two objectives and their sense. Add search d
 
 ## Validation
 
-One file, not a folder. Two different objectives. A hyperparameter objective is also searched. At least one search dimension. Trial timeout does not exceed the shard budget. Play checks the scenario name, the file, and the objectives before the dispatch dialog. The scenario is committed and pushed before dispatch. The same scenario is not started while its chain runs.
+One file, not a folder. Two different objectives. A hyperparameter objective is also searched. At least one search dimension. Ranges need `lo < hi`. Trial timeout does not exceed the shard budget. Play checks the scenario name, the file, and the objectives before the dispatch dialog. The scenario is committed and pushed before dispatch. The same scenario is not started while its chain runs.
 
 ## Building blocks
 

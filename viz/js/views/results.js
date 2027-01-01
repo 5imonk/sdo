@@ -859,7 +859,7 @@ export async function mount(root) {
     const btn = el("button", {
       type: "button",
       className: "icon-btn",
-      title: "Visualisieren",
+      title: "Visualize",
       text: "◉",
     });
     const existing = viz?.scatters?.[0] || viz?.index;
@@ -882,7 +882,7 @@ export async function mount(root) {
       const rerun = el("button", {
         type: "button",
         className: "icon-btn",
-        title: "Visualisierung mit neuem Seed wiederholen",
+        title: "Repeat visualization with a new seed",
         text: "↻",
       });
       rerun.addEventListener("click", () => {

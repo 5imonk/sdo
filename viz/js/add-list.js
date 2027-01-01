@@ -4,7 +4,7 @@
 import { el } from "./charts.js";
 import { bindHelp } from "./help.js";
 import { iconButton } from "./icons.js";
-import { fieldActive } from "./params.js";
+import { fieldActive, fillRange } from "./params.js";
 
 export function mountAddList(host, { fields, params, core, grid, catalog, algorithm, onChange }) {
   const wrap = el("div", { className: "add-list" });
@@ -35,6 +35,10 @@ export function mountAddList(host, { fields, params, core, grid, catalog, algori
     rows.replaceChildren();
     for (const field of included()) {
       const spec = params.specs[field.key];
+      if (!grid && spec.mode !== "list") {
+        const flag = field.flag || field.label || String(field.key).replaceAll("_", "-");
+        fillRange(spec, field.key, catalog?.[`${algorithm}:${flag}`]?.range);
+      }
       if (grid && !spec.list) spec.list = gridSeed(spec);
       const listed = spec.mode === "list" || grid;
       const lo = el("input", { type: "text", value: spec.lo || "", placeholder: "from" });
@@ -95,8 +99,11 @@ export function mountAddList(host, { fields, params, core, grid, catalog, algori
     const spec = params.specs[key];
     spec.include = true;
     spec.mode = grid ? "list" : "range";
-    if (!spec.lo) spec.lo = spec.value;
-    if (!spec.hi) spec.hi = spec.value;
+    if (!grid) {
+      const field = fields.find((item) => item.key === key);
+      const flag = field?.flag || field?.label || String(key).replaceAll("_", "-");
+      fillRange(spec, key, catalog?.[`${algorithm}:${flag}`]?.range);
+    }
     if (grid && !spec.list) spec.list = gridSeed(spec);
     paint();
     onChange?.();

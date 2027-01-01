@@ -48,16 +48,25 @@ export async function mount(root) {
   root.appendChild(el("div", { className: "controls" }, [el("div", { className: "control report-select" }, [el("label", { text: "Study" }), select])]));
   const hvCanvas = el("canvas");
   const frontCanvas = el("canvas");
+  const frontActions = el("div", { className: "stack" });
   const archiveHost = el("div", { className: "table-wrap" });
+  const archiveFold = el("details", { className: "panel" }, [
+    el("summary", { text: "Archive" }),
+    archiveHost,
+  ]);
   const regionHost = el("div", { className: "table-wrap" });
   const stopNote = el("div", { className: "meta" });
   const frontNote = el("div", { className: "meta" });
   root.append(
     el("div", { className: "chart-wrap" }, [el("h3", { text: "Hypervolume" }), el("div", { className: "plot" }, [hvCanvas])]),
-    el("div", { className: "chart-wrap" }, [el("h3", { text: "Front" }), frontNote, el("div", { className: "plot" }, [frontCanvas])]),
+    el("div", { className: "chart-wrap" }, [
+      el("h3", { text: "Front" }),
+      frontNote,
+      el("div", { className: "plot" }, [frontCanvas]),
+      frontActions,
+    ]),
     stopNote,
-    el("h3", { text: "Archive" }),
-    archiveHost,
+    archiveFold,
     el("h3", { text: "Regions" }),
     regionHost
   );
@@ -115,6 +124,9 @@ export async function mount(root) {
     stopNote.textContent = `Stop: ${study.stop || "–"} · n_ok ${nOk} · fail ${failed} · timeout ${timed}`;
     const archiveKeys = ["run_id", "round_index", "status", xKey, yKey].filter(Boolean);
     const openRuns = study.open_runs && typeof study.open_runs === "object" ? study.open_runs : {};
+    archiveFold.querySelector("summary").textContent = archive.rows.length
+      ? `Archive · ${archive.rows.length}`
+      : "Archive";
     archiveHost.replaceChildren(table(archive.rows, archiveKeys, openRuns));
     if (!Object.keys(openRuns).length) {
       archiveHost.appendChild(
@@ -125,6 +137,7 @@ export async function mount(root) {
       );
     }
     regionHost.replaceChildren(table(regions.rows, Object.keys(regions.rows[0] || { round: "", region: "" }), false));
+    frontActions.replaceChildren();
     const pickRows = exactRows.length ? exactRows : front.rows;
     let chosen = pickRows[0] || null;
     const take = el("button", { type: "button", text: "Use selected front point as trial values" });
@@ -147,11 +160,11 @@ export async function mount(root) {
       pick.addEventListener("change", () => {
         chosen = pickRows[Number(pick.value)] || pickRows[0];
       });
-      regionHost.appendChild(
+      frontActions.appendChild(
         el("div", { className: "control" }, [paramLabel("Front point", "pareo-front-point"), pick])
       );
     }
-    regionHost.appendChild(take);
+    frontActions.appendChild(take);
   }
   select.addEventListener("change", show);
   await show();

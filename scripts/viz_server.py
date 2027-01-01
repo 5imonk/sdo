@@ -153,6 +153,17 @@ def _cap(value, limit: int, fallback: list) -> list:
     return chosen or list(fallback)
 
 
+def check_optional_settings_paths(pareo_raw, binary_raw) -> None:
+    if isinstance(pareo_raw, str) and pareo_raw.strip():
+        pareo = Path(pareo_raw).expanduser().resolve()
+        if not pareo.is_dir():
+            raise ValueError("Pareo checkout is not a directory")
+    if isinstance(binary_raw, str) and binary_raw.strip():
+        binary = Path(binary_raw).expanduser()
+        if not binary.is_file():
+            raise ValueError("eval binary is not a file")
+
+
 def save_settings(
     data: Path,
     out: Path,
@@ -2179,7 +2190,7 @@ def parse_spec(key: str, flag: str, raw: object, *, integer: bool, core: bool, s
         parts = [part.strip() for part in str(raw.get("list") or "").split(",")]
         parts = [part for part in parts if part]
         if len(parts) < 2:
-            raise ValueError(f"{key}: Liste braucht mindestens zwei Werte")
+            raise ValueError(f"{key}: list needs at least two values")
         values = []
         for part in parts:
             value = parse_number(part, key, integer=integer, bounds=int_bounds if integer else None)
@@ -2187,17 +2198,17 @@ def parse_spec(key: str, flag: str, raw: object, *, integer: bool, core: bool, s
             values.append(value)
         return {"flag": flag, "arg": ",".join(values), "log": False, "range": True}
     if ranged:
-        lo = parse_number(raw.get("lo"), f"{key} von", integer=integer, bounds=int_bounds if integer else None)
-        hi = parse_number(raw.get("hi"), f"{key} bis", integer=integer, bounds=int_bounds if integer else None)
-        if float(lo) > float(hi):
-            raise ValueError(f"{key}: von > bis")
+        lo = parse_number(raw.get("lo"), f"{key} from", integer=integer, bounds=int_bounds if integer else None)
+        hi = parse_number(raw.get("hi"), f"{key} to", integer=integer, bounds=int_bounds if integer else None)
+        if not (float(lo) < float(hi)):
+            raise ValueError(f"{key}: lo must be < hi")
         log = raw.get("log", False)
         if not isinstance(log, bool):
             raise ValueError(f"{key}: log must be true or false")
         if log and integer and (float(lo) < 1 or float(hi) < 1):
-            raise ValueError(f"{key}: log braucht Grenzen >= 1")
+            raise ValueError(f"{key}: log needs bounds >= 1")
         if log and not integer and (float(lo) <= 0 or float(hi) <= 0):
-            raise ValueError(f"{key}: log braucht Grenzen > 0")
+            raise ValueError(f"{key}: log needs bounds > 0")
         check_float(key, lo)
         check_float(key, hi)
         if key == "chi_buffer" and not (0.0 < float(lo) < 1.0 and 0.0 < float(hi) < 1.0):
@@ -4488,6 +4499,7 @@ class Handler(SimpleHTTPRequestHandler):
                     if not data.is_dir():
                         raise ValueError("data path is not a directory")
                     out.mkdir(parents=True, exist_ok=True)
+                    check_optional_settings_paths(body.get("pareo_root"), body.get("eval_binary"))
                     favorites = body.get("kpi_favorites")
                     extra = {
                         "dispatch": body.get("dispatch"),

@@ -30,8 +30,10 @@ import {
   commandsFor,
   expandArms,
   fieldActive,
+  fillIncludedRanges,
   formatCommand,
   HELP,
+  rangeIssue,
 } from "../params.js";
 import { mountDatasetPicker } from "../dataset-picker.js";
 import { openParamEditor, parameterLine } from "../param-editor.js";
@@ -174,8 +176,8 @@ export async function mount(root, pageMode = "trial") {
 
   store.ui = store.ui || {};
   if (store.ui.place !== "github") store.ui.place = "local";
-  const placeLocal = el("button", { type: "button", className: "chip place-chip", text: "Local" });
-  const placeRemote = el("button", { type: "button", className: "chip place-chip", text: "Remote" });
+  const placeLocal = el("button", { type: "button", className: "chip place-chip", text: "Local", tabindex: "0" });
+  const placeRemote = el("button", { type: "button", className: "chip place-chip", text: "Remote", tabindex: "0" });
   function setPlace(value) {
     const next = value === "github" ? "github" : "local";
     if (store.ui.place === next) return;
@@ -208,8 +210,10 @@ export async function mount(root, pageMode = "trial") {
   placeRemote.addEventListener("click", () => setPlace("github"));
   placeLocal.classList.toggle("on", store.ui.place !== "github");
   placeRemote.classList.toggle("on", store.ui.place === "github");
-  const taskCluster = el("button", { type: "button", className: "chip place-chip", text: "Clustering" });
-  const taskOutlier = el("button", { type: "button", className: "chip place-chip", text: "Outlier" });
+  bindHelp(placeLocal, "place-local");
+  bindHelp(placeRemote, "place-remote");
+  const taskCluster = el("button", { type: "button", className: "chip place-chip", text: "Clustering", tabindex: "0" });
+  const taskOutlier = el("button", { type: "button", className: "chip place-chip", text: "Outlier", tabindex: "0" });
   function paintTask() {
     const outlier = state.params.task === "outlier";
     taskCluster.classList.toggle("on", !outlier);
@@ -253,6 +257,8 @@ export async function mount(root, pageMode = "trial") {
   }
   taskCluster.addEventListener("click", () => setTask("cluster"));
   taskOutlier.addEventListener("click", () => setTask("outlier"));
+  bindHelp(taskCluster, "task");
+  bindHelp(taskOutlier, "task");
   paintTask();
   const scenarioName = el("input", {
     type: "text",
@@ -268,18 +274,18 @@ export async function mount(root, pageMode = "trial") {
     });
     input.dataset.shard = key;
     const wrap = el("div", { className: "control", "data-shard": key }, [
-      el("label", { text: shardLabels[key] }),
+      paramLabel(shardLabels[key], `shard-${key}`),
       input,
     ]);
     return { key, input, wrap };
   });
   const cliBtn = el("button", { type: "button", text: "Commands" });
   const scenarioNameWrap = el("div", { className: "control", id: "scenario-name" }, [
-    el("label", { text: "Scenario" }),
+    paramLabel("Scenario", "scenario"),
     scenarioName,
   ]);
   const scenarioCliWrap = el("div", { className: "control", id: "scenario-cli" }, [
-    el("label", { text: "CLI" }),
+    paramLabel("Commands", "commands"),
     cliBtn,
   ]);
   const presetPick = el("select");
@@ -542,7 +548,7 @@ export async function mount(root, pageMode = "trial") {
       repeatPruneAfter,
     ]),
   ]);
-  searchBar.append(heading("Search", searchMode.wrap), trialsWrap, tpePanel, dePanel, stopPanel, searchMore);
+  searchBar.append(heading(pageMode === "random" ? "Analysis" : "Search", searchMode.wrap), trialsWrap, tpePanel, dePanel, stopPanel, searchMore);
 
   const trialPanel = el("details", { className: "panel stack", open: "" });
   const inputs = {};
@@ -680,7 +686,7 @@ export async function mount(root, pageMode = "trial") {
   experimentToggle.addEventListener("click", (event) => event.stopPropagation());
   const experimentPanel = el("details", { className: "panel stack", open: "" }, [
     el("summary", { text: "Experiment" }),
-    el("div", { className: "control" }, [paramLabel("Runs", "n-experiments", { for: "f-n-experiments" }), nExperiments]),
+    el("div", { className: "control" }, [paramLabel("n-experiments", "n-experiments", { for: "f-n-experiments" }), nExperiments]),
     el("div", { className: "control" }, [paramLabel("Validation fraction", "val-fraction", { for: "f-val-fraction" }), valFraction]),
     el("div", { className: "control" }, [paramLabel("Continue", "test-continue"), testContinue.wrap]),
     el("details", { className: "subpanel", open: "" }, [
@@ -1155,6 +1161,7 @@ export async function mount(root, pageMode = "trial") {
     const searching = state.params.search !== "off";
     searchBar.hidden = !searching;
     searchMode.wrap.hidden = !searching || next === "random";
+    trialsWrap.hidden = !searching || next === "grid";
     sampleWrap.hidden = next !== "random";
     tpePanel.hidden = next !== "tpe";
     dePanel.hidden = next !== "de";
@@ -1210,7 +1217,7 @@ export async function mount(root, pageMode = "trial") {
         (token) => ALGORITHMS.find(([value]) => value === token)?.[1] || token
       );
       searchCount.hidden = false;
-      searchCount.textContent = nArms === 1 ? `1 Arm · ${names.join(", ")}` : `${nArms} Arme · ${names.join(", ")}`;
+      searchCount.textContent = nArms === 1 ? `1 arm · ${names.join(", ")}` : `${nArms} arms · ${names.join(", ")}`;
       searchCount.classList.toggle("warn", nArms >= 9);
       return;
     }
@@ -1306,6 +1313,12 @@ export async function mount(root, pageMode = "trial") {
     const name = scenarioName.value.trim();
     if (!/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(name)) {
       logDock.setStatus("Scenario name is missing or has invalid characters.", "warn");
+      return;
+    }
+    fillIncludedRanges(state.params, paramCatalog, currentAlgorithm());
+    const badRange = rangeIssue(state.params);
+    if (badRange) {
+      logDock.setStatus(badRange, "warn");
       return;
     }
     if (!(await confirmSeeds())) return;
@@ -1900,6 +1913,13 @@ export async function mount(root, pageMode = "trial") {
       logDock.setStatus("CluStream search requires n-macro-clusters.", "warn");
       return;
     }
+    fillIncludedRanges(state.params, paramCatalog, currentAlgorithm());
+    const badRange = rangeIssue(state.params);
+    if (badRange) {
+      state.statusHold = true;
+      logDock.setStatus(badRange, "warn");
+      return;
+    }
     if (state.params.search === "off") {
       const vizChoice = await askVizChoice();
       if (vizChoice == null) return;
@@ -2492,6 +2512,7 @@ function sanitizeParams(raw) {
       if (typeof spec.include === "boolean") dest.include = spec.include;
       if (typeof spec.log === "boolean") dest.log = spec.log;
     }
+    fillIncludedRanges(base, null, base.algorithm);
   }
   return base;
 }

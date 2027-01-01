@@ -812,7 +812,7 @@ export async function mount(root) {
     }
 
     const fields = [
-      fieldLabel("Kennzahl", "metric"),
+      fieldLabel("KPI", "metric"),
       metricSelect,
       fieldLabel("Repeat-Agg", "agg", aggHelp),
       aggSelect,

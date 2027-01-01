@@ -11,7 +11,7 @@ A trial is invalid when any chosen file fails. A skipped file must not change th
 | Parameter | Default | Effect |
 |-----------|---------|--------|
 | `search` | off | `random`, `grid`, `tpe`, or `de` |
-| `n-trials` | 20 in the dashboard | Finished trials, `1..=10000`. Grid stops above 1_000_000 combinations. |
+| `n-trials` | 20 in the dashboard | Finished trials, `1..=10000`. Hidden on Grid. Grid stops above 1_000_000 combinations. |
 | `search-seed` | 0 | Draw seed. Not the model seed. |
 | `metric` | `ari`, or `outlier-roc-auc` for outlier | Ranking metric of the task |
 | `sample` | uniform | Random draw: `uniform` or `sobol` |

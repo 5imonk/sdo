@@ -6,7 +6,7 @@ import { askDelete, askOverwrite, askPresetName, askWorkflowDispatch, showGithub
 import { iconButton } from "../icons.js";
 import { mountLogDock, unmountLogDock } from "../logdock.js";
 import { EVAL_MODES, viewTitle } from "../modes.js";
-import { DEFAULTS, HELP, SEARCH_FIELDS, editorFields, specsFrom } from "../params.js";
+import { DEFAULTS, HELP, SEARCH_FIELDS, editorFields, fillIncludedRanges, rangeIsOpen, specsFrom } from "../params.js";
 import { mountDatasetPicker } from "../dataset-picker.js";
 import { mountAddList } from "../add-list.js";
 import { openParamEditor, parameterLine } from "../param-editor.js";
@@ -217,7 +217,11 @@ export async function mount(root) {
     file: typeof opened.file === "string" && known.has(opened.file) ? opened.file : preferredFile(files),
     scenario: typeof opened.scenario === "string" ? opened.scenario : "",
     objectives: Array.isArray(opened.objectives) ? opened.objectives : defaultObjectives(),
-    specs: opened.specs && typeof opened.specs === "object" ? { ...defaultSpecs(), ...opened.specs } : defaultSpecs(),
+    specs: fillIncludedRanges(
+      { specs: opened.specs && typeof opened.specs === "object" ? { ...defaultSpecs(), ...opened.specs } : defaultSpecs() },
+      null,
+      "sdostream-c"
+    ).specs,
     study: { ...defaultStudy(), ...(opened.study && typeof opened.study === "object" ? opened.study : {}) },
     form: {
       ...DEFAULTS,
@@ -243,6 +247,7 @@ export async function mount(root) {
     type: "button",
     className: "primary icon-btn",
     title: "Write scenario",
+    "aria-label": "Write scenario",
     text: "▶",
   });
   root.appendChild(
@@ -272,8 +277,8 @@ export async function mount(root) {
   );
   root.appendChild(
     el("div", { className: "controls pack" }, [
-      el("div", { className: "control", id: "scenario-name" }, [el("label", { text: "Scenario" }), scenarioName]),
-      el("div", { className: "control", id: "scenario-cli" }, [el("label", { text: "CLI" }), cliBtn]),
+      el("div", { className: "control", id: "scenario-name" }, [paramLabel("Scenario", "scenario"), scenarioName]),
+      el("div", { className: "control", id: "scenario-cli" }, [paramLabel("Commands", "commands"), cliBtn]),
     ])
   );
 
@@ -785,6 +790,15 @@ export async function mount(root) {
       logDock.setStatus(collapsed, "warn");
       return null;
     }
+    fillIncludedRanges({ specs: state.specs }, null, "sdostream-c");
+    for (const field of SEARCH_FIELDS) {
+      const spec = state.specs[field.key];
+      if (!spec?.include || spec.mode === "list") continue;
+      if (!rangeIsOpen(spec)) {
+        logDock.setStatus(`${field.label}: ranges need lo < hi`, "warn");
+        return null;
+      }
+    }
     let res;
     let result = {};
     try {
@@ -902,7 +916,11 @@ export async function mount(root) {
     state.file = typeof params.file === "string" && known.has(params.file) ? params.file : state.file;
     state.scenario = typeof params.scenario === "string" ? params.scenario : typeof doc.scenario === "string" ? doc.scenario : "";
     state.objectives = Array.isArray(params.objectives) && params.objectives.length === 2 ? params.objectives : defaultObjectives();
-    const nextSpecs = params.specs && typeof params.specs === "object" ? { ...defaultSpecs(), ...params.specs } : defaultSpecs();
+    const nextSpecs = fillIncludedRanges(
+      { specs: params.specs && typeof params.specs === "object" ? { ...defaultSpecs(), ...params.specs } : defaultSpecs() },
+      null,
+      "sdostream-c"
+    ).specs;
     for (const key of Object.keys(state.specs)) delete state.specs[key];
     Object.assign(state.specs, nextSpecs);
     state.study = { ...defaultStudy(), ...(params.study && typeof params.study === "object" ? params.study : {}) };

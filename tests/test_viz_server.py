@@ -769,6 +769,34 @@ class FlagAndSettingsTests(unittest.TestCase):
             viz_server.save_settings(data, out, None, {"github_token": ""})
             self.assertFalse(viz_server.settings_payload()["token_set"])
 
+    def test_search_range_needs_lo_below_hi(self) -> None:
+        body = start_body()
+        body["search"] = "random"
+        body["n_trials"] = "4"
+        body["search_seed"] = "0"
+        body["specs"]["k"] = {"include": True, "mode": "range", "lo": "20", "hi": "20", "log": False}
+        with self.assertRaises(ValueError) as raised:
+            viz_server.validate_params(body)
+        self.assertIn("lo must be < hi", str(raised.exception))
+        body["specs"]["k"] = {"include": True, "mode": "list", "list": "100"}
+        with self.assertRaises(ValueError) as raised:
+            viz_server.validate_params(body)
+        self.assertIn("list needs at least two values", str(raised.exception))
+
+    def test_settings_reject_missing_optional_paths(self) -> None:
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        root = Path(tmp.name)
+        missing = root / "missing-pareo"
+        binary = root / "missing-eval"
+        viz_server.check_optional_settings_paths("", "")
+        with self.assertRaises(ValueError) as raised:
+            viz_server.check_optional_settings_paths(str(missing), "")
+        self.assertIn("Pareo checkout is not a directory", str(raised.exception))
+        with self.assertRaises(ValueError) as raised:
+            viz_server.check_optional_settings_paths("", str(binary))
+        self.assertIn("eval binary is not a file", str(raised.exception))
+
     def test_archive_designated_run(self) -> None:
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)

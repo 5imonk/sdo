@@ -268,7 +268,7 @@ export async function mount(root) {
     destroyChart(effortChart);
     effortChart = boxChart(effortCanvas.getContext("2d"), {
       labels: nodes.map((node) => node.label),
-      yTitle: "Trials bis zum Gewinner",
+      yTitle: "Trials until the winner",
       ySuggestedMax: null,
       datasets: effortSeries.map((series, i) => ({
         label: series.name,
@@ -280,7 +280,7 @@ export async function mount(root) {
     const stop = policy.stop_reason && policy.stop_reason !== "budget" ? ` · ${titleCase(policy.stop_reason)}` : "";
     const runs = runCount > 1 ? ` · ${runCount} runs` : "";
     budgetLine.textContent = policy.n_trials
-      ? `${String(policy.search || "–").toUpperCase()} · max ${policy.n_trials} Trials${stop} · Val ${policy.val_fraction || "–"} · ${policy.val_metric || "–"}, ${policy.val_repeat_agg || "–"} ${policy.val_repeat_agg_param || ""} · ${policy.n_repeats || "–"} Wiederholungen${runs}`
+      ? `${String(policy.search || "–").toUpperCase()} · max ${policy.n_trials} trials${stop} · Val ${policy.val_fraction || "–"} · ${policy.val_metric || "–"}, ${policy.val_repeat_agg || "–"} ${policy.val_repeat_agg_param || ""} · ${policy.n_repeats || "–"} repeats${runs}`
       : "";
   }
 

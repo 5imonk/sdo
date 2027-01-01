@@ -18,7 +18,7 @@ Browse a folder. Save. Star a favorite. Narrow which parameters an algorithm off
 
 ## Validation
 
-Paths must exist. Each task keeps at least one favorite and at most its cap. The catalog can only narrow the schema. A fresh install offers the current core. Dispatch without a token stays copy-paste. The token file mode is `0600`.
+The data path must exist. The report path is created if it is missing. A filled Pareo checkout must be a directory. A filled eval binary must be a file. Empty Pareo checkout and eval binary keep `../pareo` and `cargo run --release`. Each task keeps at least one favorite and at most its cap. The catalog can only narrow the schema. A fresh install offers the current core. Dispatch without a token stays copy-paste. The token file mode is `0600`.
 
 ## Building blocks
 

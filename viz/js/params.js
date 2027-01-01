@@ -215,6 +215,29 @@ const BASELINE_PRESET = {
   n_macro_clusters: { value: "" },
 };
 
+/** Default lo:hi when a search dimension is added. Ranges need lo < hi. */
+export const SEARCH_RANGE = {
+  k: ["20", "150"],
+  x: ["2", "8"],
+  rho: ["0.05", "0.3"],
+  neutral_ratio: ["0.5", "2"],
+  max_weight: ["1.2", "4"],
+  observe_neutral_ratio: ["0.5", "2"],
+  observe_max_weight: ["1.2", "4"],
+  t: ["50", "2000"],
+  target_sampling_rate: ["0.05", "0.5"],
+  outlier_ref_ratio: ["2", "10"],
+  chi: ["0.005", "0.4"],
+  zeta: ["0.1", "0.9"],
+  e: ["2", "8"],
+  chi_buffer: ["0.1", "0.8"],
+  cleanup_interval: ["5", "20"],
+  mu: ["5", "40"],
+  stream_speed: ["1", "20"],
+  n_samples_init: ["10", "80"],
+  time_gap: ["5", "20"],
+};
+
 export function canonicalAlgorithm(token) {
   return token === "sdo" ? "sdostream-c" : token;
 }
@@ -345,7 +368,7 @@ export const HELP = {
   "ts-neighbors": "Temporally nearest points of other clusters for the temporal silhouette. Default 1000. Larger values get expensive quickly.",
   "ts-sigma": "Weight of the arrival penalty in the temporal silhouette. Default 1.",
   "chunk-size": "Points per step when batch-mode is parallel. The first query of a chunk sees the model at the start of the chunk.",
-  "n-trials": "Number of finished search runs. Must lie in 1..=10000, same as the CLI.",
+  "n-trials": "Number of finished search runs. Must lie in 1..=10000, same as the CLI. Grid does not use this field; it runs the product of the lists.",
   "search-seed": "Randomness of the draw for random, TPE, and DE. Not the model seed.",
   "weighted-sampling": "Draws samples with weight w(p): sparse regions more often, dense regions less often.",
   "weighted-observe": "Counts a hit as w(o) instead of 1. The sample stays unweighted.",
@@ -400,6 +423,17 @@ export const HELP = {
   "stop-plateau-rel": "Stop when the relative gain of the best so far over the window is below this. 0.01 is one percent.",
   "repeat-prune": "On by default for TPE and DE. After repeat-prune-after seeds, skip the remaining repeats when even the optimistic n-repeat KPI cannot beat the current best. Off runs every seed. Not used by grid or random.",
   "repeat-prune-after": "Completed repeats before repeat-prune may skip the rest. Default 2. Must be at least 1. The check stays off while n-repeats is not above this value.",
+  "n-experiments": "Repeats the validation search and the test. Default 1. Repetition r uses search-seed + r and model seeds from seed + r · n-repeats. Not n-trials and not n-repeats.",
+  scenario: "Remote scenario file name. Letters, digits, dot, underscore, hyphen. Not the preset name.",
+  commands: "Shows the copy-paste git and gh commands. Does not write the scenario and does not dispatch.",
+  "shard-trial": "Splits random or grid trials across GitHub shards. TPE and DE keep the trial loop on one runner.",
+  "shard-file": "Splits selected files across GitHub shards.",
+  "shard-repeat": "Splits seed repeats across GitHub shards. TPE and DE keep the repeats on one runner.",
+  "shard-arm": "Splits experiment arms across GitHub shards.",
+  "shard-experiment": "Splits n-experiments repetitions across GitHub shards.",
+  task: "Clustering runs SDOstream-clust and the baselines. Outlier runs SDOstream without clustering.",
+  "place-local": "Starts cargo run on this machine.",
+  "place-remote": "Writes a GitHub scenario. Dispatch only when Settings store a token and turn dispatch on.",
   viz: "viz writes the scatter; no-viz leaves it out. A search never writes a scatter.",
   file: "Which evaluated ARFF the tables and charts score. all files keeps the mean across the glob. Every search method ranks that mean unless one file is selected. In Search space the same choice filters the score, importance, runtime, and correlation views.",
   place: "Keeps local reports, remote CI reports, or both. Default all. The Report or Search field still names local or remote for the chosen row.",
@@ -438,8 +472,8 @@ export const HELP = {
   "pareo-front-point": "One point of the exact Pareto front from the archive. A mark ε means that point is also on the study ε-front. Use selected front point as trial values copies params_json, the dataset, and the study seeds into Trial.",
   "settings-data": "Folder of ARFF datasets. Default is ../data beside this checkout.",
   "settings-reports": "Folder of run, search, and experiment reports. Default is out/.",
-  "settings-pareo": "Pareo checkout. Play writes scenarios under ci/scenarios of that tree.",
-  "settings-binary": "Eval binary used by the dashboard. Empty uses cargo run --release.",
+  "settings-pareo": "Pareo checkout. Play writes scenarios under ci/scenarios of that tree. Empty keeps ../pareo. A filled path must exist.",
+  "settings-binary": "Eval binary used by the dashboard. Empty uses cargo run --release. A filled path must exist.",
   "settings-metric-cluster": "Default ranking metric when a clustering search starts. Default ari.",
   "settings-metric-outlier": "Default ranking metric when an outlier search starts. Default outlier-roc-auc.",
   "settings-remote-repos": "GitHub repositories offered for a remote start. Default 5imonk/sdo.",
@@ -457,16 +491,68 @@ export const HELP = {
   "settings-range": "Default range lo:hi or a comma list when this parameter is added to a search.",
 };
 
+function parseRangeText(text) {
+  const raw = String(text || "").trim();
+  if (!raw.includes(":")) return null;
+  const [lo, hi] = raw.split(":").map((part) => part.trim());
+  if (!lo || !hi) return null;
+  const a = Number(lo);
+  const b = Number(hi);
+  if (!Number.isFinite(a) || !Number.isFinite(b) || !(a < b)) return null;
+  return [lo, hi];
+}
+
+export function rangeIsOpen(spec) {
+  const lo = Number(spec?.lo);
+  const hi = Number(spec?.hi);
+  return Number.isFinite(lo) && Number.isFinite(hi) && lo < hi;
+}
+
+export function fillRange(spec, key, catalogRange) {
+  if (!spec || rangeIsOpen(spec)) return spec;
+  const catalog = parseRangeText(catalogRange);
+  const preset = BASELINE_PRESET[key];
+  const fallback = catalog || (preset?.lo && preset?.hi ? [preset.lo, preset.hi] : SEARCH_RANGE[key]);
+  if (!fallback) return spec;
+  spec.lo = fallback[0];
+  spec.hi = fallback[1];
+  return spec;
+}
+
+export function fillIncludedRanges(params, catalog, algorithm) {
+  if (!params?.specs || typeof params.specs !== "object") return params;
+  for (const [key, spec] of Object.entries(params.specs)) {
+    if (!spec || spec.include !== true || spec.mode === "list") continue;
+    const flag = String(key).replaceAll("_", "-");
+    const entry = catalog && algorithm ? catalog[`${algorithm}:${flag}`] : null;
+    fillRange(spec, key, entry?.range);
+  }
+  return params;
+}
+
+export function rangeIssue(params, fields) {
+  if (!params || params.search === "off" || params.search === "grid") return "";
+  const list = fields || [...SEARCH_FIELDS, ...BASELINE_FIELDS];
+  for (const field of list) {
+    const spec = params.specs?.[field.key];
+    if (!spec || spec.include !== true) continue;
+    if (spec.mode === "list") continue;
+    if (!rangeIsOpen(spec)) return `${field.label || field.flag || field.key}: ranges need lo < hi`;
+  }
+  return "";
+}
+
 export function specsFrom(values) {
   const specs = {};
   for (const field of [...SEARCH_FIELDS, ...BASELINE_FIELDS]) {
     const preset = BASELINE_PRESET[field.key];
+    const range = SEARCH_RANGE[field.key];
     specs[field.key] = {
       include: field.core,
       mode: field.core ? "range" : "fixed",
       value: preset ? preset.value : String(values[field.key] ?? ""),
-      lo: preset?.lo || "",
-      hi: preset?.hi || "",
+      lo: preset?.lo || range?.[0] || "",
+      hi: preset?.hi || range?.[1] || "",
       list: "",
       log: false,
     };
