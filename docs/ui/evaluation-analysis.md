@@ -10,11 +10,11 @@ Same states as trial. Search mode is random, uniform or Sobol.
 
 ## Data contract
 
-Loads the same catalog, schema, and Settings. A page without stored form state starts from the Settings seed, repeats, place, and default ranking metric. Start emits a random search. The ranking metric is the task metric. Outlier ranks an outlier score. Window stays on both tasks.
+Loads the same catalog, schema, run configurations of this mode, algorithm configurations of the current algorithm, and Settings. A page without stored form state starts from the Settings seed, repeats, place, and default ranking metric. Start emits a random search. The ranking metric is the task metric. Outlier ranks an outlier score. Window stays on both tasks.
 
 ## Actions
 
-Fixed values stay in ParamEditor. The add list holds the searched dimensions, including integer log ranges. A searched dimension is grey in the editor. A new page starts with the core offer already added. Remove keeps that dimension fixed after ParamEditor Apply and after a reload. Start, stop, preset, and remote match trial.
+Fixed values stay in ParamEditor. The add list holds the searched dimensions, including integer log ranges. A searched dimension is grey in the editor. A new page starts with the core offer already added. Remove keeps that dimension fixed after ParamEditor Apply and after a reload. Start, stop, run configuration, algorithm configuration, and remote match trial. A run configuration stores the search space. An algorithm configuration stores only the fixed values.
 
 ## Validation
 
@@ -22,4 +22,4 @@ At least one searched parameter. A redundant parameter cannot be added as a dime
 
 ## Building blocks
 
-DatasetPicker, ParamEditor, add list, preset bar, remote bar, log dock.
+DatasetPicker, ParamEditor, add list, Run bar, Algorithm bar, remote bar, log dock.

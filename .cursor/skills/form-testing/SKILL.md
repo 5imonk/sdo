@@ -2,7 +2,7 @@
 name: form-testing
 description: >-
   Tests sdo-eval dashboard forms in the browser: Evaluation start forms,
-  DatasetPicker, ParamEditor, add list, preset bar, remote bar, Pareo study
+  DatasetPicker, ParamEditor, add list, Run bar, Algorithm bar, remote bar, Pareo study
   fields, Settings paths and token, confirm modals, and Reports archive,
   restore, delete, and trial stars. Use after changing viz form code, params.js,
   dataset-picker.js, param-editor.js, add-list.js, dialog.js, logdock.js,
@@ -12,11 +12,11 @@ description: >-
 
 # Dashboard form testing
 
-Exercise the live forms at `http://127.0.0.1:8766/viz/`. Validation rules live on the matching page under [docs/ui/](../../../docs/ui/README.md). Messages for a rejected start or preset land in the log dock, not in a generic toast.
+Exercise the live forms at `http://127.0.0.1:8766/viz/`. Validation rules live on the matching page under [docs/ui/](../../../docs/ui/README.md). Messages for a rejected start or configuration save land in the log dock, not in a generic toast.
 
 Names, keyboard, and focus belong to [accessibility-auditing](../accessibility-auditing/SKILL.md). This skill checks validation and state.
 
-Do not start a long release run on a real ARFF just to click Play. Prefer validation failures, preset save/load, ParamEditor Apply/Cancel, and Settings save. Start a local job only when the change is the start/stop path, and cancel it with Stop.
+Do not start a long release run on a real ARFF just to click Play. Prefer validation failures, run and algorithm save/load, ParamEditor Apply/Cancel, and Settings save. Start a local job only when the change is the start/stop path, and cancel it with Stop.
 
 Never dispatch a GitHub workflow unless the user asked and confirmed. Pareo Play writes a scenario; Commands stay copy-paste unless Settings hold a token, dispatch is on, and the confirm dialog is accepted.
 
@@ -39,13 +39,13 @@ Reuse or start `python3 scripts/viz_server.py`. Open the hash of the form under 
 | Reports, search space | `#searchspace` | [reports-searchspace.md](../../../docs/ui/reports-searchspace.md) |
 | Reports, Pareo | `#pareo-report` | [reports-pareo.md](../../../docs/ui/reports-pareo.md) |
 
-Shared blocks: DatasetPicker, ParamEditor, add list, preset bar, remote bar, confirm modal, log dock. See [DESIGN.md](../../../DESIGN.md). Files: `viz/js/dataset-picker.js`, `param-editor.js`, `add-list.js`, `dialog.js`, `logdock.js`, `help.js`.
+Shared blocks: DatasetPicker, ParamEditor, add list, Run bar, Algorithm bar, remote bar, confirm modal, log dock. See [DESIGN.md](../../../DESIGN.md). Files: `viz/js/dataset-picker.js`, `param-editor.js`, `add-list.js`, `dialog.js`, `logdock.js`, `help.js`.
 
 Reports archive, restore, delete, and the trial star sit on the Reports hashes. Trial delete on Runs uses `window.confirm`. Archive, restore, and delete errors use `window.alert`.
 
 ## Passes
 
-Run the passes that the change can affect. Use the current form state; restore a preset afterwards if you changed values.
+Run the passes that the change can affect. Use the current form state; restore a run or algorithm configuration afterwards if you changed values.
 
 **Empty or incomplete start**
 
@@ -61,14 +61,16 @@ Run the passes that the change can affect. Use the current form state; restore a
 **Invalid values**
 
 - ParamEditor: searched fields stay grey with `Search dimension. Change it on the add list.` Redundant fields stay grey with the stored-but-redundant reason. Apply writes only active, non-searched fields. Cancel discards the draft.
-- Preset name: letters, digits, `.`, `_`, `-`. Empty or other characters: `Preset name is missing or has invalid characters.`
+- Run or algorithm configuration name: letters, digits, `.`, `_`, `-`. Empty or other characters: `Preset name is missing or has invalid characters.`
 - Settings paths must exist. Favorites keep at least one KPI and at most the cap. The token field never redisplays the secret; after save it shows set or unset.
 - Clustering offers every algorithm except `sdostream`. Outlier offers only `sdostream`.
 
 **Valid path**
 
 - DatasetPicker: collapsed summary, expand, filter, fold `real` / `synthetic` / `example` / `external`, pick. Evaluation may pick a folder. Pareo picks one file.
-- Preset bar: Save (name dialog when none is loaded), load, New (clears only the loaded name), Delete with confirm. A preset from another Evaluation mode does not appear.
+- Run bar: Save (name dialog when none is loaded), load, New (clears only the loaded name), Delete with confirm. A run configuration from another Evaluation mode does not appear. Loading a run configuration may switch Local or Remote and leaves fixed algorithm values.
+- Algorithm bar: Save, load, New, Delete with confirm. The list shows configurations of the current algorithm, including one saved on another Evaluation mode. Loading does not change place, datasets, protocol, or search space.
+- Reports, Pareo: Use selected front point as trial values writes only the sdostream-c parameters. Trial keeps its place, datasets, and seeds.
 - Settings Save writes paths and catalog. Favorite stars save on click.
 - Local Start enables Stop and writes the log dock. Stop cancels. A finished trial can open Reports.
 - Confirm modals: overwrite, delete, new seeds, dispatch. Cancel and overlay click leave the form unchanged.
@@ -77,7 +79,7 @@ Run the passes that the change can affect. Use the current form state; restore a
 
 - Double-click Start / Play: a second submit must not launch a second local job or a second dispatch. Remote uses `remoteStartBusy`. Pareo uses `startBusy`. Local Start stays clickable during `askVizChoice` and `askSeedChoice`. Busy is set only when `refreshStatus` sees a running job after `/api/run`. Check that local path as well.
 - Switch Clustering ↔ Outlier and confirm the algorithm chips and ParamEditor follow.
-- Load a preset, edit a field, confirm the page is create again.
+- Load a run or algorithm configuration, edit a field, confirm the page is create again.
 - Log dock keeps the last status across a view change.
 
 ## Report

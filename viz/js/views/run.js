@@ -5,7 +5,6 @@ import { el } from "../charts.js";
 import { KPI_CATALOG, loadFavorites, searchMetrics } from "../kpis.js";
 import { EVAL_MODES, viewTitle } from "../modes.js";
 import { askDelete, askOverwrite, askPresetName, askSeedChoice, askSlotAction, askVizChoice, askWorkflowDispatch, showGithubCommands, showJobLimit } from "../dialog.js";
-import { iconButton } from "../icons.js";
 import { mountLogDock, unmountLogDock } from "../logdock.js";
 import {
   ADVANCED,
@@ -34,7 +33,23 @@ import {
   formatCommand,
   HELP,
   rangeIssue,
+  extractAlgorithmConfig,
+  applyAlgorithmConfig,
+  extractRunParams,
+  applyRunParams,
+  algorithmConfigFromParamsJson,
 } from "../params.js";
+import {
+  PRESET_NAME,
+  configBar,
+  fillPick,
+  listRunPresets,
+  listAlgoPresets,
+  readRunPreset,
+  readAlgoPreset,
+  writePreset,
+  deletePreset as deleteNamedPreset,
+} from "../presets.js";
 import { mountDatasetPicker } from "../dataset-picker.js";
 import { openParamEditor, parameterLine } from "../param-editor.js";
 import { mountAddList, mountFactorList } from "../add-list.js";
@@ -127,10 +142,16 @@ export async function mount(root, pageMode = "trial") {
     }
     state.params.metric = clusterMetricDefault();
   }
-  let loadedPreset =
-    typeof opened?.preset === "string" && /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(opened.preset)
-      ? opened.preset
+  const storedRunName = opened?.runPreset || opened?.preset;
+  let loadedRunPreset =
+    typeof storedRunName === "string" && /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(storedRunName)
+      ? storedRunName
       : "";
+  let loadedAlgoPreset =
+    typeof opened?.algoPreset === "string" && /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(opened.algoPreset)
+      ? opened.algoPreset
+      : "";
+  let algoTarget = selectedAlgorithms(state.params)[0] || "sdostream-c";
 
   function snapshotStore(commitSlots) {
     const form = JSON.parse(JSON.stringify(state.params));
@@ -147,7 +168,9 @@ export async function mount(root, pageMode = "trial") {
     store.pages = store.pages || {};
     const bucket = store.pages[pageMode] || {};
     bucket.place = place;
-    bucket.preset = loadedPreset;
+    bucket.runPreset = loadedRunPreset;
+    bucket.algoPreset = loadedAlgoPreset;
+    bucket.preset = loadedRunPreset;
     bucket[place] = {
       params: form,
       selected: store.selected,
@@ -274,6 +297,7 @@ export async function mount(root, pageMode = "trial") {
     refreshEditor();
     refreshPreview();
     persist(true);
+    fillAlgoPresets().catch(() => {});
   }
   taskCluster.addEventListener("click", () => setTask("cluster"));
   taskOutlier.addEventListener("click", () => setTask("outlier"));
@@ -308,24 +332,22 @@ export async function mount(root, pageMode = "trial") {
     paramLabel("Commands", "commands"),
     cliBtn,
   ]);
-  const presetPick = el("select");
-  presetPick.appendChild(el("option", { value: "", text: "—" }));
-  if (loadedPreset) {
-    presetPick.appendChild(el("option", { value: loadedPreset, text: loadedPreset }));
-    presetPick.value = loadedPreset;
-  }
-  const presetNew = iconButton("plus", { title: "New" });
-  const presetSave = iconButton("save", { title: "Save" });
-  const presetDelete = iconButton("trash", { title: "Delete", danger: true });
-  const presetBar = el("div", { className: "controls pack" }, [
-    el("div", { className: "control" }, [
-      paramLabel("Preset", "preset"),
-      el("div", { className: "preset-tools" }, [
-        presetPick,
-        el("div", { className: "icon-quiet-row" }, [presetNew, presetSave, presetDelete]),
-      ]),
-    ]),
+  const runBar = configBar("Run", "preset");
+  const algoBar = configBar("Algorithm", "algo-preset");
+  const algoTargetPick = el("select", { id: "preset-algo-target" });
+  const algoTargetWrap = el("div", { className: "control" }, [
+    paramLabel("Algorithm target", "algo-preset-target", { for: "preset-algo-target" }),
+    algoTargetPick,
   ]);
+  algoBar.bar.insertBefore(algoTargetWrap, algoBar.bar.firstChild);
+  if (loadedRunPreset) {
+    runBar.pick.appendChild(el("option", { value: loadedRunPreset, text: loadedRunPreset }));
+    runBar.pick.value = loadedRunPreset;
+  }
+  if (loadedAlgoPreset) {
+    algoBar.pick.appendChild(el("option", { value: loadedAlgoPreset, text: loadedAlgoPreset }));
+    algoBar.pick.value = loadedAlgoPreset;
+  }
   const remoteBar = el("div", { className: "controls pack" }, [
     scenarioNameWrap,
     scenarioCliWrap,
@@ -360,7 +382,8 @@ export async function mount(root, pageMode = "trial") {
     ])
   );
   remoteBar.hidden = store.ui.place !== "github";
-  root.appendChild(presetBar);
+  root.appendChild(runBar.bar);
+  root.appendChild(algoBar.bar);
   root.appendChild(remoteBar);
 
   const datasetPanel = el("div", { className: "panel" }, [
@@ -807,6 +830,7 @@ export async function mount(root, pageMode = "trial") {
       refreshEditor();
       refreshPreview();
       persist(true);
+      fillAlgoPresets().catch(() => {});
     });
     algoButtons.push(button);
     algoWrap.appendChild(button);
@@ -1038,6 +1062,7 @@ export async function mount(root, pageMode = "trial") {
       box.checked = (state.params.algorithms || ["sdostream-c"]).includes(token);
     }
     algorithmMode.value = state.params.algorithm || "sdostream-c";
+    paintAlgoTarget();
     algorithmMode.setOptionDisabled("sdostream", state.params.task !== "outlier");
     for (const label of algorithmMode.wrap.querySelectorAll("label")) {
       const input = label.querySelector("input");
@@ -1461,33 +1486,64 @@ export async function mount(root, pageMode = "trial") {
     if (body.branch) gitBranch = body.branch;
   }
 
-  const PRESET_NAME = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
-  let presetNames = [];
+  let runPresetNames = [];
+  let algoPresetNames = [];
 
-  function presetNameValue() {
-    return loadedPreset;
+  function currentAlgoTarget() {
+    const allowed = selectedAlgorithms(state.params);
+    if (state.params.experiment) {
+      if (!allowed.includes(algoTarget)) algoTarget = allowed[0] || "sdostream-c";
+      return algoTarget;
+    }
+    algoTarget = allowed[0] || state.params.algorithm || "sdostream-c";
+    return algoTarget;
   }
 
-  function setLoadedPreset(name) {
-    loadedPreset = name || "";
-    presetPick.value = loadedPreset && [...presetPick.options].some((option) => option.value === loadedPreset)
-      ? loadedPreset
+  function paintAlgoTarget() {
+    const experiment = state.params.experiment === true;
+    const allowed = selectedAlgorithms(state.params);
+    algoTargetWrap.hidden = !experiment || allowed.length < 2;
+    algoTargetPick.replaceChildren();
+    for (const token of allowed) {
+      algoTargetPick.appendChild(el("option", { value: token, text: token }));
+    }
+    algoTargetPick.value = currentAlgoTarget();
+  }
+
+  function setLoadedRunPreset(name) {
+    loadedRunPreset = name || "";
+    runBar.pick.value = loadedRunPreset && [...runBar.pick.options].some((option) => option.value === loadedRunPreset)
+      ? loadedRunPreset
       : "";
   }
 
-  function applyPreset(doc) {
-    const params = sanitizeParams(doc.params);
-    if (!params) {
+  function setLoadedAlgoPreset(name) {
+    loadedAlgoPreset = name || "";
+    algoBar.pick.value = loadedAlgoPreset && [...algoBar.pick.options].some((option) => option.value === loadedAlgoPreset)
+      ? loadedAlgoPreset
+      : "";
+  }
+
+  function applyRunDoc(doc) {
+    const raw = doc.params && typeof doc.params === "object" ? doc.params : null;
+    if (!raw) {
       state.statusHold = true;
-      logDock.setStatus(`Preset ${doc.name || ""} has no form state and cannot be loaded.`, "warn");
+      logDock.setStatus(`Run configuration ${doc.name || ""} has no form state and cannot be loaded.`, "warn");
       return;
     }
     const nextPlace = doc.place === "github" ? "github" : "local";
     if (store.ui.place !== nextPlace) setPlace(nextPlace);
     restoring = true;
-    applyStored(params);
-    taskMemory.cluster = sanitizeParams(doc.tasks?.cluster);
-    taskMemory.outlier = sanitizeParams(doc.tasks?.outlier);
+    const merged = sanitizeParams(applyRunParams(state.params, raw)) || applyRunParams(state.params, raw);
+    applyStored(merged);
+    if (doc.tasks?.cluster) {
+      const base = taskMemory.cluster || state.params;
+      taskMemory.cluster = sanitizeParams(applyRunParams(base, doc.tasks.cluster));
+    }
+    if (doc.tasks?.outlier) {
+      const base = taskMemory.outlier || state.params;
+      taskMemory.outlier = sanitizeParams(applyRunParams(base, doc.tasks.outlier));
+    }
     rememberTaskParams();
     scenarioName.value = typeof doc.scenario === "string" ? doc.scenario : "";
     store.ui.scenario = scenarioName.value.trim();
@@ -1504,140 +1560,193 @@ export async function mount(root, pageMode = "trial") {
     syncSearch();
     refreshPreview();
     restoring = false;
-    setLoadedPreset(doc.name || presetNameValue());
+    setLoadedRunPreset(doc.name || loadedRunPreset);
     persist(true);
+    fillAlgoPresets().catch(() => {});
     state.statusHold = true;
     logDock.setStatus(
       missing.length
-        ? `Loaded preset ${doc.name}. Unknown datasets: ${missing.join(", ")}.`
-        : `Loaded preset ${doc.name}.`,
+        ? `Loaded run configuration ${doc.name}. Unknown datasets: ${missing.join(", ")}.`
+        : `Loaded run configuration ${doc.name}.`,
       missing.length ? "warn" : "info"
     );
   }
 
-  async function fillPresets() {
-    const res = await fetch(`/api/presets?page=${encodeURIComponent(pageMode)}`);
-    if (!res.ok) return;
-    const body = await res.json();
-    presetNames = Array.isArray(body.presets) ? body.presets.filter((name) => typeof name === "string") : [];
-    presetPick.replaceChildren(el("option", { value: "", text: "—" }));
-    for (const name of presetNames) {
-      presetPick.appendChild(el("option", { value: name, text: name }));
-    }
-    setLoadedPreset(presetNames.includes(loadedPreset) ? loadedPreset : "");
+  function applyAlgoDoc(doc) {
+    restoring = true;
+    applyAlgorithmConfig(state.params, doc);
+    applyStored(state.params);
+    rememberTaskParams();
+    paintTask();
+    syncAlgorithms();
+    syncSearch();
+    refreshPreview();
+    restoring = false;
+    setLoadedAlgoPreset(doc.name || loadedAlgoPreset);
+    persist(true);
+    state.statusHold = true;
+    logDock.setStatus(`Loaded algorithm configuration ${doc.name || ""}.`, "info");
   }
 
-  async function savePreset() {
-    let name = presetNameValue();
+  function applyLegacyDoc(doc) {
+    applyRunDoc(doc);
+    const algorithm = doc.params?.algorithm || currentAlgoTarget();
+    applyAlgoDoc({
+      name: doc.name,
+      ...extractAlgorithmConfig(doc.params || {}, algorithm),
+    });
+    setLoadedRunPreset(doc.name || "");
+    setLoadedAlgoPreset("");
+    state.statusHold = true;
+    logDock.setStatus(`Loaded mixed configuration ${doc.name || ""} as run and algorithm values.`, "info");
+  }
+
+  async function fillRunPresets() {
+    runPresetNames = await listRunPresets(pageMode);
+    fillPick(runBar.pick, runPresetNames, loadedRunPreset);
+    setLoadedRunPreset(runPresetNames.includes(loadedRunPreset) ? loadedRunPreset : "");
+  }
+
+  async function fillAlgoPresets() {
+    paintAlgoTarget();
+    algoPresetNames = await listAlgoPresets(currentAlgoTarget());
+    fillPick(algoBar.pick, algoPresetNames, loadedAlgoPreset);
+    setLoadedAlgoPreset(algoPresetNames.includes(loadedAlgoPreset) ? loadedAlgoPreset : "");
+  }
+
+  async function fillPresets() {
+    await fillRunPresets();
+    await fillAlgoPresets();
+  }
+
+  async function askName(current, names, label) {
+    let name = current;
     if (!name) {
       const asked = await askPresetName();
-      if (asked == null) return;
+      if (asked == null) return "";
       name = asked.trim();
     }
     if (!PRESET_NAME.test(name)) {
       state.statusHold = true;
       logDock.setStatus("Preset name is missing or has invalid characters.", "warn");
-      return;
+      return "";
     }
-    if (presetNames.includes(name) && !(await askOverwrite(`Preset ${name}`))) return;
+    if (names.includes(name) && !(await askOverwrite(`${label} ${name}`))) return "";
+    return name;
+  }
+
+  async function saveRunPreset() {
+    const name = await askName(loadedRunPreset, runPresetNames, "Run configuration");
+    if (!name) return;
     rememberTaskParams();
     snapshotStore(true);
     const place = store.ui.place === "github" ? "github" : "local";
     const cell = store.pages?.[pageMode]?.[place] || {};
-    const payload = {
+    await writePreset({
+      kind: "run",
       name,
       page: pageMode,
       place,
-      params: JSON.parse(JSON.stringify(state.params)),
+      params: extractRunParams(state.params),
       selected: [...state.selected].filter((id) => known.has(id)),
       tasks: {
-        cluster: taskMemory.cluster,
-        outlier: taskMemory.outlier,
+        cluster: taskMemory.cluster ? extractRunParams(taskMemory.cluster) : null,
+        outlier: taskMemory.outlier ? extractRunParams(taskMemory.outlier) : null,
       },
       scenario: cell.scenario || scenarioName.value.trim(),
       shards: cell.shards || Object.fromEntries(shardInputs.map((item) => [item.key, item.input.value])),
-    };
-    let res;
-    let body = {};
-    try {
-      res = await fetch("/api/presets", {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify(payload),
-      });
-      body = await res.json().catch(() => ({}));
-    } catch (err) {
-      state.statusHold = true;
-      logDock.setStatus(err instanceof Error ? err.message : "Failed to save preset.", "warn");
-      return;
-    }
-    if (!res.ok) {
-      state.statusHold = true;
-      logDock.setStatus(body.error || `Preset save failed (HTTP ${res.status}).`, "warn");
-      return;
-    }
-    loadedPreset = name;
-    await fillPresets();
+    });
+    loadedRunPreset = name;
+    await fillRunPresets();
     persist(true);
     state.statusHold = true;
-    logDock.setStatus(`Saved preset ${name}.`, "info");
+    logDock.setStatus(`Saved run configuration ${name}.`, "info");
   }
 
-  async function loadPreset(name) {
-    const res = await fetch(`/api/presets/${encodeURIComponent(pageMode)}/${encodeURIComponent(name)}`);
-    const doc = await res.json().catch(() => ({}));
-    if (!res.ok) {
-      state.statusHold = true;
-      logDock.setStatus(doc.error || `Preset missing (HTTP ${res.status}).`, "warn");
-      return;
-    }
+  async function saveAlgoPreset() {
+    const name = await askName(loadedAlgoPreset, algoPresetNames, "Algorithm configuration");
+    if (!name) return;
+    const config = extractAlgorithmConfig(state.params, currentAlgoTarget());
+    await writePreset({
+      kind: "algo",
+      name,
+      algorithm: config.algorithm,
+      values: config.values,
+      switches: config.switches,
+    });
+    loadedAlgoPreset = name;
+    await fillAlgoPresets();
+    persist(true);
+    state.statusHold = true;
+    logDock.setStatus(`Saved algorithm configuration ${name}.`, "info");
+  }
+
+  async function loadRunPreset(name) {
+    const doc = await readRunPreset(pageMode, name);
     if (doc.page && doc.page !== pageMode) {
       state.statusHold = true;
-      logDock.setStatus(`Preset ${name} belongs to ${doc.page} and cannot be loaded here.`, "warn");
+      logDock.setStatus(`Run configuration ${name} belongs to ${doc.page} and cannot be loaded here.`, "warn");
       return;
     }
-    applyPreset(doc);
+    if (doc.kind === "legacy") applyLegacyDoc(doc);
+    else applyRunDoc(doc);
   }
 
-  function newPreset() {
-    setLoadedPreset("");
+  async function loadAlgoPreset(name) {
+    const algorithm = currentAlgoTarget();
+    const doc = await readAlgoPreset(algorithm, name);
+    if (doc.algorithm && doc.algorithm !== algorithm && !state.params.experiment) {
+      state.statusHold = true;
+      logDock.setStatus(`Algorithm configuration ${name} belongs to ${doc.algorithm}.`, "warn");
+      return;
+    }
+    applyAlgoDoc(doc);
+  }
+
+  function newRunPreset() {
+    setLoadedRunPreset("");
     persist(true);
     state.statusHold = true;
-    logDock.setStatus("Cleared the loaded preset name. The form is unchanged.", "info");
+    logDock.setStatus("Cleared the loaded run configuration name. The form is unchanged.", "info");
   }
 
-  async function deletePreset() {
-    const name = presetNameValue();
+  function newAlgoPreset() {
+    setLoadedAlgoPreset("");
+    persist(true);
+    state.statusHold = true;
+    logDock.setStatus("Cleared the loaded algorithm configuration name. The form is unchanged.", "info");
+  }
+
+  async function deleteRunPreset() {
+    const name = loadedRunPreset;
     if (!PRESET_NAME.test(name)) {
       state.statusHold = true;
-      logDock.setStatus("No preset is loaded.", "warn");
+      logDock.setStatus("No run configuration is loaded.", "warn");
       return;
     }
-    if (!(await askDelete(`preset ${name}`))) return;
-    let res;
-    let body = {};
-    try {
-      res = await fetch("/api/presets/delete", {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({ page: pageMode, name }),
-      });
-      body = await res.json().catch(() => ({}));
-    } catch (err) {
-      state.statusHold = true;
-      logDock.setStatus(err instanceof Error ? err.message : "Failed to delete preset.", "warn");
-      return;
-    }
-    if (!res.ok) {
-      state.statusHold = true;
-      logDock.setStatus(body.error || `Preset delete failed (HTTP ${res.status}).`, "warn");
-      return;
-    }
-    setLoadedPreset("");
-    await fillPresets();
+    if (!(await askDelete(`run configuration ${name}`))) return;
+    await deleteNamedPreset({ kind: "run", page: pageMode, name });
+    setLoadedRunPreset("");
+    await fillRunPresets();
     persist(true);
     state.statusHold = true;
-    logDock.setStatus(`Deleted preset ${name}.`, "info");
+    logDock.setStatus(`Deleted run configuration ${name}.`, "info");
+  }
+
+  async function deleteAlgoPreset() {
+    const name = loadedAlgoPreset;
+    if (!PRESET_NAME.test(name)) {
+      state.statusHold = true;
+      logDock.setStatus("No algorithm configuration is loaded.", "warn");
+      return;
+    }
+    if (!(await askDelete(`algorithm configuration ${name}`))) return;
+    await deleteNamedPreset({ kind: "algo", algorithm: currentAlgoTarget(), name });
+    setLoadedAlgoPreset("");
+    await fillAlgoPresets();
+    persist(true);
+    state.statusHold = true;
+    logDock.setStatus(`Deleted algorithm configuration ${name}.`, "info");
   }
 
   function refreshPreview() {
@@ -1714,30 +1823,8 @@ export async function mount(root, pageMode = "trial") {
   }
 
   function applyFrontPoint(point) {
-    let packed = {};
-    const raw = point?.params_json;
-    if (raw && typeof raw === "object" && !Array.isArray(raw)) packed = raw;
-    else if (typeof raw === "string" && raw.trim()) {
-      const parsed = JSON.parse(raw);
-      if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) packed = parsed;
-    }
-    const values = { ...point, ...packed };
-    for (const [key, value] of Object.entries(values)) {
-      if (value == null || typeof value === "object") continue;
-      const field = key.replaceAll("-", "_");
-      if (state.params.specs?.[field]) state.params.specs[field].value = String(value);
-      if (field in state.params) state.params[field] = String(value);
-    }
-    const seeds = String(point?.eval_seeds || "")
-      .split(";")
-      .map((item) => item.trim())
-      .filter(Boolean);
-    if (seeds[0] && "seed" in state.params) state.params.seed = seeds[0];
-    if (seeds.length && "n_repeats" in state.params) state.params.n_repeats = String(seeds.length);
+    applyAlgorithmConfig(state.params, algorithmConfigFromParamsJson(point?.params_json));
     applyStored(state.params);
-    const fingerprint = String(point?.dataset_fingerprint || "");
-    const path = fingerprint.includes(":") ? fingerprint.slice(fingerprint.indexOf(":") + 1) : "";
-    if (path && known.has(path)) setSelection([path]);
     persist(false);
   }
 
@@ -1874,33 +1961,67 @@ export async function mount(root, pageMode = "trial") {
     }
     await showGithubCommands(scenarioCli(name));
   });
-  presetNew.addEventListener("click", () => {
-    newPreset();
+  runBar.neu.addEventListener("click", () => {
+    newRunPreset();
   });
-  presetSave.addEventListener("click", () => {
-    savePreset().catch((err) => {
+  runBar.save.addEventListener("click", () => {
+    saveRunPreset().catch((err) => {
       state.statusHold = true;
-      logDock.setStatus(err instanceof Error ? err.message : "Failed to save preset.", "warn");
+      logDock.setStatus(err instanceof Error ? err.message : "Failed to save run configuration.", "warn");
     });
   });
-  presetPick.addEventListener("change", () => {
-    const name = presetPick.value;
+  runBar.pick.addEventListener("change", () => {
+    const name = runBar.pick.value;
     if (!name) {
-      setLoadedPreset("");
+      setLoadedRunPreset("");
       persist(true);
       return;
     }
-    loadedPreset = name;
-    loadPreset(name).catch((err) => {
+    loadedRunPreset = name;
+    loadRunPreset(name).catch((err) => {
       state.statusHold = true;
-      logDock.setStatus(err instanceof Error ? err.message : "Failed to load preset.", "warn");
+      logDock.setStatus(err instanceof Error ? err.message : "Failed to load run configuration.", "warn");
     });
   });
-  presetDelete.addEventListener("click", () => {
-    deletePreset().catch((err) => {
+  runBar.remove.addEventListener("click", () => {
+    deleteRunPreset().catch((err) => {
       state.statusHold = true;
-      logDock.setStatus(err instanceof Error ? err.message : "Failed to delete preset.", "warn");
+      logDock.setStatus(err instanceof Error ? err.message : "Failed to delete run configuration.", "warn");
     });
+  });
+  algoBar.neu.addEventListener("click", () => {
+    newAlgoPreset();
+  });
+  algoBar.save.addEventListener("click", () => {
+    saveAlgoPreset().catch((err) => {
+      state.statusHold = true;
+      logDock.setStatus(err instanceof Error ? err.message : "Failed to save algorithm configuration.", "warn");
+    });
+  });
+  algoBar.pick.addEventListener("change", () => {
+    const name = algoBar.pick.value;
+    if (!name) {
+      setLoadedAlgoPreset("");
+      persist(true);
+      return;
+    }
+    loadedAlgoPreset = name;
+    loadAlgoPreset(name).catch((err) => {
+      state.statusHold = true;
+      logDock.setStatus(err instanceof Error ? err.message : "Failed to load algorithm configuration.", "warn");
+    });
+  });
+  algoBar.remove.addEventListener("click", () => {
+    deleteAlgoPreset().catch((err) => {
+      state.statusHold = true;
+      logDock.setStatus(err instanceof Error ? err.message : "Failed to delete algorithm configuration.", "warn");
+    });
+  });
+  algoTargetPick.addEventListener("change", () => {
+    algoTarget = algoTargetPick.value;
+    loadedAlgoPreset = "";
+    fillAlgoPresets().catch(() => {});
+    persist(true);
   });
   let remoteStartBusy = false;
   startBtn.addEventListener("click", async () => {
@@ -2409,8 +2530,13 @@ function parseFormStore(raw) {
       pages[page] = { place: bucket.place === "github" ? "github" : "local" };
       if (local) pages[page].local = local;
       if (github) pages[page].github = github;
-      if (typeof bucket.preset === "string" && /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(bucket.preset)) {
-        pages[page].preset = bucket.preset;
+      const runName = bucket.runPreset || bucket.preset;
+      if (typeof runName === "string" && /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(runName)) {
+        pages[page].runPreset = runName;
+        pages[page].preset = runName;
+      }
+      if (typeof bucket.algoPreset === "string" && /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(bucket.algoPreset)) {
+        pages[page].algoPreset = bucket.algoPreset;
       }
     }
     const pareo = raw.pages.pareo;

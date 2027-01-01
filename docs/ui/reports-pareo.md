@@ -14,7 +14,7 @@ A pull with `scripts/pull_pareo.sh <run-id>` writes `out/pareo/<run-id>/` with `
 
 ## Actions
 
-Choose the study. Read hypervolume over rounds, the 2D front, the archive, stop reasons, timeout and fail share, and regions per round. The scatter shows the exact Pareto front from the archive and the study ε-front from `pareto_front_latest.csv`. The front-point select sits under that scatter. Open a trial in Reports, runs only when that run's `run.json` is present. Turn an exact-front point into fixed trial values: `params_json`, the dataset from `dataset_fingerprint`, and the study seeds.
+Choose the study. Read hypervolume over rounds, the 2D front, the archive, stop reasons, timeout and fail share, and regions per round. The scatter shows the exact Pareto front from the archive and the study ε-front from `pareto_front_latest.csv`. The front-point select sits under that scatter. Open a trial in Reports, runs only when that run's `run.json` is present. Turn an exact-front point into the sdostream-c algorithm configuration on Trial: `params_json`. Place, datasets, protocol, and seeds stay on the Trial form.
 
 ## Validation
 

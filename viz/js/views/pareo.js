@@ -3,10 +3,31 @@
 
 import { el } from "../charts.js";
 import { askDelete, askOverwrite, askPresetName, askWorkflowDispatch, showGithubCommands } from "../dialog.js";
-import { iconButton } from "../icons.js";
 import { mountLogDock, unmountLogDock } from "../logdock.js";
 import { EVAL_MODES, viewTitle } from "../modes.js";
-import { DEFAULTS, HELP, SEARCH_FIELDS, editorFields, fillIncludedRanges, rangeIsOpen, specsFrom } from "../params.js";
+import {
+  DEFAULTS,
+  HELP,
+  SEARCH_FIELDS,
+  editorFields,
+  fillIncludedRanges,
+  rangeIsOpen,
+  specsFrom,
+  extractAlgorithmConfig,
+  extractPareoRun,
+  applyPareoRun,
+  applyPareoAlgorithm,
+} from "../params.js";
+import {
+  configBar,
+  fillPick,
+  listRunPresets,
+  listAlgoPresets,
+  readRunPreset,
+  readAlgoPreset,
+  writePreset,
+  deletePreset as deleteNamedPreset,
+} from "../presets.js";
 import { mountDatasetPicker } from "../dataset-picker.js";
 import { mountAddList } from "../add-list.js";
 import { openParamEditor, parameterLine } from "../param-editor.js";
@@ -245,8 +266,11 @@ export async function mount(root) {
     },
   };
   if (!Array.isArray(state.objectives) || state.objectives.length !== 2) state.objectives = defaultObjectives();
-  let loadedPreset =
-    typeof opened.preset === "string" && PRESET_NAME.test(opened.preset) ? opened.preset : "";
+  const storedRunName = opened.runPreset || opened.preset;
+  let loadedRunPreset =
+    typeof storedRunName === "string" && PRESET_NAME.test(storedRunName) ? storedRunName : "";
+  let loadedAlgoPreset =
+    typeof opened.algoPreset === "string" && PRESET_NAME.test(opened.algoPreset) ? opened.algoPreset : "";
   let ready = false;
   let restoring = false;
   let gitBranch = "HEAD";
@@ -268,24 +292,12 @@ export async function mount(root) {
     ])
   );
 
-  const presetPick = el("select");
-  presetPick.appendChild(el("option", { value: "", text: "—" }));
-  const presetNew = iconButton("plus", { title: "New" });
-  const presetSave = iconButton("save", { title: "Save" });
-  const presetDelete = iconButton("trash", { title: "Delete", danger: true });
+  const runBar = configBar("Run", "pareo-preset");
+  const algoBar = configBar("Algorithm", "algo-preset");
   const scenarioName = el("input", { type: "text", value: state.scenario, placeholder: "synth_nonstat_ci" });
   const cliBtn = el("button", { type: "button", text: "Commands" });
-  root.appendChild(
-    el("div", { className: "controls pack" }, [
-      el("div", { className: "control" }, [
-        paramLabel("Preset", "pareo-preset"),
-        el("div", { className: "preset-tools" }, [
-          presetPick,
-          el("div", { className: "icon-quiet-row" }, [presetNew, presetSave, presetDelete]),
-        ]),
-      ]),
-    ])
-  );
+  root.appendChild(runBar.bar);
+  root.appendChild(algoBar.bar);
   root.appendChild(
     el("div", { className: "controls pack" }, [
       el("div", { className: "control", id: "scenario-name" }, [paramLabel("Scenario", "scenario"), scenarioName]),
@@ -729,7 +741,9 @@ export async function mount(root) {
       specs: clone(state.specs),
       study: clone(state.study),
       form: clone(state.form),
-      preset: loadedPreset,
+      preset: loadedRunPreset,
+      runPreset: loadedRunPreset,
+      algoPreset: loadedAlgoPreset,
     };
   }
 
@@ -872,102 +886,142 @@ export async function mount(root) {
     });
   }
 
-  function setLoadedPreset(name) {
-    loadedPreset = name || "";
-    presetPick.value = loadedPreset && [...presetPick.options].some((option) => option.value === loadedPreset)
-      ? loadedPreset
+  let runPresetNames = [];
+  let algoPresetNames = [];
+
+  function setLoadedRunPreset(name) {
+    loadedRunPreset = name || "";
+    runBar.pick.value = loadedRunPreset && [...runBar.pick.options].some((option) => option.value === loadedRunPreset)
+      ? loadedRunPreset
       : "";
   }
 
-  async function fillPresets() {
-    const res = await fetch("/api/presets?page=pareo");
-    if (!res.ok) return;
-    const body = await res.json();
-    const names = Array.isArray(body.presets) ? body.presets.filter((name) => typeof name === "string") : [];
-    presetPick.replaceChildren(el("option", { value: "", text: "—" }));
-    for (const name of names) presetPick.appendChild(el("option", { value: name, text: name }));
-    setLoadedPreset(names.includes(loadedPreset) ? loadedPreset : "");
+  function setLoadedAlgoPreset(name) {
+    loadedAlgoPreset = name || "";
+    algoBar.pick.value = loadedAlgoPreset && [...algoBar.pick.options].some((option) => option.value === loadedAlgoPreset)
+      ? loadedAlgoPreset
+      : "";
   }
 
-  async function savePreset() {
-    let name = loadedPreset;
-    if (!name) {
-      const asked = await askPresetName();
-      if (asked == null) return;
-      name = asked.trim();
-    }
-    if (!PRESET_NAME.test(name)) {
-      logDock.setStatus("Preset name is missing or has invalid characters.", "warn");
-      return;
-    }
-    const existing = [...presetPick.options].some((option) => option.value === name);
-    if (existing && !(await askOverwrite(`Preset ${name}`))) return;
-    const snap = snapshot();
-    let res;
-    let body = {};
-    try {
-      res = await fetch("/api/presets", {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({
-          name,
-          page: "pareo",
-          place: "github",
-          params: snap,
-          selected: snap.file ? [snap.file] : [],
-          scenario: snap.scenario,
-        }),
-      });
-      body = await res.json().catch(() => ({}));
-    } catch (err) {
-      logDock.setStatus(err instanceof Error ? err.message : "Failed to save preset.", "warn");
-      return;
-    }
-    if (!res.ok) {
-      logDock.setStatus(body.error || `Preset save failed (HTTP ${res.status}).`, "warn");
-      return;
-    }
-    loadedPreset = name;
-    await fillPresets();
-    persist({ flush: true });
-    logDock.setStatus(`Saved preset ${name}.`, "info");
-  }
-
-  async function loadPreset(name) {
-    const res = await fetch(`/api/presets/pareo/${encodeURIComponent(name)}`);
-    const doc = await res.json().catch(() => ({}));
-    if (!res.ok) {
-      logDock.setStatus(doc.error || `Preset missing (HTTP ${res.status}).`, "warn");
-      return;
-    }
-    const params = doc.params && typeof doc.params === "object" ? doc.params : null;
-    if (!params) {
-      logDock.setStatus(`Preset ${name} has no form state and cannot be loaded.`, "warn");
-      return;
-    }
-    state.file = typeof params.file === "string" && known.has(params.file) ? params.file : state.file;
-    state.scenario = typeof params.scenario === "string" ? params.scenario : typeof doc.scenario === "string" ? doc.scenario : "";
-    state.objectives = Array.isArray(params.objectives) && params.objectives.length === 2 ? params.objectives : defaultObjectives();
-    const nextSpecs = fillIncludedRanges(
-      { specs: params.specs && typeof params.specs === "object" ? { ...defaultSpecs(), ...params.specs } : defaultSpecs() },
-      null,
-      "sdostream-c"
-    ).specs;
-    for (const key of Object.keys(state.specs)) delete state.specs[key];
-    Object.assign(state.specs, nextSpecs);
-    state.study = { ...defaultStudy(), ...(params.study && typeof params.study === "object" ? params.study : {}) };
-    if (params.form && typeof params.form === "object") {
-      state.form = { ...DEFAULTS, ...clone(params.form), specs: state.specs };
-    }
+  function refreshPareoForm() {
     applyState();
     remountAddList();
     paramLineNode.textContent = parameterLine(
       { ...state.form, specs: state.specs },
       editorFields(state.form?.algorithm || "sdostream-c"),
     );
-    setLoadedPreset(doc.name || name);
+  }
+
+  async function fillPresets() {
+    runPresetNames = await listRunPresets("pareo");
+    fillPick(runBar.pick, runPresetNames, loadedRunPreset);
+    setLoadedRunPreset(runPresetNames.includes(loadedRunPreset) ? loadedRunPreset : "");
+    algoPresetNames = await listAlgoPresets("sdostream-c");
+    fillPick(algoBar.pick, algoPresetNames, loadedAlgoPreset);
+    setLoadedAlgoPreset(algoPresetNames.includes(loadedAlgoPreset) ? loadedAlgoPreset : "");
+  }
+
+  async function askName(current, names, label) {
+    let name = current;
+    if (!name) {
+      const asked = await askPresetName();
+      if (asked == null) return "";
+      name = asked.trim();
+    }
+    if (!PRESET_NAME.test(name)) {
+      logDock.setStatus("Preset name is missing or has invalid characters.", "warn");
+      return "";
+    }
+    if (names.includes(name) && !(await askOverwrite(`${label} ${name}`))) return "";
+    return name;
+  }
+
+  async function saveRunPreset() {
+    const name = await askName(loadedRunPreset, runPresetNames, "Run configuration");
+    if (!name) return;
+    const snap = snapshot();
+    try {
+      await writePreset({
+        kind: "run",
+        name,
+        page: "pareo",
+        place: "github",
+        params: extractPareoRun({ ...snap, specs: state.specs, form: state.form }),
+        selected: snap.file ? [snap.file] : [],
+        scenario: snap.scenario,
+      });
+    } catch (err) {
+      logDock.setStatus(err instanceof Error ? err.message : "Failed to save run configuration.", "warn");
+      return;
+    }
+    loadedRunPreset = name;
+    await fillPresets();
     persist({ flush: true });
-    logDock.setStatus(`Loaded preset ${name}.`, "info");
+    logDock.setStatus(`Saved run configuration ${name}.`, "info");
+  }
+
+  async function saveAlgoPreset() {
+    const name = await askName(loadedAlgoPreset, algoPresetNames, "Algorithm configuration");
+    if (!name) return;
+    const config = extractAlgorithmConfig({ ...state.form, specs: state.specs }, "sdostream-c");
+    try {
+      await writePreset({
+        kind: "algo",
+        name,
+        algorithm: "sdostream-c",
+        values: config.values,
+        switches: config.switches,
+      });
+    } catch (err) {
+      logDock.setStatus(err instanceof Error ? err.message : "Failed to save algorithm configuration.", "warn");
+      return;
+    }
+    loadedAlgoPreset = name;
+    await fillPresets();
+    persist({ flush: true });
+    logDock.setStatus(`Saved algorithm configuration ${name}.`, "info");
+  }
+
+  function applyPareoRunDoc(doc) {
+    const params = doc.params && typeof doc.params === "object" ? doc.params : null;
+    if (!params) {
+      logDock.setStatus(`Run configuration ${doc.name || ""} has no form state and cannot be loaded.`, "warn");
+      return;
+    }
+    applyPareoRun(state, {
+      ...params,
+      file: typeof params.file === "string" && known.has(params.file) ? params.file : state.file,
+      scenario: typeof params.scenario === "string" ? params.scenario : typeof doc.scenario === "string" ? doc.scenario : state.scenario,
+    });
+    state.specs = fillIncludedRanges({ specs: state.specs }, null, "sdostream-c").specs;
+    refreshPareoForm();
+    setLoadedRunPreset(doc.name || loadedRunPreset);
+    persist({ flush: true });
+    logDock.setStatus(`Loaded run configuration ${doc.name}.`, "info");
+  }
+
+  async function loadRunPreset(name) {
+    const doc = await readRunPreset("pareo", name);
+    if (doc.kind === "legacy") {
+      const params = doc.params && typeof doc.params === "object" ? doc.params : {};
+      applyPareoRunDoc({ ...doc, params: extractPareoRun({ ...state, ...params, specs: params.specs || state.specs, form: params.form || state.form }) });
+      applyPareoAlgorithm(state, extractAlgorithmConfig({ ...(params.form || {}), specs: params.specs || state.specs }, "sdostream-c"));
+      refreshPareoForm();
+      setLoadedRunPreset(doc.name || name);
+      setLoadedAlgoPreset("");
+      persist({ flush: true });
+      return;
+    }
+    applyPareoRunDoc(doc);
+  }
+
+  async function loadAlgoPreset(name) {
+    const doc = await readAlgoPreset("sdostream-c", name);
+    applyPareoAlgorithm(state, doc);
+    refreshPareoForm();
+    setLoadedAlgoPreset(doc.name || name);
+    persist({ flush: true });
+    logDock.setStatus(`Loaded algorithm configuration ${name}.`, "info");
   }
 
   obj0.addEventListener("change", () => {
@@ -1048,39 +1102,69 @@ export async function mount(root) {
       logDock.setStatus(err instanceof Error ? err.message : String(err), "warn");
     });
   });
-  presetPick.addEventListener("change", () => {
-    if (presetPick.value) loadPreset(presetPick.value).catch(() => {});
-    else setLoadedPreset("");
-  });
-  presetNew.addEventListener("click", () => {
-    setLoadedPreset("");
-    persist();
-    logDock.setStatus("Cleared the loaded preset name. The form is unchanged.", "info");
-  });
-  presetSave.addEventListener("click", () => {
-    savePreset().catch(() => {});
-  });
-  presetDelete.addEventListener("click", async () => {
-    const name = loadedPreset;
-    if (!PRESET_NAME.test(name)) {
-      logDock.setStatus("No preset is loaded.", "warn");
-      return;
-    }
-    if (!(await askDelete(`preset ${name}`))) return;
-    const res = await fetch("/api/presets/delete", {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({ page: "pareo", name }),
+  runBar.pick.addEventListener("change", () => {
+    if (runBar.pick.value) loadRunPreset(runBar.pick.value).catch((err) => {
+      logDock.setStatus(err instanceof Error ? err.message : "Failed to load run configuration.", "warn");
     });
-    const body = await res.json().catch(() => ({}));
-    if (!res.ok) {
-      logDock.setStatus(body.error || `Preset delete failed (HTTP ${res.status}).`, "warn");
+    else setLoadedRunPreset("");
+  });
+  runBar.neu.addEventListener("click", () => {
+    setLoadedRunPreset("");
+    persist();
+    logDock.setStatus("Cleared the loaded run configuration name. The form is unchanged.", "info");
+  });
+  runBar.save.addEventListener("click", () => {
+    saveRunPreset().catch(() => {});
+  });
+  runBar.remove.addEventListener("click", async () => {
+    const name = loadedRunPreset;
+    if (!PRESET_NAME.test(name)) {
+      logDock.setStatus("No run configuration is loaded.", "warn");
       return;
     }
-    setLoadedPreset("");
+    if (!(await askDelete(`run configuration ${name}`))) return;
+    try {
+      await deleteNamedPreset({ kind: "run", page: "pareo", name });
+    } catch (err) {
+      logDock.setStatus(err instanceof Error ? err.message : "Failed to delete run configuration.", "warn");
+      return;
+    }
+    setLoadedRunPreset("");
     await fillPresets();
     persist({ flush: true });
-    logDock.setStatus(`Deleted preset ${name}.`, "info");
+    logDock.setStatus(`Deleted run configuration ${name}.`, "info");
+  });
+  algoBar.pick.addEventListener("change", () => {
+    if (algoBar.pick.value) loadAlgoPreset(algoBar.pick.value).catch((err) => {
+      logDock.setStatus(err instanceof Error ? err.message : "Failed to load algorithm configuration.", "warn");
+    });
+    else setLoadedAlgoPreset("");
+  });
+  algoBar.neu.addEventListener("click", () => {
+    setLoadedAlgoPreset("");
+    persist();
+    logDock.setStatus("Cleared the loaded algorithm configuration name. The form is unchanged.", "info");
+  });
+  algoBar.save.addEventListener("click", () => {
+    saveAlgoPreset().catch(() => {});
+  });
+  algoBar.remove.addEventListener("click", async () => {
+    const name = loadedAlgoPreset;
+    if (!PRESET_NAME.test(name)) {
+      logDock.setStatus("No algorithm configuration is loaded.", "warn");
+      return;
+    }
+    if (!(await askDelete(`algorithm configuration ${name}`))) return;
+    try {
+      await deleteNamedPreset({ kind: "algo", algorithm: "sdostream-c", name });
+    } catch (err) {
+      logDock.setStatus(err instanceof Error ? err.message : "Failed to delete algorithm configuration.", "warn");
+      return;
+    }
+    setLoadedAlgoPreset("");
+    await fillPresets();
+    persist({ flush: true });
+    logDock.setStatus(`Deleted algorithm configuration ${name}.`, "info");
   });
 
   fillKpis();

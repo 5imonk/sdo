@@ -450,7 +450,9 @@ export const HELP = {
   viz: "viz writes the scatter; no-viz leaves it out. A search never writes a scatter.",
   file: "Which evaluated ARFF the tables and charts score. all files keeps the mean across the glob. Every search method ranks that mean unless one file is selected. In Search space the same choice filters the score, importance, runtime, and correlation views.",
   place: "Keeps local reports, remote CI reports, or both. Default all. The Report or Search field still names local or remote for the chosen row.",
-  preset: "Lists saved parameterizations of this Evaluation mode and loads the chosen one, including datasets and the Clustering or Outlier memory. A preset from another mode does not appear here. Loading switches Local or Remote to the place where it was saved. Save writes the current page; if no preset is loaded, a dialog asks for the name. Letters, digits, dot, underscore, hyphen. New clears the loaded name and leaves the form; the next Save asks for a new name. Not the Remote scenario name.",
+  preset: "Lists saved run configurations of this Evaluation mode and loads the chosen one: place, datasets, protocol, search space, and remote fields. Fixed algorithm values stay. A run configuration from another mode does not appear here. Loading may switch Local or Remote to the place where it was saved. Save writes the current page; if no name is loaded, a dialog asks for the name. Letters, digits, dot, underscore, hyphen. New clears the loaded name and leaves the form; the next Save asks for a new name. Not the Remote scenario name.",
+  "algo-preset": "Lists saved fixed parameterizations of the current algorithm and loads the chosen one. The list is independent of the Evaluation mode. Loading sets the matching task and algorithm and writes only ParamEditor values and switches. Place, datasets, protocol, and search space stay. On Experiment the select beside it names which selected algorithm the bar edits. Save writes the current algorithm; if no name is loaded, a dialog asks for the name. New clears the loaded name. Not the run configuration and not the Remote scenario name.",
+  "algo-preset-target": "Which selected algorithm the Algorithm bar saves and loads. Each selected algorithm keeps its own fixed values.",
   "pareo-file": "One ARFF for this study. A folder or glob is rejected. Default is the first listed file when none is stored.",
   "pareo-objective-0": "First Pareto objective and the tie-break preference when two points are otherwise equal. Default h_ami, sense max. Choices include quality columns, elapsed_s, ts, k, and rate (target_sampling_rate). Must differ from the second objective. A hyperparameter objective must also be searched.",
   "pareo-objective-1": "Second Pareto objective. Default elapsed_s, sense min. Choices include quality columns, elapsed_s, ts, k, and rate (target_sampling_rate). Must differ from the first objective. A hyperparameter objective must also be searched.",
@@ -481,8 +483,8 @@ export const HELP = {
   "pareo-seed": "Start of the common eval seed block passed to Pareo as eval.seed_base. Pareo runs one eval subprocess per seed and substitutes it into --seed {seed}. Default 0. Not scenario-seed.",
   "pareo-n-repeats": "Number of eval seed subprocesses per Pareo trial. Default 5. Each subprocess runs --n-repeats 1; Pareo aggregates the per-seed rows per objective. Not the eval-internal repeat count anymore.",
   "pareo-compute-ts": "Off by default so ts stays empty. Turn on only when an objective needs ts.",
-  "pareo-preset": "Lists saved Pareo parameterizations and loads the chosen one, including the file, objectives, search space, and study fields. A preset from another Evaluation mode does not appear here. Save writes the current page; if no preset is loaded, a dialog asks for the name. New clears the loaded name. Not the scenario file name.",
-  "pareo-front-point": "One point of the exact Pareto front from the archive. A mark ε means that point is also on the study ε-front. Use selected front point as trial values copies params_json, the dataset, and the study seeds into Trial.",
+  "pareo-preset": "Lists saved Pareo run configurations and loads the chosen one: file, objectives, search space, study fields, and protocol switches. Fixed sdostream-c values stay. A run configuration from another Evaluation mode does not appear here. Save writes the current page; if no name is loaded, a dialog asks for the name. New clears the loaded name. Not the scenario file name.",
+  "pareo-front-point": "One point of the exact Pareto front from the archive. A mark ε means that point is also on the study ε-front. Use selected front point as trial values copies only params_json into Trial as the sdostream-c algorithm configuration. Place, datasets, and seeds stay on Trial.",
   "settings-data": "Folder of ARFF datasets. Default is ../data beside this checkout.",
   "settings-reports": "Folder of run, search, and experiment reports. Default is out/.",
   "settings-pareo": "Pareo checkout. Play writes scenarios under ci/scenarios of that tree. Empty keeps ../pareo. A filled path must exist.",
@@ -1010,4 +1012,202 @@ export function editorSections(algorithm) {
 
 export function editorFields(algorithm) {
   return editorSections(algorithm).flatMap((section) => section.fields);
+}
+
+export function algorithmTask(algorithm) {
+  return canonicalAlgorithm(algorithm) === "sdostream" ? "outlier" : "cluster";
+}
+
+function algorithmValueKeys(algorithm) {
+  return editorFields(algorithm)
+    .filter((field) => field.kind !== "bool" && field.kind !== "choice")
+    .map((field) => field.key);
+}
+
+function algorithmSwitchKeys(algorithm) {
+  return editorFields(algorithm)
+    .filter((field) => field.kind === "bool" || field.kind === "choice")
+    .map((field) => field.key);
+}
+
+function allAlgorithmKeys() {
+  const keys = new Set();
+  for (const [token] of ALGORITHMS) {
+    for (const field of editorFields(token)) keys.add(field.key);
+  }
+  return keys;
+}
+
+const RUN_SPEC_KEYS = ["include", "mode", "lo", "hi", "list", "log"];
+
+export function extractAlgorithmConfig(params, algorithm) {
+  const token = canonicalAlgorithm(algorithm || params?.algorithm || "sdostream-c");
+  const values = {};
+  const switches = {};
+  for (const key of algorithmValueKeys(token)) {
+    values[key] = String(params?.specs?.[key]?.value ?? params?.[key] ?? "");
+  }
+  for (const field of editorFields(token)) {
+    if (field.kind === "bool") {
+      switches[field.key] = params?.[field.key] === true || params?.[field.key] === "true";
+    } else if (field.kind === "choice") {
+      switches[field.key] = params?.[field.key];
+    }
+  }
+  return { algorithm: token, values, switches };
+}
+
+export function applyAlgorithmConfig(params, config) {
+  const token = canonicalAlgorithm(config?.algorithm || "sdostream-c");
+  const next = params;
+  next.task = algorithmTask(token);
+  if (next.experiment) {
+    const picked = new Set(selectedAlgorithms({ ...next, task: next.task }));
+    picked.add(token);
+    next.algorithms = ALGORITHMS.map(([value]) => value).filter((value) => picked.has(value));
+    if (!next.algorithms.length) next.algorithms = [token];
+    next.algorithm = next.algorithms[0];
+  } else {
+    next.algorithm = token;
+    next.algorithms = [token];
+  }
+  if (!next.specs || typeof next.specs !== "object") next.specs = specsFrom(next);
+  for (const [key, value] of Object.entries(config?.values || {})) {
+    if (!algorithmValueKeys(token).includes(key)) continue;
+    if (next.specs[key]) next.specs[key].value = String(value);
+    next[key] = String(value);
+  }
+  for (const [key, value] of Object.entries(config?.switches || {})) {
+    if (!algorithmSwitchKeys(token).includes(key)) continue;
+    next[key] = value;
+  }
+  return next;
+}
+
+export function stripSpecValues(specs) {
+  const out = {};
+  if (!specs || typeof specs !== "object") return out;
+  for (const [key, spec] of Object.entries(specs)) {
+    if (!spec || typeof spec !== "object") continue;
+    const cleaned = {};
+    for (const field of RUN_SPEC_KEYS) {
+      if (spec[field] !== undefined) cleaned[field] = spec[field];
+    }
+    out[key] = cleaned;
+  }
+  return out;
+}
+
+export function extractRunParams(params) {
+  const next = JSON.parse(JSON.stringify(params || {}));
+  for (const key of allAlgorithmKeys()) delete next[key];
+  if (next.specs) next.specs = stripSpecValues(next.specs);
+  return next;
+}
+
+export function applyRunParams(current, runParams) {
+  const next = JSON.parse(JSON.stringify(current || {}));
+  const kept = {};
+  for (const key of allAlgorithmKeys()) {
+    if (current && key in current) kept[key] = current[key];
+  }
+  const keptSpecs = {};
+  if (current?.specs && typeof current.specs === "object") {
+    for (const [key, spec] of Object.entries(current.specs)) {
+      if (spec && typeof spec === "object" && spec.value !== undefined) keptSpecs[key] = spec.value;
+    }
+  }
+  const incoming = JSON.parse(JSON.stringify(runParams || {}));
+  Object.assign(next, incoming);
+  Object.assign(next, kept);
+  if (!next.specs || typeof next.specs !== "object") next.specs = specsFrom(next);
+  const runSpecs = incoming.specs && typeof incoming.specs === "object" ? incoming.specs : {};
+  for (const key of Object.keys(next.specs)) {
+    const dest = next.specs[key];
+    const src = runSpecs[key];
+    if (src && typeof src === "object") {
+      for (const field of RUN_SPEC_KEYS) {
+        if (src[field] !== undefined) dest[field] = src[field];
+      }
+    }
+    if (keptSpecs[key] !== undefined) dest.value = keptSpecs[key];
+  }
+  return next;
+}
+
+export function splitLegacyParams(params) {
+  return {
+    run: extractRunParams(params),
+    algorithms: ALGORITHMS.map(([token]) => extractAlgorithmConfig(params, token)),
+  };
+}
+
+export function extractPareoRun(state) {
+  return {
+    file: state.file,
+    scenario: state.scenario,
+    objectives: JSON.parse(JSON.stringify(state.objectives || [])),
+    study: JSON.parse(JSON.stringify(state.study || {})),
+    specs: stripSpecValues(state.specs),
+    form: extractRunParams(state.form || {}),
+  };
+}
+
+export function applyPareoRun(state, run) {
+  if (typeof run?.file === "string") state.file = run.file;
+  if (typeof run?.scenario === "string") state.scenario = run.scenario;
+  if (Array.isArray(run?.objectives) && run.objectives.length === 2) {
+    state.objectives = JSON.parse(JSON.stringify(run.objectives));
+  }
+  if (run?.study && typeof run.study === "object") {
+    state.study = { ...state.study, ...JSON.parse(JSON.stringify(run.study)) };
+  }
+  if (run?.specs && typeof run.specs === "object") {
+    for (const [key, spec] of Object.entries(run.specs)) {
+      if (!state.specs[key] || !spec || typeof spec !== "object") continue;
+      for (const field of RUN_SPEC_KEYS) {
+        if (spec[field] !== undefined) state.specs[key][field] = spec[field];
+      }
+    }
+  }
+  if (run?.form && typeof run.form === "object") {
+    const kept = extractAlgorithmConfig({ ...state.form, specs: state.specs }, "sdostream-c");
+    const packed = applyRunParams({ ...state.form, specs: state.specs }, { ...run.form, specs: undefined });
+    applyAlgorithmConfig(packed, kept);
+    packed.specs = state.specs;
+    state.form = packed;
+  }
+  return state;
+}
+
+export function applyPareoAlgorithm(state, config) {
+  const packed = { ...(state.form || {}), specs: state.specs };
+  applyAlgorithmConfig(packed, { ...config, algorithm: "sdostream-c" });
+  state.form = packed;
+  state.specs = packed.specs;
+  return state;
+}
+
+export function algorithmConfigFromParamsJson(raw) {
+  let packed = {};
+  if (raw && typeof raw === "object" && !Array.isArray(raw)) packed = raw;
+  else if (typeof raw === "string" && raw.trim()) {
+    try {
+      const parsed = JSON.parse(raw);
+      if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) packed = parsed;
+    } catch {
+      packed = {};
+    }
+  }
+  const values = {};
+  const switches = {};
+  const allowedValues = new Set(algorithmValueKeys("sdostream-c"));
+  const allowedSwitches = new Set(algorithmSwitchKeys("sdostream-c"));
+  for (const [key, value] of Object.entries(packed)) {
+    const field = key.replaceAll("-", "_");
+    if (value == null || typeof value === "object") continue;
+    if (allowedValues.has(field)) values[field] = String(value);
+    else if (allowedSwitches.has(field)) switches[field] = value;
+  }
+  return { algorithm: "sdostream-c", values, switches };
 }

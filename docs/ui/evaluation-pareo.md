@@ -10,11 +10,11 @@ Create, remote only. No local run and no stop button. Play writes the scenario.
 
 ## Data contract
 
-Loads single files, the task catalog, study defaults, and Settings. A page without stored study fields starts from the Settings seed and repeats. Play writes a v2 scenario. Fixed switches go to `eval.args`. Search dimensions come from the add list. A preset restores the file, objectives, search dimensions, study fields, and the fixed switches.
+Loads single files, the task catalog, study defaults, Settings, run configurations of this mode, and sdostream-c algorithm configurations. A page without stored study fields starts from the Settings seed and repeats. Play writes a v2 scenario. Fixed switches go to `eval.args`. Search dimensions come from the add list. A run configuration restores the file, objectives, search dimensions, study fields, and protocol switches. An algorithm configuration restores only the fixed sdostream-c values and switches.
 
 ## Actions
 
-Pick one file in DatasetPicker. Set two objectives and their sense. Add search dimensions. Open ParamEditor for the fixed switches and values. Set study fields. Play. Copy commands, or dispatch when Settings allow it and a token is set.
+Pick one file in DatasetPicker. Set two objectives and their sense. Add search dimensions. Open ParamEditor for the fixed switches and values. Set study fields. Save or load a run configuration. Save or load an sdostream-c algorithm configuration. Play. Copy commands, or dispatch when Settings allow it and a token is set.
 
 ## Validation
 
@@ -22,4 +22,4 @@ One file, not a folder. Two different objectives. A hyperparameter objective is 
 
 ## Building blocks
 
-DatasetPicker, ParamEditor, add list, preset bar, Commands dialog, log dock.
+DatasetPicker, ParamEditor, add list, Run bar, Algorithm bar, Commands dialog, log dock.

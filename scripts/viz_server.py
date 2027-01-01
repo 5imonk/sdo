@@ -67,8 +67,70 @@ def form_state_path() -> Path:
 
 
 PRESET_PAGES = ("trial", "random", "optimizer", "experiment", "pareo")
+PRESET_KINDS = ("run", "algo")
+PRESET_ALGORITHMS = ("sdostream-c", "sdostream", "dbstream", "denstream", "clustream")
 PRESET_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}")
 PRESET_MAX = 512_000
+SDO_VALUE_KEYS = (
+    "k",
+    "x",
+    "rho",
+    "t",
+    "target_sampling_rate",
+    "neutral_ratio",
+    "max_weight",
+    "observe_neutral_ratio",
+    "observe_max_weight",
+    "outlier_ref_ratio",
+)
+SDO_CLUSTER_VALUE_KEYS = ("chi", "zeta", "e", "chi_buffer")
+SDO_SWITCH_KEYS = (
+    "weighted_sampling",
+    "weighted_observe",
+    "sample_repair",
+    "ratio_agg",
+    "observe_ratio_agg",
+    "outlier_score",
+    "outlier_ref_prob",
+    "absolute_outlier_agg",
+    "relative_outlier_agg",
+    "label_outliers",
+    "weight_labels_by_fit",
+)
+BASELINE_VALUE_KEYS = {
+    "dbstream": (
+        "clustering_threshold",
+        "fading_factor",
+        "intersection_factor",
+        "minimum_weight",
+        "cleanup_interval",
+    ),
+    "denstream": (
+        "decaying_factor",
+        "beta",
+        "epsilon",
+        "mu",
+        "stream_speed",
+        "n_samples_init",
+    ),
+    "clustream": (
+        "micro_cluster_r_factor",
+        "halflife",
+        "sigma",
+        "clu_mu",
+        "time_gap",
+        "time_window",
+        "max_micro_clusters",
+        "n_macro_clusters",
+    ),
+}
+ALL_ALGORITHM_VALUE_KEYS = (
+    set(SDO_VALUE_KEYS)
+    | set(SDO_CLUSTER_VALUE_KEYS)
+    | {key for keys in BASELINE_VALUE_KEYS.values() for key in keys}
+)
+ALL_ALGORITHM_SWITCH_KEYS = set(SDO_SWITCH_KEYS)
+SPEC_RUN_KEYS = ("include", "mode", "lo", "hi", "list", "log")
 
 
 _FAVORITES = {
@@ -1329,12 +1391,33 @@ def preset_name(raw: object) -> str:
     return name
 
 
+def preset_kind(raw: object) -> str:
+    kind = str(raw or "").strip()
+    if kind not in PRESET_KINDS:
+        raise ValueError("preset kind is invalid")
+    return kind
+
+
+def preset_algorithm(raw: object) -> str:
+    algorithm = str(raw or "").strip()
+    if algorithm not in PRESET_ALGORITHMS:
+        raise ValueError("preset algorithm is invalid")
+    return algorithm
+
+
 def preset_path(page: str, name: str) -> Path:
     return presets_dir() / preset_page(page) / f"{preset_name(name)}.json"
 
 
-def list_preset_names(page: str) -> list[str]:
-    folder = presets_dir() / preset_page(page)
+def run_preset_path(page: str, name: str) -> Path:
+    return presets_dir() / "run" / preset_page(page) / f"{preset_name(name)}.json"
+
+
+def algo_preset_path(algorithm: str, name: str) -> Path:
+    return presets_dir() / "algo" / preset_algorithm(algorithm) / f"{preset_name(name)}.json"
+
+
+def _list_json_stems(folder: Path) -> list[str]:
     if not folder.is_dir():
         return []
     names = []
@@ -1344,7 +1427,67 @@ def list_preset_names(page: str) -> list[str]:
     return names
 
 
-def normalize_preset(raw: object) -> dict:
+def list_preset_names(page: str) -> list[str]:
+    return _list_json_stems(presets_dir() / preset_page(page))
+
+
+def list_run_preset_names(page: str) -> list[str]:
+    names = set(_list_json_stems(presets_dir() / "run" / preset_page(page)))
+    names.update(list_preset_names(page))
+    return sorted(names)
+
+
+def list_algo_preset_names(algorithm: str) -> list[str]:
+    return _list_json_stems(presets_dir() / "algo" / preset_algorithm(algorithm))
+
+
+def algorithm_value_keys(algorithm: str) -> tuple[str, ...]:
+    token = preset_algorithm(algorithm)
+    if token in BASELINE_VALUE_KEYS:
+        return BASELINE_VALUE_KEYS[token]
+    if token == "sdostream":
+        return SDO_VALUE_KEYS
+    return SDO_VALUE_KEYS + SDO_CLUSTER_VALUE_KEYS
+
+
+def algorithm_switch_keys(algorithm: str) -> tuple[str, ...]:
+    token = preset_algorithm(algorithm)
+    if token in BASELINE_VALUE_KEYS:
+        return ()
+    return SDO_SWITCH_KEYS
+
+
+def strip_spec_values(specs: object) -> dict:
+    if not isinstance(specs, dict):
+        return {}
+    out: dict = {}
+    for key, spec in specs.items():
+        if not isinstance(spec, dict):
+            continue
+        cleaned = {field: spec[field] for field in SPEC_RUN_KEYS if field in spec}
+        if cleaned:
+            out[str(key)] = cleaned
+    return out
+
+
+def strip_eval_run_params(params: dict) -> dict:
+    out = {key: value for key, value in params.items() if key not in ALL_ALGORITHM_VALUE_KEYS and key not in ALL_ALGORITHM_SWITCH_KEYS}
+    if "specs" in params:
+        out["specs"] = strip_spec_values(params.get("specs"))
+    return out
+
+
+def strip_pareo_run_params(params: dict) -> dict:
+    out = dict(params)
+    form = params.get("form")
+    if isinstance(form, dict):
+        out["form"] = strip_eval_run_params(form)
+    if "specs" in params:
+        out["specs"] = strip_spec_values(params.get("specs"))
+    return out
+
+
+def normalize_legacy_preset(raw: object) -> dict:
     if not isinstance(raw, dict):
         raise ValueError("JSON object expected")
     page = preset_page(raw.get("page"))
@@ -1385,6 +1528,7 @@ def normalize_preset(raw: object) -> dict:
     elif shards_raw is not None:
         raise ValueError("preset shards are invalid")
     return {
+        "kind": "legacy",
         "name": name,
         "page": page,
         "place": place,
@@ -1396,23 +1540,76 @@ def normalize_preset(raw: object) -> dict:
     }
 
 
-def read_preset(page: str, name: str) -> dict:
-    path = preset_path(page, name)
-    if not path.is_file():
-        raise ValueError("preset is missing")
+def normalize_run_preset(raw: object) -> dict:
+    doc = normalize_legacy_preset(raw)
+    page = doc["page"]
+    params = doc["params"]
+    tasks = {"cluster": None, "outlier": None}
+    for key in ("cluster", "outlier"):
+        item = doc["tasks"].get(key)
+        if isinstance(item, dict):
+            tasks[key] = strip_eval_run_params(item)
+    return {
+        "kind": "run",
+        "name": doc["name"],
+        "page": page,
+        "place": doc["place"],
+        "params": strip_pareo_run_params(params) if page == "pareo" else strip_eval_run_params(params),
+        "selected": doc["selected"],
+        "tasks": tasks,
+        "scenario": doc["scenario"],
+        "shards": doc["shards"],
+    }
+
+
+def normalize_algo_preset(raw: object) -> dict:
+    if not isinstance(raw, dict):
+        raise ValueError("JSON object expected")
+    for forbidden in ("place", "selected", "scenario", "shards"):
+        if forbidden in raw and raw.get(forbidden) not in (None, "", [], {}):
+            raise ValueError(f"algorithm preset must not carry {forbidden}")
+    name = preset_name(raw.get("name"))
+    algorithm = preset_algorithm(raw.get("algorithm"))
+    values_raw = raw.get("values")
+    switches_raw = raw.get("switches")
+    if values_raw is None:
+        values_raw = {}
+    if switches_raw is None:
+        switches_raw = {}
+    if not isinstance(values_raw, dict) or not isinstance(switches_raw, dict):
+        raise ValueError("algorithm preset values are invalid")
+    allowed_values = set(algorithm_value_keys(algorithm))
+    allowed_switches = set(algorithm_switch_keys(algorithm))
+    values = {}
+    for key, value in values_raw.items():
+        if key not in allowed_values or value is None:
+            continue
+        values[key] = str(value)
+    switches = {}
+    for key, value in switches_raw.items():
+        if key not in allowed_switches:
+            continue
+        switches[key] = value
+    return {
+        "kind": "algo",
+        "name": name,
+        "algorithm": algorithm,
+        "values": values,
+        "switches": switches,
+    }
+
+
+def _read_json(path: Path) -> dict:
     try:
         raw = json.loads(path.read_text(encoding="utf-8"))
     except json.JSONDecodeError as exc:
         raise ValueError("preset JSON is invalid") from exc
-    doc = normalize_preset(raw)
-    if doc["page"] != preset_page(page) or doc["name"] != preset_name(name):
-        raise ValueError("preset JSON is invalid")
-    return doc
+    if not isinstance(raw, dict):
+        raise ValueError("JSON object expected")
+    return raw
 
 
-def write_preset(body: dict) -> dict:
-    doc = normalize_preset(body)
-    path = preset_path(doc["page"], doc["name"])
+def _write_json(path: Path, doc: dict) -> dict:
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_suffix(".tmp")
     tmp.write_text(json.dumps(doc, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
@@ -1420,11 +1617,72 @@ def write_preset(body: dict) -> dict:
     return doc
 
 
-def delete_preset(page: str, name: str) -> None:
+def read_preset(page: str, name: str) -> dict:
+    run_path = run_preset_path(page, name)
+    if run_path.is_file():
+        doc = normalize_run_preset(_read_json(run_path))
+        if doc["page"] != preset_page(page) or doc["name"] != preset_name(name):
+            raise ValueError("preset JSON is invalid")
+        return doc
     path = preset_path(page, name)
     if not path.is_file():
         raise ValueError("preset is missing")
+    doc = normalize_legacy_preset(_read_json(path))
+    if doc["page"] != preset_page(page) or doc["name"] != preset_name(name):
+        raise ValueError("preset JSON is invalid")
+    return doc
+
+
+def read_algo_preset(algorithm: str, name: str) -> dict:
+    path = algo_preset_path(algorithm, name)
+    if not path.is_file():
+        raise ValueError("preset is missing")
+    doc = normalize_algo_preset(_read_json(path))
+    if doc["algorithm"] != preset_algorithm(algorithm) or doc["name"] != preset_name(name):
+        raise ValueError("preset JSON is invalid")
+    return doc
+
+
+def write_preset(body: dict) -> dict:
+    kind = preset_kind(body.get("kind"))
+    if kind == "algo":
+        doc = normalize_algo_preset(body)
+        return _write_json(algo_preset_path(doc["algorithm"], doc["name"]), doc)
+    doc = normalize_run_preset(body)
+    return _write_json(run_preset_path(doc["page"], doc["name"]), doc)
+
+
+def delete_preset(page: str, name: str) -> None:
+    run_path = run_preset_path(page, name)
+    legacy_path = preset_path(page, name)
+    removed = False
+    if run_path.is_file():
+        run_path.unlink()
+        removed = True
+    if legacy_path.is_file():
+        legacy_path.unlink()
+        removed = True
+    if not removed:
+        raise ValueError("preset is missing")
+
+
+def delete_algo_preset(algorithm: str, name: str) -> None:
+    path = algo_preset_path(algorithm, name)
+    if not path.is_file():
+        raise ValueError("preset is missing")
     path.unlink()
+
+
+def delete_named_preset(body: dict) -> dict:
+    kind = str(body.get("kind") or "").strip()
+    name = preset_name(body.get("name"))
+    if kind == "algo":
+        algorithm = preset_algorithm(body.get("algorithm"))
+        delete_algo_preset(algorithm, name)
+        return {"kind": "algo", "algorithm": algorithm, "name": name}
+    page = preset_page(body.get("page"))
+    delete_preset(page, name)
+    return {"kind": "run", "page": page, "name": name}
 
 
 def eval_slot_occupied(folder: Path) -> bool:
@@ -4209,19 +4467,31 @@ class Handler(SimpleHTTPRequestHandler):
         if path == "/api/presets":
             query = parse_qs(urlparse(self.path).query)
             try:
-                page = preset_page((query.get("page") or [""])[0])
-                self.end_json(200, {"page": page, "presets": list_preset_names(page)})
+                kind = str((query.get("kind") or ["run"])[0] or "run").strip()
+                if kind == "algo":
+                    algorithm = preset_algorithm((query.get("algorithm") or [""])[0])
+                    self.end_json(200, {"kind": "algo", "algorithm": algorithm, "presets": list_algo_preset_names(algorithm)})
+                else:
+                    page = preset_page((query.get("page") or [""])[0])
+                    names = list_run_preset_names(page) if kind == "run" else list_preset_names(page)
+                    self.end_json(200, {"kind": "run", "page": page, "presets": names})
             except ValueError as exc:
                 self.end_json(400, {"error": str(exc)})
             return
         if path.startswith("/api/presets/"):
             rest = path.removeprefix("/api/presets/")
             parts = rest.split("/")
-            if len(parts) != 2:
-                self.end_json(404, {"error": "unknown"})
-                return
             try:
-                self.end_json(200, read_preset(parts[0], parts[1]))
+                if len(parts) == 3 and parts[0] == "algo":
+                    self.end_json(200, read_algo_preset(parts[1], parts[2]))
+                    return
+                if len(parts) == 3 and parts[0] == "run":
+                    self.end_json(200, read_preset(parts[1], parts[2]))
+                    return
+                if len(parts) == 2:
+                    self.end_json(200, read_preset(parts[0], parts[1]))
+                    return
+                self.end_json(404, {"error": "unknown"})
             except ValueError as exc:
                 status = 404 if "missing" in str(exc) else 400
                 self.end_json(status, {"error": str(exc)})
@@ -4371,9 +4641,7 @@ class Handler(SimpleHTTPRequestHandler):
                 self.end_json(400, {"error": "JSON object expected"})
                 return
             try:
-                page = preset_page(body.get("page"))
-                name = preset_name(body.get("name"))
-                delete_preset(page, name)
+                deleted = delete_named_preset(body)
             except ValueError as exc:
                 status = 404 if "missing" in str(exc) else 400
                 self.end_json(status, {"error": str(exc)})
@@ -4381,7 +4649,7 @@ class Handler(SimpleHTTPRequestHandler):
             except OSError as exc:
                 self.end_json(500, {"error": f"delete failed: {exc}"})
                 return
-            self.end_json(200, {"page": page, "name": name})
+            self.end_json(200, deleted)
             return
         if path == "/api/ui-log":
             try:

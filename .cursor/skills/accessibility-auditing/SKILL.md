@@ -68,7 +68,7 @@ Record the live behavior. A missing target feature is a finding, even when the c
 
 Search these places when a name is missing: Start/Stop/Play, dice, report row icons, Settings `pathRow` and token, Pareo `paramLabel`, ParamEditor fields, DatasetPicker filter, add-list `from` / `to` / list, report filters in `report-path.js`, scatter player transport and axes.
 
-**Keyboard.** Tab through the visible controls. Activate mode chips, log/list chips, dice, the picker, ParamEditor, preset New/Save/Delete, confirm modals, and the log dock.
+**Keyboard.** Tab through the visible controls. Activate mode chips, log/list chips, dice, the picker, ParamEditor, Run and Algorithm New/Save/Delete, confirm modals, and the log dock.
 
 - `paramLabel` sets `tabIndex = 0` and shows the `param-tip` on focus. A new dashboard parameter still needs a `HELP` entry in `viz/js/params.js`. The tip is `role="tooltip"` and is not wired with `aria-describedby`. Escape does not hide it; blur and mouseleave do.
 - DatasetPicker: open, filter, fold a group, choose a row, close. Note `aria-expanded` and Escape.
