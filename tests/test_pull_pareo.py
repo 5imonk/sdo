@@ -1,3 +1,4 @@
+import csv
 import importlib
 import json
 import sys
@@ -174,7 +175,62 @@ class PareoStudyListTests(unittest.TestCase):
         self.assertIn("max_evals", item["stop"])
         self.assertIn("recommended", item["stop"])
         self.assertFalse(item["has_runs"])
+        self.assertEqual(item["open_runs"], {})
         self.assertIn("concept_drift.json", item["label"])
+
+    def test_local_trial_opens_only_when_run_json_is_present(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            study = root / "out" / "pareo" / "local-study"
+            (study / "global").mkdir(parents=True)
+            (study / "round-0").mkdir()
+            rows = [
+                {
+                    "run_id": "round-uuid",
+                    "round_index": "0",
+                    "shard_index": "0",
+                    "param_hash": "hash-open",
+                    "status": "ok",
+                    "h_ami": "0.4",
+                    "elapsed_s": "1.2",
+                    "params_json": json.dumps({"k": "20"}),
+                },
+                {
+                    "run_id": "round-uuid",
+                    "round_index": "0",
+                    "shard_index": "0",
+                    "param_hash": "hash-closed",
+                    "status": "ok",
+                    "h_ami": "0.3",
+                    "elapsed_s": "1.4",
+                    "params_json": json.dumps({"k": "30"}),
+                },
+            ]
+            for name in ("pareto_front_latest.csv", "archive.csv"):
+                with (study / "global" / name).open("w", encoding="utf-8", newline="") as handle:
+                    writer = csv.DictWriter(handle, fieldnames=list(rows[0]))
+                    writer.writeheader()
+                    writer.writerows(rows)
+            (study / "round-0" / "merge_meta.json").write_text("{}", encoding="utf-8")
+            run = study / "round-0" / "shard-0" / "trial-0" / "seed-0" / "runs" / "eval-20"
+            run.mkdir(parents=True)
+            (run / "run.json").write_text(
+                json.dumps({"id": "eval-20", "kind": "run", "parameters": {"k": "20"}}),
+                encoding="utf-8",
+            )
+            (run / "scores.csv").write_text("k\n20\n", encoding="utf-8")
+            with mock.patch.object(viz_server, "ROOT", root), mock.patch.object(
+                viz_server, "_OUT", root / "out"
+            ):
+                studies = viz_server.list_pareo_studies()
+        self.assertEqual(len(studies), 1)
+        item = studies[0]
+        self.assertTrue(item["has_runs"])
+        self.assertEqual(
+            item["open_runs"],
+            {"hash-open": "pareo/local-study/round-0/shard-0/trial-0/seed-0/runs/eval-20"},
+        )
+        self.assertNotIn("hash-closed", item["open_runs"])
 
 
 if __name__ == "__main__":

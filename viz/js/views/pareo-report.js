@@ -111,7 +111,16 @@ export async function mount(root) {
     const nOk = study.n_ok ?? archive.rows.length;
     stopNote.textContent = `Stop: ${study.stop || "–"} · n_ok ${nOk} · fail ${failed} · timeout ${timed}`;
     const archiveKeys = ["run_id", "round_index", "status", xKey, yKey].filter(Boolean);
-    archiveHost.replaceChildren(table(archive.rows, archiveKeys, Boolean(study.has_runs)));
+    const openRuns = study.open_runs && typeof study.open_runs === "object" ? study.open_runs : {};
+    archiveHost.replaceChildren(table(archive.rows, archiveKeys, openRuns));
+    if (!Object.keys(openRuns).length) {
+      archiveHost.appendChild(
+        el("div", {
+          className: "meta",
+          text: "A GitHub pull has no seed reports. A trial opens Reports, runs only when that folder still holds run.json.",
+        })
+      );
+    }
     regionHost.replaceChildren(table(regions.rows, Object.keys(regions.rows[0] || { round: "", region: "" }), false));
     const pickRows = exactRows.length ? exactRows : front.rows;
     let chosen = pickRows[0] || null;
@@ -179,7 +188,7 @@ function formatNum(value) {
   return Math.abs(number) >= 1 ? number.toFixed(3) : number.toPrecision(4);
 }
 
-function table(rows, keys, linkRuns) {
+function table(rows, keys, openRuns) {
   const head = el("tr", {}, keys.map((key) => el("th", { text: key })));
   const body = rows.slice(0, 200).map((row) =>
     el(
@@ -187,10 +196,11 @@ function table(rows, keys, linkRuns) {
       {},
       keys.map((key) => {
         const cell = el("td", { text: row[key] ?? "" });
-        if (linkRuns && key === "run_id" && row[key]) {
+        const catalogId = openRuns && row.param_hash ? openRuns[row.param_hash] : "";
+        if (catalogId && key === "run_id" && row[key]) {
           const link = el("a", { href: "#results", text: row[key] });
           link.addEventListener("click", () => {
-            sessionStorage.setItem("sdo-open-report", row[key]);
+            sessionStorage.setItem("sdo-open-report", catalogId);
           });
           cell.replaceChildren(link);
         }

@@ -1691,6 +1691,121 @@ def _pareo_objective_senses(
     return senses
 
 
+def _csv_dict_rows(path: Path) -> list[dict]:
+    if not path.is_file():
+        return []
+    try:
+        with path.open(encoding="utf-8", newline="") as handle:
+            return list(csv.DictReader(handle))
+    except OSError:
+        return []
+
+
+def _parse_params_json(raw: object) -> dict:
+    if isinstance(raw, dict):
+        return raw
+    if not isinstance(raw, str) or not raw.strip():
+        return {}
+    try:
+        loaded = json.loads(raw)
+    except json.JSONDecodeError:
+        return {}
+    return loaded if isinstance(loaded, dict) else {}
+
+
+def _values_equal(left: object, right: object) -> bool:
+    if str(left).strip() == str(right).strip():
+        return True
+    try:
+        return float(left) == float(right)
+    except (TypeError, ValueError):
+        return False
+
+
+def _params_cover(wanted: dict, got: dict) -> bool:
+    if not wanted:
+        return False
+    for key, value in wanted.items():
+        if key not in got or not _values_equal(value, got[key]):
+            return False
+    return True
+
+
+def _seed_sort_key(path: Path) -> tuple[int, int | str]:
+    suffix = path.name.removeprefix("seed-")
+    if suffix.isdigit():
+        return (0, int(suffix))
+    return (1, path.name)
+
+
+def _seed_run_manifest(seed_dir: Path) -> Path | None:
+    direct = seed_dir / "run.json"
+    if direct.is_file():
+        return direct
+    runs = seed_dir / "runs"
+    if not runs.is_dir():
+        return None
+    manifests = sorted(path for path in runs.glob("*/run.json") if path.is_file())
+    return manifests[0] if manifests else None
+
+
+def _catalog_id_for_run(manifest: Path) -> str | None:
+    folder = manifest.parent
+    if not ((folder / "scores.csv").is_file() or (folder / "summary.csv").is_file()):
+        return None
+    try:
+        return folder.relative_to(out_dir()).as_posix()
+    except ValueError:
+        return None
+
+
+def _find_pareo_trial_run(study: Path, row: dict) -> str | None:
+    wanted = _parse_params_json(row.get("params_json"))
+    if not wanted:
+        return None
+    round_index = str(row.get("round_index") or "").strip()
+    shard_index = str(row.get("shard_index") or "").strip()
+    if round_index.isdigit() and shard_index.isdigit():
+        roots = [study / f"round-{round_index}" / f"shard-{shard_index}"]
+    else:
+        roots = [study]
+    for root in roots:
+        if not root.is_dir():
+            continue
+        trials = sorted(path for path in root.glob("trial-*") if path.is_dir())
+        if root == study:
+            trials = sorted(path for path in study.rglob("trial-*") if path.is_dir())
+        for trial in trials:
+            seeds = sorted((path for path in trial.glob("seed-*") if path.is_dir()), key=_seed_sort_key)
+            for seed in seeds:
+                manifest = _seed_run_manifest(seed)
+                if manifest is None:
+                    continue
+                try:
+                    doc = json.loads(manifest.read_text(encoding="utf-8"))
+                except (OSError, json.JSONDecodeError):
+                    continue
+                params = doc.get("parameters") if isinstance(doc, dict) else None
+                if not isinstance(params, dict) or not _params_cover(wanted, params):
+                    continue
+                catalog_id = _catalog_id_for_run(manifest)
+                if catalog_id:
+                    return catalog_id
+    return None
+
+
+def _pareo_open_runs(study: Path, archive: Path) -> dict[str, str]:
+    found: dict[str, str] = {}
+    for row in _csv_dict_rows(archive):
+        key = str(row.get("param_hash") or "").strip()
+        if not key or key in found:
+            continue
+        catalog_id = _find_pareo_trial_run(study, row)
+        if catalog_id:
+            found[key] = catalog_id
+    return found
+
+
 def _round_dirs(study: Path) -> list[tuple[int, Path]]:
     found = []
     for folder in study.glob("round-*"):
@@ -1790,6 +1905,7 @@ def describe_pareo_study(study: Path) -> dict | None:
         "stop": stop,
         "n_ok": n_ok,
         "has_runs": any(study.rglob("run.json")),
+        "open_runs": _pareo_open_runs(study, archive),
     }
 
 
@@ -2806,6 +2922,16 @@ def git_branch() -> str:
     return out or "HEAD"
 
 
+def _repo_from_git_url(url: str) -> str | None:
+    for prefix in ("git@github.com:", "https://github.com/", "ssh://git@github.com/"):
+        if url.startswith(prefix):
+            repo = url[len(prefix) :]
+            if repo.endswith(".git"):
+                repo = repo[:-4]
+            return repo or None
+    return None
+
+
 def github_repo() -> str:
     if _REMOTE_REPOS:
         return _REMOTE_REPOS[0]
@@ -2816,14 +2942,39 @@ def github_repo() -> str:
         capture_output=True,
         text=True,
     )
-    url = (proc.stdout or "").strip()
-    for prefix in ("git@github.com:", "https://github.com/", "ssh://git@github.com/"):
-        if url.startswith(prefix):
-            repo = url[len(prefix) :]
-            if repo.endswith(".git"):
-                repo = repo[:-4]
-            return repo
+    repo = _repo_from_git_url((proc.stdout or "").strip())
+    if repo:
+        return repo
     raise ValueError("cannot resolve the GitHub repository for the scenario check")
+
+
+def pareo_github_repo() -> str:
+    proc = subprocess.run(
+        ["git", "remote", "get-url", "origin"],
+        cwd=pareo_root(),
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+    repo = _repo_from_git_url((proc.stdout or "").strip())
+    return repo or "5imonk/pareo"
+
+
+def _gh_env() -> dict[str, str]:
+    env = os.environ.copy()
+    if _TOKEN:
+        env["GH_TOKEN"] = _TOKEN
+    return env
+
+
+def _redact_secret(text: str) -> str:
+    if _TOKEN and _TOKEN in text:
+        return text.replace(_TOKEN, "***")
+    return text
+
+
+def _gh_detail(proc: subprocess.CompletedProcess[str], fallback: str) -> str:
+    return _redact_secret((proc.stderr or proc.stdout or fallback).strip() or fallback)
 
 
 def local_blob_sha(rel: str) -> str:
@@ -2841,9 +2992,6 @@ def local_blob_sha(rel: str) -> str:
 
 
 def remote_scenario_sha(rel: str, branch: str) -> str | None:
-    env = os.environ.copy()
-    if _TOKEN:
-        env["GH_TOKEN"] = _TOKEN
     proc = subprocess.run(
         [
             "gh",
@@ -2856,10 +3004,10 @@ def remote_scenario_sha(rel: str, branch: str) -> str | None:
         check=False,
         capture_output=True,
         text=True,
-        env=env,
+        env=_gh_env(),
     )
     if proc.returncode != 0:
-        detail = (proc.stderr or proc.stdout or "").strip()
+        detail = _gh_detail(proc, "")
         if "404" in detail or "Not Found" in detail:
             return None
         raise ValueError(detail or f"cannot read {rel} on {branch}")
@@ -2880,6 +3028,103 @@ def require_scenario_pushed(rel: str, branch: str) -> None:
             f"scenario on {branch} differs from the local file: {rel}. "
             "Push the commit before dispatch."
         )
+
+
+def local_blob_sha_at(cwd: Path, rel: str) -> str:
+    proc = subprocess.run(
+        ["git", "hash-object", rel],
+        cwd=cwd,
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+    sha = (proc.stdout or "").strip()
+    if proc.returncode != 0 or not sha:
+        raise ValueError(f"cannot hash local scenario {rel}")
+    return sha
+
+
+def remote_pareo_scenario_sha(rel: str, branch: str) -> str | None:
+    proc = subprocess.run(
+        [
+            "gh",
+            "api",
+            f"repos/{pareo_github_repo()}/contents/{rel}?ref={branch}",
+            "--jq",
+            ".sha",
+        ],
+        cwd=pareo_root(),
+        check=False,
+        capture_output=True,
+        text=True,
+        env=_gh_env(),
+    )
+    if proc.returncode != 0:
+        detail = _gh_detail(proc, "")
+        if "404" in detail or "Not Found" in detail:
+            return None
+        raise ValueError(detail or f"cannot read {rel} on {branch}")
+    sha = (proc.stdout or "").strip()
+    return sha or None
+
+
+def require_pareo_scenario_pushed(rel: str, branch: str) -> None:
+    remote = remote_pareo_scenario_sha(rel, branch)
+    if remote is None:
+        raise ValueError(
+            f"scenario is missing on {branch}: {rel}. "
+            "Commit and push it to that branch before dispatch."
+        )
+    local = local_blob_sha_at(pareo_root(), rel)
+    if remote != local:
+        raise ValueError(
+            f"scenario on {branch} differs from the local file: {rel}. "
+            "Push the commit before dispatch."
+        )
+
+
+PAREO_TITLE_RE = re.compile(r"^pareo\s+(\S+)\s+r(\d+)$")
+
+
+def require_pareo_chain_idle(name: str) -> None:
+    wanted = f"{name}.json"
+    for status in ("queued", "in_progress", "waiting", "pending", "requested"):
+        proc = subprocess.run(
+            [
+                "gh",
+                "run",
+                "list",
+                "--repo",
+                pareo_github_repo(),
+                "--workflow",
+                "pareo-round.yml",
+                "--status",
+                status,
+                "--limit",
+                "100",
+                "--json",
+                "displayTitle,status,databaseId",
+            ],
+            cwd=pareo_root(),
+            check=False,
+            capture_output=True,
+            text=True,
+            env=_gh_env(),
+        )
+        if proc.returncode != 0:
+            raise ValueError(_gh_detail(proc, "cannot list Pareo workflow runs"))
+        try:
+            listed = json.loads(proc.stdout or "[]")
+        except json.JSONDecodeError as exc:
+            raise ValueError("cannot list Pareo workflow runs") from exc
+        if not isinstance(listed, list):
+            raise ValueError("cannot list Pareo workflow runs")
+        for item in listed:
+            if not isinstance(item, dict):
+                continue
+            match = PAREO_TITLE_RE.fullmatch(str(item.get("displayTitle") or "").strip())
+            if match is not None and match.group(1) == wanted:
+                raise ValueError(f"a chain for {wanted} is already running")
 
 
 PAREO_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}")
@@ -3454,10 +3699,10 @@ def write_pareo_scenario(body: dict) -> dict:
             raise ValueError(warning)
         if not _DISPATCH or not _TOKEN:
             raise ValueError("dispatch needs a stored token and the dispatch switch")
+        require_pareo_scenario_pushed(rel, branch)
+        require_pareo_chain_idle(name)
         claim_dispatch(f"pareo-round.yml:{name}")
         try:
-            env = os.environ.copy()
-            env["GH_TOKEN"] = _TOKEN
             proc = subprocess.run(
                 [
                     "gh",
@@ -3475,10 +3720,10 @@ def write_pareo_scenario(body: dict) -> dict:
                 check=False,
                 capture_output=True,
                 text=True,
-                env=env,
+                env=_gh_env(),
             )
             if proc.returncode != 0:
-                raise ValueError((proc.stderr or proc.stdout or "gh workflow run failed").strip())
+                raise ValueError(_gh_detail(proc, "gh workflow run failed"))
             dispatched = True
         finally:
             release_dispatch(f"pareo-round.yml:{name}")
@@ -3623,18 +3868,16 @@ def write_scenario(body: dict, params: dict) -> dict:
         require_scenario_pushed(rel, branch)
         claim_dispatch(f"eval.yml:{name}")
         try:
-            env = os.environ.copy()
-            env["GH_TOKEN"] = _TOKEN
             proc = subprocess.run(
                 ["gh", "workflow", "run", "eval.yml", "--ref", branch, "-f", f"scenario={name}.json"],
                 cwd=ROOT,
                 check=False,
                 capture_output=True,
                 text=True,
-                env=env,
+                env=_gh_env(),
             )
             if proc.returncode != 0:
-                dispatch_error = (proc.stderr or proc.stdout or "gh workflow run fehlgeschlagen").strip()
+                dispatch_error = _gh_detail(proc, "gh workflow run fehlgeschlagen")
                 raise ValueError(dispatch_error)
             dispatched = True
         finally:

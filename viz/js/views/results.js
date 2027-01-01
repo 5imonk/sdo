@@ -1291,14 +1291,14 @@ export async function mount(root) {
       preview.textContent = String(err);
     });
   });
-  const remembered = sessionStorage.getItem("sdo-open-report") || (await loadResultsReport());
+  const openId = sessionStorage.getItem("sdo-open-report");
   sessionStorage.removeItem("sdo-open-report");
-  const preferred =
-    (remembered &&
-      (reports.find((report) => report.id === remembered) ||
-        reports.find((report) => report.run_id === remembered || String(report.id).endsWith(remembered)))) ||
-    reports.find((report) => !report.archived) ||
-    reports[0];
+  const remembered = openId || (await loadResultsReport());
+  const matched =
+    remembered &&
+    (reports.find((report) => report.id === remembered) ||
+      reports.find((report) => report.run_id === remembered || String(report.id).endsWith(remembered)));
+  const preferred = matched || (openId ? null : reports.find((report) => !report.archived) || reports[0]);
   const shown = fillReports(preferred?.id || "");
   await show(shown);
 

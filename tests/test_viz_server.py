@@ -221,6 +221,46 @@ class PareoScenarioTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "explicit confirmation"):
             viz_server.write_pareo_scenario(body)
 
+    def test_dispatch_refuses_a_scenario_missing_on_the_remote_branch(self):
+        body = scenario_body()
+        body["mode"] = "dispatch"
+        body["confirm_dispatch"] = True
+        with mock.patch.object(viz_server, "_DISPATCH", True), mock.patch.object(
+            viz_server, "_TOKEN", "token"
+        ), mock.patch.object(viz_server, "git_status_at", return_value=""), mock.patch.object(
+            viz_server, "remote_pareo_scenario_sha", return_value=None
+        ):
+            with self.assertRaisesRegex(ValueError, "missing on"):
+                viz_server.write_pareo_scenario(body)
+
+    def test_dispatch_refuses_an_unpushed_local_commit(self):
+        body = scenario_body()
+        body["mode"] = "dispatch"
+        body["confirm_dispatch"] = True
+        with mock.patch.object(viz_server, "_DISPATCH", True), mock.patch.object(
+            viz_server, "_TOKEN", "token"
+        ), mock.patch.object(viz_server, "git_status_at", return_value=""), mock.patch.object(
+            viz_server, "remote_pareo_scenario_sha", return_value="remote-sha"
+        ), mock.patch.object(viz_server, "local_blob_sha_at", return_value="local-sha"):
+            with self.assertRaisesRegex(ValueError, "differs from the local file"):
+                viz_server.write_pareo_scenario(body)
+
+    def test_dispatch_refuses_a_running_chain(self):
+        body = scenario_body()
+        body["mode"] = "dispatch"
+        body["confirm_dispatch"] = True
+        with mock.patch.object(viz_server, "_DISPATCH", True), mock.patch.object(
+            viz_server, "_TOKEN", "token"
+        ), mock.patch.object(viz_server, "git_status_at", return_value=""), mock.patch.object(
+            viz_server, "require_pareo_scenario_pushed"
+        ), mock.patch.object(
+            viz_server,
+            "require_pareo_chain_idle",
+            side_effect=ValueError("a chain for dashboard_test.json is already running"),
+        ):
+            with self.assertRaisesRegex(ValueError, "already running"):
+                viz_server.write_pareo_scenario(body)
+
     def test_dispatch_refuses_a_second_in_flight_start(self):
         body = scenario_body()
         body["mode"] = "dispatch"
@@ -229,7 +269,9 @@ class PareoScenarioTests(unittest.TestCase):
         try:
             with mock.patch.object(viz_server, "_DISPATCH", True), mock.patch.object(
                 viz_server, "_TOKEN", "token"
-            ):
+            ), mock.patch.object(viz_server, "git_status_at", return_value=""), mock.patch.object(
+                viz_server, "require_pareo_scenario_pushed"
+            ), mock.patch.object(viz_server, "require_pareo_chain_idle"):
                 with self.assertRaisesRegex(ValueError, "already running"):
                     viz_server.write_pareo_scenario(body)
         finally:

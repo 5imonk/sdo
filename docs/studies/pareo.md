@@ -43,7 +43,7 @@ The writer emits v2 seeds and `source=pareo`. `eval.csv` is still `summary.csv`.
 
 ## Start
 
-Play writes `../pareo/ci/scenarios/<name>.json`. The scenario must be committed and pushed before a dispatch. With a token in Settings, Play asks for confirmation and then may call `gh`. Commands writes the scenario when needed and only shows copy-paste commands. Without a token, the Commands dialog stays the start. The same scenario is not started twice while a dispatch is already running.
+Play writes `../pareo/ci/scenarios/<name>.json`. The scenario must be committed and pushed before a dispatch. With a token in Settings, Play asks for confirmation and then may call `gh`. Commands writes the scenario when needed and only shows copy-paste commands. Without a token, the Commands dialog stays the start. The same scenario is not started while its chain is running.
 
 ## Report
 
