@@ -6,7 +6,7 @@
 
 Committed streams under synthetic/, real/, and example/ need only the
 checkout. Paths under external/ are gitignored cuts: this script maps them
-with the same provider table as ci_matrix.py so CI can fetch once.
+to provider ids from data/providers/manifest.toml so CI can fetch once.
 """
 
 from __future__ import annotations
@@ -18,17 +18,18 @@ import shutil
 import sys
 from pathlib import Path
 
-_SCRIPTS = Path(__file__).resolve().parent
-if str(_SCRIPTS) not in sys.path:
-    sys.path.insert(0, str(_SCRIPTS))
-
-from ci_matrix import _normalize_path, scenario_fetch_providers
+try:
+    import tomllib
+except ModuleNotFoundError:  # pragma: no cover
+    sys.stderr.write("scripts/ci_prepare_data.py needs Python 3.11+ (tomllib)\n")
+    raise SystemExit(1)
 
 GLOB_CHARS = set("*?[")
+OUTPUT_KEYS = ("output", "variant_output", "telemetry_output")
 
 
 def normalize_path(value: str) -> str:
-    path = _normalize_path(value)
+    path = value.replace("\\", "/").rstrip("/")
     while path.startswith("./"):
         path = path[2:]
     if any(part == ".." for part in path.split("/")):
@@ -43,6 +44,11 @@ def is_external(path: str) -> bool:
 
 def is_glob(path: str) -> bool:
     return any(char in path for char in GLOB_CHARS)
+
+
+def is_too_wide(path: str) -> bool:
+    normalized = normalize_path(path)
+    return normalized in ("external", "external/*") or normalized.startswith("external/*")
 
 
 def _flag(args: list[object], name: str) -> str | None:
@@ -148,9 +154,108 @@ def expand_selectors(selectors: list[str], data_dir: Path, *, required: bool) ->
     return ordered
 
 
+def load_manifest(data_dir: Path) -> dict:
+    path = data_dir / "providers" / "manifest.toml"
+    if not path.is_file():
+        raise SystemExit(f"manifest is missing: {path.as_posix()}")
+    with path.open("rb") as handle:
+        return tomllib.load(handle)
+
+
+def _collect_outputs(entry: object, outputs: set[str]) -> None:
+    if not isinstance(entry, dict):
+        return
+    for key in OUTPUT_KEYS:
+        value = entry.get(key)
+        if isinstance(value, str) and value.strip():
+            outputs.add(normalize_path(value))
+
+
+def provider_outputs(manifest: dict) -> dict[str, set[str]]:
+    providers = manifest.get("providers")
+    if not isinstance(providers, dict) or not providers:
+        raise SystemExit("manifest.toml has no providers")
+    mapping: dict[str, set[str]] = {}
+    for provider_id, spec in providers.items():
+        outputs: set[str] = set()
+        files = spec.get("files") if isinstance(spec, dict) else None
+        if isinstance(files, list):
+            for entry in files:
+                _collect_outputs(entry, outputs)
+        _collect_outputs(spec, outputs)
+        mapping[str(provider_id)] = outputs
+    owners: dict[str, list[str]] = {}
+    for provider_id, outputs in mapping.items():
+        for path in outputs:
+            owners.setdefault(path, []).append(provider_id)
+    clashes = {path: ids for path, ids in owners.items() if len(ids) > 1}
+    if clashes:
+        path, ids = next(iter(clashes.items()))
+        raise SystemExit(f"cut {path!r} belongs to more than one provider: {ids}")
+    return mapping
+
+
+def _provider_folders(outputs: set[str]) -> set[str]:
+    folders: set[str] = set()
+    for item in outputs:
+        folder = str(Path(item).parent).replace("\\", "/")
+        if folder.startswith("external/"):
+            folders.add(folder)
+    return folders
+
+
+def provider_for_path(path: str, outputs_by_provider: dict[str, set[str]]) -> str:
+    normalized = normalize_path(path)
+    if is_too_wide(normalized):
+        raise SystemExit(
+            f"external path {path!r} is too wide; name a provider folder or a known cut"
+        )
+    exact = [
+        provider_id
+        for provider_id, outputs in outputs_by_provider.items()
+        if normalized in outputs
+    ]
+    if len(exact) == 1:
+        return exact[0]
+    if len(exact) > 1:
+        raise SystemExit(f"path {path!r} belongs to more than one provider: {exact}")
+    prefix_hits = []
+    for provider_id, outputs in outputs_by_provider.items():
+        folders = _provider_folders(outputs)
+        if any(
+            normalized == folder or normalized.startswith(folder + "/")
+            for folder in folders
+        ):
+            prefix_hits.append(provider_id)
+    if len(prefix_hits) == 1:
+        return prefix_hits[0]
+    if len(prefix_hits) > 1:
+        raise SystemExit(f"path {path!r} belongs to more than one provider: {prefix_hits}")
+    raise SystemExit(f"unknown external path {path!r}")
+
+
+def scenario_fetch_providers(
+    selectors: list[str],
+    data_dir: Path | None,
+) -> list[str]:
+    external = [path for path in selectors if is_external(path)]
+    if not external:
+        return []
+    for path in external:
+        if is_too_wide(path):
+            raise SystemExit(
+                f"external path {path!r} is too wide; name a provider folder or a known cut"
+            )
+    if data_dir is None:
+        raise SystemExit("--data-dir is needed to map external/ paths")
+    outputs = provider_outputs(load_manifest(data_dir))
+    found = {provider_for_path(path, outputs) for path in external}
+    return sorted(found)
+
+
 def resolve_dataset(doc: dict, data_dir: Path | None, *, required: bool = False) -> dict:
     selectors = scenario_dataset_selectors(doc)
-    providers = scenario_fetch_providers(doc)
+    providers = scenario_fetch_providers(selectors, data_dir)
     paths = selectors
     if data_dir is not None:
         expanded = expand_selectors(selectors, data_dir, required=required)
@@ -158,10 +263,11 @@ def resolve_dataset(doc: dict, data_dir: Path | None, *, required: bool = False)
             paths = expanded
         elif required:
             raise SystemExit("scenario resolved to no dataset files")
+    need_external = any(is_external(path) for path in selectors)
     return {
         "selectors": selectors,
         "paths": paths,
-        "need_external": bool(providers),
+        "need_external": need_external,
         "providers": providers,
         "providers_key": "-".join(providers) if providers else "none",
     }

@@ -49,6 +49,16 @@ class MatrixSmokeTests(unittest.TestCase):
         self.assertEqual(len(matrix["include"]), 40)
         self.assertEqual(matrix["include"][0]["id"], "c0-t1-f1-r1-a1-e1")
 
+    def test_psm_scenario_builds_a_matrix_without_the_manifest(self) -> None:
+        doc = {
+            "kind": "run",
+            "args": ["--file", "external/psm.arff"],
+            "form": {"targets": ["external/psm.arff"]},
+        }
+        matrix = ci_matrix.matrix_for(doc)
+        self.assertEqual(len(matrix["include"]), 1)
+        self.assertEqual(matrix["include"][0]["id"], "c0-t1-f1-r1-a1-e1")
+
     def test_missing_scenario_is_a_clear_error(self) -> None:
         missing = SCENARIOS / "does-not-exist.json"
         self.assertFalse(missing.is_file())

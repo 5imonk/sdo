@@ -3,7 +3,7 @@
 # ARFF files in those folders use --file (report: out/<rel>/<stem>/).
 # Immediate subfolders with .arff files use --glob like run_synthetic.sh.
 # Extra flags after the script name are forwarded to the binary (e.g. --k 50).
-# Outlier cuts under external/ (SKAB, GECCO, SMD) need --task outlier from the caller.
+# Outlier cuts under external/ (SKAB, GECCO including ffill, SMD, PSM, SMAP, MSL, CalIt2 including calendar) need --task outlier from the caller.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"

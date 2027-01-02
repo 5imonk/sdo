@@ -1,0 +1,113 @@
+[providers.sesame]
+task = "cluster"
+
+[[providers.sesame.files]]
+id = "covertype"
+output = "external/covertype.arff"
+variant_output = "external/covertype_cluster.arff"
+
+[[providers.sesame.files]]
+id = "insects"
+output = "external/insects.arff"
+
+[[providers.sesame.files]]
+id = "sensor"
+output = "external/sensor.arff"
+variant_output = "external/sensor_clean.arff"
+
+[providers.munich]
+task = "cluster"
+variant_output = "external/munich_mvgrad_2023-06_hourcycle.arff"
+
+[[providers.munich.files]]
+id = "munich_mvgrad_2023-06"
+output = "external/munich_mvgrad_2023-06.arff"
+
+[providers.skab]
+task = "outlier"
+
+[[providers.skab.files]]
+path = "data/valve1/0.csv"
+output = "external/skab/valve1_0.arff"
+
+[[providers.skab.files]]
+path = "data/other/1.csv"
+output = "external/skab/other_1.arff"
+
+[providers.rialto]
+task = "cluster"
+
+[[providers.rialto.files]]
+id = "rialto"
+role = "data"
+output = "external/rialto.arff"
+
+[[providers.rialto.files]]
+id = "rialto"
+role = "labels"
+output = "external/rialto.arff"
+
+[providers.powersupply]
+task = "cluster"
+
+[[providers.powersupply.files]]
+id = "powersupply"
+output = "external/powersupply.arff"
+
+[providers.gecco]
+task = "outlier"
+variant_output = "external/gecco2018_ffill.arff"
+
+[[providers.gecco.files]]
+id = "gecco2018"
+output = "external/gecco2018.arff"
+
+[providers.smd]
+task = "outlier"
+
+[[providers.smd.files]]
+output = "external/smd/machine_1_1.arff"
+
+[providers.psm]
+task = "outlier"
+
+[[providers.psm.files]]
+id = "psm"
+role = "train"
+output = "external/psm.arff"
+
+[[providers.psm.files]]
+id = "psm"
+role = "test"
+output = "external/psm.arff"
+
+[providers.telemanom]
+task = "outlier"
+
+[[providers.telemanom.files]]
+id = "A-1"
+channel = "A-1"
+spacecraft = "SMAP"
+output = "external/smap/A-1.arff"
+telemetry_output = "external/smap/A-1_telemetry.arff"
+
+[[providers.telemanom.files]]
+id = "F-7"
+channel = "F-7"
+spacecraft = "MSL"
+output = "external/msl/F-7.arff"
+telemetry_output = "external/msl/F-7_telemetry.arff"
+
+[providers.calit2]
+task = "outlier"
+variant_output = "external/calit2_calendar.arff"
+
+[[providers.calit2.files]]
+id = "calit2"
+role = "data"
+output = "external/calit2.arff"
+
+[[providers.calit2.files]]
+id = "calit2"
+role = "events"
+output = "external/calit2.arff"

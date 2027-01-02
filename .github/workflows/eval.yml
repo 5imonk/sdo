@@ -100,7 +100,8 @@ jobs:
           FETCH_PROVIDERS: ${{ steps.meta.outputs.fetch_providers }}
         run: |
           set -euo pipefail
-          python3 providers/fetch.py ${FETCH_PROVIDERS}
+          read -r -a fetch_ids <<< "$FETCH_PROVIDERS"
+          python3 providers/fetch.py "${fetch_ids[@]}"
       - name: Check dataset files
         env:
           SCENARIO: ${{ inputs.scenario }}

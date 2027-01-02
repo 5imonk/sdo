@@ -12,7 +12,7 @@ The default algorithm is **SDOstream-clust** (path dependency `../sdo`). `--task
 
 The binary and the dashboard are free software under `LGPL-3.0-only`. See [LICENSE](LICENSE) and [NOTICE](NOTICE).
 
-Input: `@data` with comma-separated floats, last column = class. A column named `time` or `timestamp` is the clock for SDOstream and SDOstream-clust and is not a feature. Without that column the index is `1 … n`. After load, each remaining feature column is min-max scaled to `[0, 1]`. Score point sets and label roles: [docs/protocol.md](docs/protocol.md). Cuts under `external/` come from the data tree (`providers/fetch.py`); the dashboard lists them when that folder exists.
+Input: `@data` with comma-separated floats, last column = class. A column named `time` or `timestamp` is the clock for SDOstream and SDOstream-clust and is not a feature. Without that column the index is `1 … n`. After load, each remaining feature column is min-max scaled to `[0, 1]`. Score point sets and label roles: [docs/protocol.md](docs/protocol.md). Cuts under `external/` come from the data tree (`providers/fetch.py`); the dashboard lists them when that folder exists. Remote CI maps those paths through `providers/manifest.toml` of the checked-out data tree and fetches only the providers the scenario needs.
 
 ## Three run kinds
 
@@ -22,7 +22,7 @@ The same CLI, distinguished by flags:
 2. **Hyperparameter search** (`--search grid|random|tpe|de`). Lists and ranges are allowed only here. No SVGs, no prediction CSV, no scatter. Ranking uses `--metric` (default `ari`); for a glob, the mean over the files. `--n-trials` lies in `1..=10000`. A grid stops above 1_000_000 combinations. TPE and DE stop before `--n-trials` once the KPI reaches its upper bound (currently 1 for every ranking metric), and optionally by patience or plateau. With `--n-repeats` above `--repeat-prune-after` (default 2), they skip the remaining repeats of a trial once the optimistic n-repeat KPI cannot beat the current best; `--repeat-prune false` turns that off. A pruned trial keeps a pessimistic KPI: missing seeds are filled with the metric floor. `search.csv` records `repeats_done` and `repeat_pruned`.
 3. **Experiment** (`--experiment`). Compares arms (SDO and/or baselines) on one dataset: search budget, seeds, and the repeat aggregator from [docs/aggregation.md](docs/aggregation.md). `--n-experiments` repeats the validation search and the test with shifted search and model seeds (`run-<r>/` once there is more than one run). Artifacts live in their own experiment folder (`budget.csv`, seed tables), not in the search slot of a single run.
 
-Shell loops: `scripts/run_synthetic.sh` (every family under `synthetic/`) and `scripts/run_example_real.sh` (`example/`, `real/`, and `external/`). Extra flags are forwarded. Outlier cuts under `external/` need `--task outlier`.
+Shell loops: `scripts/run_synthetic.sh` (every family under `synthetic/`) and `scripts/run_example_real.sh` (`example/`, `real/`, and `external/`). Extra flags are forwarded. Outlier cuts under `external/` need `--task outlier`: SKAB, GECCO including the ffill cut, SMD, PSM, SMAP, MSL, and CalIt2 including the calendar cut.
 
 ## What a run measures and writes
 

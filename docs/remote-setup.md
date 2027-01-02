@@ -24,7 +24,7 @@ The token does not go into logs, scenarios, command lines, reports, or presets. 
 
 Dispatch a draft only after the scenario file is committed and pushed to the chosen branch. The dashboard compares the local blob with that branch. A missing scenario on the remote, or a local commit that is not pushed, is an error, not a silent local start.
 
-CI then prepares data once: it checks out `sdo-data`, fetches only the `external/` providers the scenario names, and fails before any shard if an ARFF file is missing.
+CI then prepares data once: it checks out `sdo-data`, maps each `external/` path through `providers/manifest.toml` of that checkout, fetches only the providers those paths need, and fails before any shard if an ARFF file is missing.
 
 ## Rotate or revoke
 
